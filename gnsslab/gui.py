@@ -1,16 +1,16 @@
-"""Graphical user interface of GPS-Lab (Qt/PySide6 + pyqtgraph).
+"""Graphical user interface of GNSS-Lab (Qt/PySide6 + pyqtgraph).
 
-Start:  gpslab-gui   or   python -m gpslab.gui
+Start:  gnsslab-gui   or   python -m gnsslab.gui
 
 The interface uses the same functions as the command line:
-  tab "Recording"         – record with the HackRF (receive only, gpslab record),
-                            level, clipping, spectrum (gpslab info)
-  tab "Satellite search"  – stage 1, acquisition (gpslab acq)
-  tab "Tracking"          – stage 2, tracking (gpslab track)
-  tab "Navigation"        – stage 3, navigation message (gpslab nav)
-  tab "Position"          – stage 4, position (gpslab pos)
-  tab "Live"              – stage 5, live operation with the HackRF (gpslab live)
-                            with the guard of stage 6 (gpslab guard)
+  tab "Recording"         – record with the HackRF (receive only, gnsslab record),
+                            level, clipping, spectrum (gnsslab info)
+  tab "Satellite search"  – stage 1, acquisition (gnsslab acq)
+  tab "Tracking"          – stage 2, tracking (gnsslab track)
+  tab "Navigation"        – stage 3, navigation message (gnsslab nav)
+  tab "Position"          – stage 4, position (gnsslab pos)
+  tab "Live"              – stage 5, live operation with the HackRF (gnsslab live)
+                            with the guard of stage 6 (gnsslab guard)
 Compute-intensive steps run in a background thread.
 """
 
@@ -32,7 +32,7 @@ try:
     import pyqtgraph as pg
 except ImportError as e:  # pragma: no cover
     sys.exit(f"Packages for the user interface are missing ({e.name}). Installation: "
-             "pip install 'gpslab[gui]'  or run the install script.")
+             "pip install 'gnsslab[gui]'  or run the install script.")
 
 from . import __version__
 from . import iq as iqm
@@ -53,7 +53,7 @@ pg.setConfigOptions(antialias=True, background="w", foreground="k")
 
 
 def icon() -> QtGui.QIcon:
-    p = RESOURCES / "gpslab.png"
+    p = RESOURCES / "gnsslab.png"
     return QtGui.QIcon(str(p)) if p.exists() else QtGui.QIcon()
 
 
@@ -173,7 +173,7 @@ class PlotView(pg.PlotWidget):
         else:
             return
         dlg = QtWidgets.QDialog(self.window())
-        dlg.setWindowTitle("GPS-Lab – " + (self.getPlotItem().titleLabel.text or "Plot"))
+        dlg.setWindowTitle("GNSS-Lab – " + (self.getPlotItem().titleLabel.text or "Plot"))
         dlg.setAttribute(QtCore.Qt.WA_DeleteOnClose)
         v = QtWidgets.QVBoxLayout(dlg)
         v.addWidget(self)
@@ -1559,7 +1559,7 @@ class LiveTab(QtWidgets.QWidget):
                 cache = None
                 m.log(f"Live replay: {e['file']}")
         except (FileNotFoundError, ValueError) as ex:
-            QtWidgets.QMessageBox.warning(self, "GPS-Lab", str(ex))
+            QtWidgets.QMessageBox.warning(self, "GNSS-Lab", str(ex))
             return
         lp = live.LiveParams(fs=source.fs, cache=cache,
                              reference=m.pos_tab.reference.text().strip() or None,
@@ -1776,12 +1776,29 @@ class TestSignalDialog(QtWidgets.QDialog):
 
 # ---------------------------------------------------------------- main window
 
+def _settings(fmt=None) -> QtCore.QSettings:
+    """Settings of GNSS-Lab; those of the former name GPS-Lab are taken over once.
+
+    fmt: QSettings format (tests use IniFormat in a temporary folder)."""
+    def open_(name):
+        if fmt is None:
+            return QtCore.QSettings("j-lab", name)
+        return QtCore.QSettings(fmt, QtCore.QSettings.UserScope, "j-lab", name)
+    new = open_("GNSS-Lab")
+    if not new.allKeys():
+        old = open_("GPS-Lab")
+        for key in old.allKeys():
+            new.setValue(key, old.value(key))
+        new.sync()
+    return new
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, settings: QtCore.QSettings | None = None):
         super().__init__()
-        self.setWindowTitle(f"GPS-Lab {__version__} – GPS software receiver")
+        self.setWindowTitle(f"GNSS-Lab {__version__} – GNSS software receiver (GPS, Galileo)")
         self.setWindowIcon(icon())
-        self.settings = settings or QtCore.QSettings("j-lab", "GPS-Lab")
+        self.settings = settings or _settings()
         self.acq_dict = None
         self.workers = []
 
@@ -1850,7 +1867,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.restoreGeometry(geo)
         else:
             self.resize(1400, 950)
-        self.log(f"GPS-Lab {__version__} – receive only. Choose a file, then go through the tabs "
+        self.log(f"GNSS-Lab {__version__} – receive only. Choose a file, then go through the tabs "
                  "from left to right.")
 
     def _menu(self):
@@ -1862,7 +1879,7 @@ class MainWindow(QtWidgets.QMainWindow):
         a = m.addAction("Quit", self.close)
         a.setShortcut(QtGui.QKeySequence.Quit)
         h = self.menuBar().addMenu("&Help")
-        h.addAction("About GPS-Lab", self.about)
+        h.addAction("About GNSS-Lab", self.about)
 
     # ---- helpers for the tabs
     def log(self, text):
@@ -1872,7 +1889,7 @@ class MainWindow(QtWidgets.QMainWindow):
         path = self.file.text().strip()
         if not path or not os.path.isfile(os.path.expanduser(path)):
             if not quiet:
-                QtWidgets.QMessageBox.warning(self, "GPS-Lab", "Please choose an existing "
+                QtWidgets.QMessageBox.warning(self, "GNSS-Lab", "Please choose an existing "
                                               "recording first (File → Open).")
             return None
         fs = self.fs.value() * 1e6
@@ -1909,7 +1926,7 @@ class MainWindow(QtWidgets.QMainWindow):
         def failed(text):
             end()
             self.log("ERROR: " + text.splitlines()[0])
-            QtWidgets.QMessageBox.critical(self, "GPS-Lab – error", text)
+            QtWidgets.QMessageBox.critical(self, "GNSS-Lab – error", text)
 
         w.result.connect(ok)
         w.error.connect(failed)
@@ -1977,9 +1994,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def about(self):
         QtWidgets.QMessageBox.about(
-            self, "About GPS-Lab",
-            f"<h3>GPS-Lab {__version__}</h3>"
-            "<p>GPS L1 software receiver for IQ recordings of the HackRF One – a "
+            self, "About GNSS-Lab",
+            f"<h3>GNSS-Lab {__version__}</h3>"
+            "<p>GNSS software receiver (GPS L1 C/A, Galileo E1) for IQ recordings of the HackRF One – a "
             "learning project: satellite search, tracking, navigation message, "
             "position and live operation, stage by stage.</p>"
             "<p><b>Receive only.</b> Synthetic signals are generated as files only "
@@ -2000,7 +2017,7 @@ class MainWindow(QtWidgets.QMainWindow):
         super().closeEvent(ev)
 
 
-def macos_app_name(name: str = "GPS-Lab") -> bool:
+def macos_app_name(name: str = "GNSS-Lab") -> bool:
     """Sets the name in the macOS menu bar (otherwise it shows "Python").
 
     The program runs in the Python interpreter; macOS takes the name from its
@@ -2043,9 +2060,9 @@ def macos_app_name(name: str = "GPS-Lab") -> bool:
 def main(argv=None):
     import multiprocessing
     multiprocessing.freeze_support()
-    macos_app_name("GPS-Lab")
+    macos_app_name("GNSS-Lab")
     app = QtWidgets.QApplication(sys.argv if argv is None else argv)
-    app.setApplicationName("GPS-Lab")
+    app.setApplicationName("GNSS-Lab")
     app.setOrganizationName("j-lab")
     app.setWindowIcon(icon())
     window = MainWindow()

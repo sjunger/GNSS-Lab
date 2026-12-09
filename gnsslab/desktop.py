@@ -1,11 +1,11 @@
-"""Create or remove a desktop shortcut for the GPS-Lab user interface.
+"""Create or remove a desktop shortcut for the GNSS-Lab user interface.
 
-  python -m gpslab.desktop            shortcut on the desktop (+ start menu/applications)
-  python -m gpslab.desktop --remove   remove it again
+  python -m gnsslab.desktop            shortcut on the desktop (+ start menu/applications)
+  python -m gnsslab.desktop --remove   remove it again
 
-macOS   : GPS-Lab.app on the desktop (small app bundle that starts the interface)
-Linux   : gpslab.desktop in the application menu and on the desktop
-Windows : GPS-Lab.lnk on the desktop and in the start menu (via PowerShell)
+macOS   : GNSS-Lab.app on the desktop (small app bundle that starts the interface)
+Linux   : gnsslab.desktop in the application menu and on the desktop
+Windows : GNSS-Lab.lnk on the desktop and in the start menu (via PowerShell)
 
 The shortcut always starts the Python interpreter that runs this script –
 that is, the one of the virtual environment of the install script.
@@ -25,7 +25,8 @@ from pathlib import Path
 from . import __version__
 
 RESOURCES = Path(__file__).resolve().parent / "resources"
-NAME = "GPS-Lab"
+NAME = "GNSS-Lab"
+OLD_NAME = "GPS-Lab"            # former name: its shortcuts are replaced
 
 
 def desktop_dir() -> Path:
@@ -73,16 +74,16 @@ def macos_app(target_dir: Path, python: Path) -> Path:
     launcher = app / "Contents" / "MacOS" / NAME
     launcher.write_text(
         "#!/bin/bash\n"
-        "# Starts the GPS-Lab user interface (created by gpslab.desktop)\n"
-        f'exec "{python}" -m gpslab.gui "$@"\n', encoding="utf-8")
+        "# Starts the GNSS-Lab user interface (created by gnsslab.desktop)\n"
+        f'exec "{python}" -m gnsslab.gui "$@"\n', encoding="utf-8")
     launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    icns = RESOURCES / "gpslab.icns"
+    icns = RESOURCES / "gnsslab.icns"
     if icns.exists():
-        shutil.copy(icns, app / "Contents" / "Resources" / "gpslab.icns")
+        shutil.copy(icns, app / "Contents" / "Resources" / "gnsslab.icns")
     info = {
         "CFBundleName": NAME, "CFBundleDisplayName": NAME,
-        "CFBundleIdentifier": "io.j-lab.gpslab",
-        "CFBundleExecutable": NAME, "CFBundleIconFile": "gpslab",
+        "CFBundleIdentifier": "io.j-lab.gnsslab",
+        "CFBundleExecutable": NAME, "CFBundleIconFile": "gnsslab",
         "CFBundlePackageType": "APPL", "CFBundleShortVersionString": __version__,
         "CFBundleVersion": __version__, "LSMinimumSystemVersion": "11.0",
         "NSHighResolutionCapable": True,
@@ -100,12 +101,12 @@ def linux_desktop_entry(python: Path) -> str:
         "[Desktop Entry]\n"
         "Type=Application\n"
         f"Name={NAME}\n"
-        "Comment=GPS software receiver for HackRF recordings\n"
-        f'Exec="{python}" -m gpslab.gui %f\n'
-        f"Icon={RESOURCES / 'gpslab.png'}\n"
+        "Comment=GNSS software receiver (GPS, Galileo) for HackRF recordings\n"
+        f'Exec="{python}" -m gnsslab.gui %f\n'
+        f"Icon={RESOURCES / 'gnsslab.png'}\n"
         "Terminal=false\n"
         "Categories=Science;Education;HamRadio;\n"
-        "StartupWMClass=GPS-Lab\n")
+        "StartupWMClass=GNSS-Lab\n")
 
 
 def linux_install(python: Path, desktop: Path, menu: Path) -> list:
@@ -116,13 +117,13 @@ def linux_install(python: Path, desktop: Path, menu: Path) -> list:
             folder.mkdir(parents=True, exist_ok=True)
         except OSError:
             continue
-        f = folder / "gpslab.desktop"
+        f = folder / "gnsslab.desktop"
         f.write_text(content, encoding="utf-8")
         f.chmod(f.stat().st_mode | stat.S_IXUSR)
         created.append(f)
     # GNOME: mark the launcher on the desktop as trusted
-    if shutil.which("gio") and (desktop / "gpslab.desktop").exists():
-        subprocess.run(["gio", "set", str(desktop / "gpslab.desktop"), "metadata::trusted", "true"],
+    if shutil.which("gio") and (desktop / "gnsslab.desktop").exists():
+        subprocess.run(["gio", "set", str(desktop / "gnsslab.desktop"), "metadata::trusted", "true"],
                        capture_output=True)
     return created
 
@@ -130,18 +131,18 @@ def linux_install(python: Path, desktop: Path, menu: Path) -> list:
 # ---------------------------------------------------------------- Windows
 
 def windows_shortcut(lnk: Path, python: Path) -> None:
-    ico = RESOURCES / "gpslab.ico"
+    ico = RESOURCES / "gnsslab.ico"
     workdir = Path(__file__).resolve().parent.parent
     script = (
-        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:GPSLAB_LNK);"
-        "$s.TargetPath = $env:GPSLAB_PY;"
-        "$s.Arguments = '-m gpslab.gui';"
-        "$s.WorkingDirectory = $env:GPSLAB_DIR;"
-        "$s.IconLocation = $env:GPSLAB_ICO;"
-        "$s.Description = 'GPS-Lab – GPS software receiver';"
+        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:GNSSLAB_LNK);"
+        "$s.TargetPath = $env:GNSSLAB_PY;"
+        "$s.Arguments = '-m gnsslab.gui';"
+        "$s.WorkingDirectory = $env:GNSSLAB_DIR;"
+        "$s.IconLocation = $env:GNSSLAB_ICO;"
+        "$s.Description = 'GNSS-Lab – GNSS software receiver';"
         "$s.Save()")
-    env = dict(os.environ, GPSLAB_LNK=str(lnk), GPSLAB_PY=str(python),
-               GPSLAB_DIR=str(workdir), GPSLAB_ICO=str(ico))
+    env = dict(os.environ, GNSSLAB_LNK=str(lnk), GNSSLAB_PY=str(python),
+               GNSSLAB_DIR=str(workdir), GNSSLAB_ICO=str(ico))
     subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
                    check=True, env=env, timeout=60)
 
@@ -151,6 +152,11 @@ def windows_start_menu() -> Path:
 
 
 # ---------------------------------------------------------------- procedure
+
+def remove_old() -> list:
+    """Shortcuts of the former name GPS-Lab (they start a module that no longer exists)."""
+    return remove((OLD_NAME,), ("gpslab",))
+
 
 def install(desktop: bool = True) -> list:
     py = python_gui()
@@ -174,14 +180,15 @@ def install(desktop: bool = True) -> list:
     return targets
 
 
-def remove() -> list:
-    candidates = [
-        desktop_dir() / f"{NAME}.app", Path.home() / "Applications" / f"{NAME}.app",
-        desktop_dir() / f"{NAME}.lnk", windows_start_menu() / f"{NAME}.lnk",
-        desktop_dir() / "gpslab.desktop",
-        Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
-        / "applications" / "gpslab.desktop",
-    ]
+def remove(names=(NAME,), linux_names=("gnsslab",)) -> list:
+    candidates = []
+    for name in names:
+        candidates += [desktop_dir() / f"{name}.app", Path.home() / "Applications" / f"{name}.app",
+                       desktop_dir() / f"{name}.lnk", windows_start_menu() / f"{name}.lnk"]
+    for lname in linux_names:
+        candidates += [desktop_dir() / f"{lname}.desktop",
+                       Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+                       / "applications" / f"{lname}.desktop"]
     removed = []
     for k in candidates:
         if k.is_dir() and k.suffix == ".app":
@@ -194,18 +201,20 @@ def remove() -> list:
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="python -m gpslab.desktop",
-                                 description="Create a shortcut for the GPS-Lab user interface")
+    ap = argparse.ArgumentParser(prog="python -m gnsslab.desktop",
+                                 description="Create a shortcut for the GNSS-Lab user interface")
     ap.add_argument("--remove", action="store_true", help="remove the shortcuts again")
     ap.add_argument("--no-desktop", action="store_true",
                     help="only applications/start menu/application menu, not on the desktop")
     args = ap.parse_args(argv)
     if args.remove:
-        removed = remove()
+        removed = remove() + remove_old()
         print("Removed:" if removed else "No shortcuts found.")
         for w in removed:
             print(f"  {w}")
         return 0
+    for w in remove_old():
+        print(f"Removed old shortcut: {w}")
     for z in install(desktop=not args.no_desktop):
         print(f"Created: {z}")
     return 0

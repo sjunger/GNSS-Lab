@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6 import QtWidgets  # noqa: E402
 
-from gpslab.signalgen import SatSignal, Scenario, generate_file  # noqa: E402
+from gnsslab.signalgen import SatSignal, Scenario, generate_file  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -30,7 +30,7 @@ def _wait(app, w, max_s=120):
 
 
 def test_gui_all_tabs(app, tmp_path):
-    from gpslab.gui import MainWindow
+    from gnsslab.gui import MainWindow
     path = str(tmp_path / "syn.bin")
     sz = Scenario(fs=4e6, ppm=1.0, seed=3, sats=[
         SatSignal(prn=4, doppler=1200, code_phase=100, cn0=44),
@@ -97,7 +97,7 @@ def test_gui_all_tabs(app, tmp_path):
     assert lt.table.rowCount() == 3
     assert [lt.table.item(i, 0).text() for i in range(3)] == ["4", "11", "22"]
     assert "finished" in lt.status.text() and "No position yet" in lt.text.text()
-    from gpslab.guard import CHECKS
+    from gnsslab.guard import CHECKS
     assert lt.g_table.rowCount() == len(CHECKS) and "Guard:" in lt.light.text()
     assert lt.g_table.item(0, 0).text() == "Level"
     assert "satellite search" in w.log_view.toPlainText()
@@ -116,7 +116,7 @@ def test_gui_all_tabs(app, tmp_path):
 def test_gui_live_gps_and_galileo(app, tmp_path):
     """Live replay with GPS + Galileo: Galileo channels appear with their E names."""
     from PySide6 import QtCore
-    from gpslab.gui import MainWindow
+    from gnsslab.gui import MainWindow
     path = str(tmp_path / "mix.bin")
     sz = Scenario(fs=4e6, ppm=0.5, seed=4, sats=[
         SatSignal(prn=4, doppler=1200, code_phase=100, cn0=44),
@@ -144,3 +144,18 @@ def test_gui_live_gps_and_galileo(app, tmp_path):
     assert "satellite search GPS" in log and "satellite search Galileo" in log
     assert settings.value("live/systems") == 2
     w.close()
+
+
+def test_settings_of_former_name_taken_over(app, tmp_path):
+    from PySide6 import QtCore
+    from gnsslab import gui
+    ini = QtCore.QSettings.IniFormat
+    QtCore.QSettings.setPath(ini, QtCore.QSettings.UserScope, str(tmp_path))
+    # never touch the real settings: Ini files in tmp_path only
+    old = QtCore.QSettings(ini, QtCore.QSettings.UserScope, "j-lab", "GPS-Lab")
+    assert old.fileName().startswith(str(tmp_path))
+    old.setValue("live/systems", 2)
+    old.sync()
+    s = gui._settings(ini)
+    assert s.fileName().startswith(str(tmp_path)) and "GNSS-Lab" in s.fileName()
+    assert int(s.value("live/systems")) == 2

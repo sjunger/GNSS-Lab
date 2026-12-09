@@ -290,7 +290,7 @@ def scenario_as_dict(sz: Scenario, duration: float, fmt: str) -> dict:
         d["measured_doppler"] = sz.measured_doppler(s)
         sats.append(d)
     return {
-        "note": "Synthetic GNSS recording from gpslab – for analysis only, never transmit.",
+        "note": "Synthetic GNSS recording from gnsslab – for analysis only, never transmit.",
         "fs": sz.fs, "duration_s": duration, "format": fmt, "ppm": sz.ppm,
         "offset_hz": sz.offset_hz(), "level_dbfs": sz.level_dbfs,
         "dc": [sz.dc.real, sz.dc.imag], "seed": sz.seed, "satellites": sats,

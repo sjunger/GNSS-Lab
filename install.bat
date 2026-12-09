@@ -1,7 +1,7 @@
 @echo off
-rem Install GPS-Lab (Windows)
+rem Install GNSS-Lab (Windows)
 rem Requirement: Python 3.9 or newer from python.org (with the "py" launcher).
-rem Creates .venv, installs GPS-Lab with the user interface and creates shortcuts
+rem Creates .venv, installs GNSS-Lab with the user interface and creates shortcuts
 rem on the desktop and in the start menu.
 setlocal
 cd /d "%~dp0"
@@ -29,11 +29,11 @@ if not exist ".venv\Scripts\python.exe" (
   %PY% -m venv .venv || (pause & exit /b 1)
 )
 ".venv\Scripts\python.exe" -m pip install --upgrade pip >nul
-echo Installing GPS-Lab with user interface ...
+echo Installing GNSS-Lab with user interface ...
 ".venv\Scripts\python.exe" -m pip install -e ".[gui]" || (pause & exit /b 1)
-".venv\Scripts\python.exe" -m gpslab.desktop %*
+".venv\Scripts\python.exe" -m gnsslab.desktop %*
 
 echo.
-echo Done. Start: "GPS-Lab" icon on the desktop or start.bat
-echo Command line: .venv\Scripts\gpslab --help
+echo Done. Start: "GNSS-Lab" icon on the desktop or start.bat
+echo Command line: .venv\Scripts\gnsslab --help
 pause

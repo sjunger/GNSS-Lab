@@ -5,10 +5,10 @@ import re
 import numpy as np
 import pytest
 
-from gpslab import estimation as es
-from gpslab import navigation as nv
-from gpslab import position as po
-from gpslab.constants import C
+from gnsslab import estimation as es
+from gnsslab import navigation as nv
+from gnsslab import position as po
+from gnsslab.constants import C
 
 T0 = 300630.0
 WEEK = 2448
@@ -67,8 +67,8 @@ def test_ekf_static_converges():
 
 @pytest.fixture(scope="module")
 def moving(tmp_path_factory):
-    from gpslab.signalgen import generate_file
-    from gpslab.tracking import ChannelStart, TrackParams, track_channel
+    from gnsslab.signalgen import generate_file
+    from gnsslab.tracking import ChannelStart, TrackParams, track_channel
     f = po.maidenhead_square("JO31jf")
     sz, rx = po.scenario_from_orbits(f["lat"], f["lon"], 75.0, T0 - 3.0, 26.0, fs=2e6,
                                      max_sats=6, ppm=0.5, seed=4, velocity_enu=VELOCITY)
@@ -128,7 +128,7 @@ def test_ekf_moving(moving):
 
 
 def test_cli_pos_solvers(moving, capsys):
-    from gpslab.cli import main
+    from gnsslab.cli import main
     path = moving[0]
     assert main(["pos", path, "--fs", "2e6", "--processes", "1", "--reference", ""]) == 0
     out = capsys.readouterr().out

@@ -5,10 +5,10 @@ That makes them easy to **jam**: a transmitter drowns them out. They can also
 be **spoofed**: a transmitter imitates them and so fakes position or time. The
 guard continuously checks whether what is received fits real satellites.
 
-It runs in live operation (`gpslab live`, tab **6 · Live**) and can be applied
-to recordings with `gpslab guard`.
+It runs in live operation (`gnsslab live`, tab **6 · Live**) and can be applied
+to recordings with `gnsslab guard`.
 
-> **Receive only.** `gpslab synth` generates the jamming and spoofing signals
+> **Receive only.** `gnsslab synth` generates the jamming and spoofing signals
 > for tests as files only. They are never transmitted. Transmitting them
 > would be illegal anyway.
 
@@ -93,12 +93,12 @@ a distant position, a wrong time and double peaks.
 ## Commands
 
 ```bash
-gpslab guard RECORDING.bin [--fs 4M] [--reference JO31jf] [--start-time "2026-12-09 18:25:33"]
+gnsslab guard RECORDING.bin [--fs 4M] [--reference JO31jf] [--start-time "2026-12-09 18:25:33"]
                            [--cache eph.json] [--save g.png] [--show] [--json finding.json]
-gpslab live [--no-guard]          # guard events in the log, traffic light in the status line
+gnsslab live [--no-guard]          # guard events in the log, traffic light in the status line
 ```
 
-`gpslab guard` plays the recording through the live receiver as fast as
+`gnsslab guard` plays the recording through the live receiver as fast as
 possible. It prints the events and a table with the current and the highest
 state of every check. The plot shows level, new lines, mean C/N0 and the
 distance to the reference location over time, with the events as vertical
@@ -108,14 +108,14 @@ lines.
 
 ```bash
 # continuous wave 25 dB above the noise at +200 kHz, from 12 s
-gpslab synth jam.bin --locator JO31jf --fs 2M --duration 20 --jammer cw:25:200k:12
+gnsslab synth jam.bin --locator JO31jf --fs 2M --duration 20 --jammer cw:25:200k:12
 # noise jammer +8 dB from 10 to 15 s
-gpslab synth noise.bin --locator JO31jf --fs 2M --duration 20 --jammer noise:8::10:15
+gnsslab synth noise.bin --locator JO31jf --fs 2M --duration 20 --jammer noise:8::10:15
 # spoofer: fakes JO31nr, 48 dB-Hz, time +60 s, from the start
-gpslab synth spoof.bin --locator JO31jf --fs 2M --duration 20 --spoofer JO31nr:0:48:60
+gnsslab synth spoof.bin --locator JO31jf --fs 2M --duration 20 --spoofer JO31nr:0:48:60
 # spoofer appears only after 8 s next to the real signals
-gpslab synth later.bin --locator JO31jf --fs 2M --duration 20 --spoofer JO31nr:8:48
-gpslab guard spoof.bin --fs 2M      # without --start-time: time check off
+gnsslab synth later.bin --locator JO31jf --fs 2M --duration 20 --spoofer JO31nr:8:48
+gnsslab guard spoof.bin --fs 2M      # without --start-time: time check off
 ```
 
 `--locator` generates an orbit-consistent signal for a receiver at this

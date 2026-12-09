@@ -1,7 +1,7 @@
-"""Generates the GPS-Lab icon (PNG, ICO, ICNS) with Qt – without external image files.
+"""Generates the GNSS-Lab icon (PNG, ICO, ICNS) with Qt – without external image files.
 
 Usage:   python tools/make_icon.py
-Result:  gpslab/resources/gpslab.png (+ .ico for Windows, .icns for macOS)
+Result:  gnsslab/resources/gnsslab.png (+ .ico for Windows, .icns for macOS)
 """
 
 import math
@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-TARGET = Path(__file__).resolve().parent.parent / "gpslab" / "resources"
+TARGET = Path(__file__).resolve().parent.parent / "gnsslab" / "resources"
 
 
 def draw(size: int) -> QtGui.QImage:
@@ -82,12 +82,12 @@ def main():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)  # noqa: F841
     TARGET.mkdir(parents=True, exist_ok=True)
     large = draw(1024)
-    large.save(str(TARGET / "gpslab.png"))
+    large.save(str(TARGET / "gnsslab.png"))
     # Windows ICO (Qt image format plugin)
-    if not draw(256).save(str(TARGET / "gpslab.ico")):
+    if not draw(256).save(str(TARGET / "gnsslab.ico")):
         print("Note: ICO could not be written (Qt plugin missing).")
     # macOS ICNS
-    if not large.save(str(TARGET / "gpslab.icns")):
+    if not large.save(str(TARGET / "gnsslab.icns")):
         print("Note: ICNS could not be written (Qt plugin missing).")
     for f in sorted(TARGET.iterdir()):
         print(f"{f.name:20s} {f.stat().st_size:8d} bytes")

@@ -5,7 +5,7 @@ absolute but noisy: a few metres per satellite with a weak signal. Tracking
 measures more than that. It also measures the **carrier**: its frequency (the
 Doppler) and its accumulated phase. One carrier wavelength is only 19 cm and
 the PLL follows its phase to millimetres. Stage 6C uses this in three ways.
-All of them run in `gpslab pos`, in `gpslab live` and in the tabs
+All of them run in `gnsslab pos`, in `gnsslab live` and in the tabs
 **5 · Position** and **6 · Live**.
 
 ## 1. Velocity from the Doppler
@@ -121,10 +121,10 @@ common velocity.
 ## Usage
 
 ```bash
-gpslab pos recording.bin                                  # Kalman filter + smoothing (default)
-gpslab pos recording.bin --solver ls                      # per epoch, with smoothing and velocity
-gpslab pos recording.bin --solver ls --no-smoothing --no-velocity   # exactly stage 4
-gpslab live --dynamics walk                               # live, moving antenna
+gnsslab pos recording.bin                                  # Kalman filter + smoothing (default)
+gnsslab pos recording.bin --solver ls                      # per epoch, with smoothing and velocity
+gnsslab pos recording.bin --solver ls --no-smoothing --no-velocity   # exactly stage 4
+gnsslab live --dynamics walk                               # live, moving antenna
 ```
 
 | Option | Effect |

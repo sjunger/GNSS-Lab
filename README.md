@@ -1,6 +1,7 @@
-# GPS-Lab
+# GNSS-Lab
 
-A GPS L1 C/A receiver in Python, built step by step, that processes IQ data
+A GNSS receiver in Python (GPS L1 C/A and, since stage 6B, Galileo E1),
+built step by step, that processes IQ data
 from a **HackRF One** – from the satellite search to your own position.
 It is a learning project: every stage can be followed, visualised and tested
 automatically with synthetic data (inspired by the 40C3 talk
@@ -13,36 +14,42 @@ automatically with synthetic data (inspired by the 40C3 talk
 
 | Stage | Content | Status | Command |
 |---|---|---|---|
-| – | Recording with the HackRF (receive only) | done | `gpslab record` |
-| – | Check a recording (level, clipping, spectrum) | done | `gpslab info` |
-| – | Synthetic signal generator | done | `gpslab synth` |
-| – | User interface (Qt) for all stages so far | done | `gpslab-gui` / desktop icon |
-| 1 | Acquisition (satellite search) | done | `gpslab acq` → [docs](docs/stage1_acquisition.md) |
-| 2 | Tracking (DLL, FLL/PLL, bit sync) | done | `gpslab track` → [docs](docs/stage2_tracking.md) |
-| 3 | Navigation message (parity, TOW, week, ephemerides, clock) | done | `gpslab nav` → [docs](docs/stage3_navigation.md) |
-| 4 | Position (pseudoranges, corrections, DOP, locator, plausibility) | done | `gpslab pos` → [docs](docs/stage4_position.md) |
-| 5 | Live operation (continuous processing, position every second, ephemeris cache) | done | `gpslab live` → [docs](docs/stage5_live.md) |
-| 6A | Guard against jamming and spoofing | done | `gpslab guard` → [docs](docs/stage6_guard.md) |
-| 6C | Accuracy: Doppler velocity, carrier smoothing, Kalman filter | done | `gpslab pos`/`live --solver` → [docs](docs/stage6_accuracy.md) |
-| 6B | Galileo E1: codes, acquisition, tracking, I/NAV, common GPS + Galileo position | done | `gpslab pos --system both` → [docs](docs/stage6_galileo.md) |
+| – | Recording with the HackRF (receive only) | done | `gnsslab record` |
+| – | Check a recording (level, clipping, spectrum) | done | `gnsslab info` |
+| – | Synthetic signal generator | done | `gnsslab synth` |
+| – | User interface (Qt) for all stages so far | done | `gnsslab-gui` / desktop icon |
+| 1 | Acquisition (satellite search) | done | `gnsslab acq` → [docs](docs/stage1_acquisition.md) |
+| 2 | Tracking (DLL, FLL/PLL, bit sync) | done | `gnsslab track` → [docs](docs/stage2_tracking.md) |
+| 3 | Navigation message (parity, TOW, week, ephemerides, clock) | done | `gnsslab nav` → [docs](docs/stage3_navigation.md) |
+| 4 | Position (pseudoranges, corrections, DOP, locator, plausibility) | done | `gnsslab pos` → [docs](docs/stage4_position.md) |
+| 5 | Live operation (continuous processing, position every second, ephemeris cache) | done | `gnsslab live` → [docs](docs/stage5_live.md) |
+| 6A | Guard against jamming and spoofing | done | `gnsslab guard` → [docs](docs/stage6_guard.md) |
+| 6C | Accuracy: Doppler velocity, carrier smoothing, Kalman filter | done | `gnsslab pos`/`live --solver` → [docs](docs/stage6_accuracy.md) |
+| 6B | Galileo E1: codes, acquisition, tracking, I/NAV, common GPS + Galileo position | done | `gnsslab pos --system both` → [docs](docs/stage6_galileo.md) |
 | 6D | further extensions (EGNOS) | later | |
+
+> **Renamed.** Until December 2026 the project was called *GPS-Lab*. The
+> command `gpslab` still works as an alias of `gnsslab`; settings, the
+> ephemeris cache and the desktop shortcuts of the old name are taken over
+> automatically (shortcuts: run `./install.sh` or
+> `python -m gnsslab.desktop` once).
 
 ## Installation
 
 You need **Python 3.9 or newer**. The install script does the rest: it
 creates a virtual environment `.venv` in the project folder, installs the
 packages (NumPy, SciPy, matplotlib, PySide6, pyqtgraph) and creates a
-**GPS-Lab** icon on the desktop.
+**GNSS-Lab** icon on the desktop.
 
 | System | Get Python | Install | Start |
 |---|---|---|---|
-| macOS | `brew install python` or python.org | `./install.sh` | icon *GPS-Lab* (desktop, Applications) or `./start.sh` |
-| Linux | e.g. `sudo apt install python3 python3-venv` | `./install.sh` | icon *GPS-Lab* (desktop, application menu) or `./start.sh` |
-| Windows | python.org (tick “Add python.exe to PATH”) | `install.bat` (double click) | icon *GPS-Lab* (desktop, start menu) or `start.bat` |
+| macOS | `brew install python` or python.org | `./install.sh` | icon *GNSS-Lab* (desktop, Applications) or `./start.sh` |
+| Linux | e.g. `sudo apt install python3 python3-venv` | `./install.sh` | icon *GNSS-Lab* (desktop, application menu) or `./start.sh` |
+| Windows | python.org (tick “Add python.exe to PATH”) | `install.bat` (double click) | icon *GNSS-Lab* (desktop, start menu) or `start.bat` |
 
 Options of `install.sh`: `--no-gui` (command line only, without Qt),
 `--no-desktop` (no icon on the desktop). Remove the icons with
-`.venv/bin/python -m gpslab.desktop --remove`.
+`.venv/bin/python -m gnsslab.desktop --remove`.
 
 Note for Linux: if Qt reports an error about the platform plugin “xcb”,
 system libraries are missing; on Debian/Ubuntu e.g. `sudo apt install
@@ -66,21 +73,21 @@ The **user interface** guides you through the stages in six tabs:
 hardware. The program remembers its settings and the last file opened.
 
 The **command line** offers the same functions and is suited for scripts:
-`gpslab record | live | guard | info | synth | acq | track | trackplot | nav | pos`
+`gnsslab record | live | guard | info | synth | acq | track | trackplot | nav | pos`
 (each with `--help`).
 
 ## Recording with the HackRF
 
 In the user interface: tab **1 · Recording**, choose duration and gain,
 **Start recording**. Sample rate and centre frequency come from the row at the
-top. During the recording GPS-Lab shows progress and level. Afterwards the
+top. During the recording GNSS-Lab shows progress and level. Afterwards the
 file is taken over and checked. On the command line:
 
 ```bash
-gpslab record gps_l1_60s.bin --duration 60          # LNA 32 dB, VGA 30 dB, antenna power on
+gnsslab record gps_l1_60s.bin --duration 60          # LNA 32 dB, VGA 30 dB, antenna power on
 ```
 
-GPS-Lab calls `hackrf_transfer` for this (package `hackrf`, e.g. `brew install
+GNSS-Lab calls `hackrf_transfer` for this (package `hackrf`, e.g. `brew install
 hackrf`), and **only with `-r` (receive)**. Commands with a transmit option
 (`-t`, `-c`, `-x`, `-R`) are rejected before the start. A PortaPack must be in
 HackRF mode. The antenna power (bias tee, 3.3 V) supplies an active antenna.
@@ -99,31 +106,31 @@ search range is ±10 kHz; without TCXO (±20 ppm) use `--doppler 40000`.
 ## Quick start
 
 ```bash
-gpslab info ~/gps_l1.bin --plot          # check level and spectrum
-gpslab acq  ~/gps_l1.bin --plot          # search satellites
-gpslab acq  ~/gps_l1.bin --refine 400 --json results/acq.json
-gpslab track ~/gps_l1.bin --acq results/acq.json --plot   # track satellites
-gpslab nav ~/gps_l1.bin --json results/nav.json            # navigation message
-gpslab pos ~/gps_l1_60s.bin --plot                         # position (≥ 40 s recording)
-gpslab pos ~/gps_l1_60s.bin --solver ls --no-smoothing    # single epochs as in stage 4
-gpslab live                                                # live with the HackRF
-gpslab live --file ~/gps_l1_60s.bin                        # replay a recording in real time
-gpslab guard ~/gps_live_20261209_182533.bin --save g.png   # check for jamming/spoofing
+gnsslab info ~/gps_l1.bin --plot          # check level and spectrum
+gnsslab acq  ~/gps_l1.bin --plot          # search satellites
+gnsslab acq  ~/gps_l1.bin --refine 400 --json results/acq.json
+gnsslab track ~/gps_l1.bin --acq results/acq.json --plot   # track satellites
+gnsslab nav ~/gps_l1.bin --json results/nav.json            # navigation message
+gnsslab pos ~/gps_l1_60s.bin --plot                         # position (≥ 40 s recording)
+gnsslab pos ~/gps_l1_60s.bin --solver ls --no-smoothing    # single epochs as in stage 4
+gnsslab live                                                # live with the HackRF
+gnsslab live --file ~/gps_l1_60s.bin                        # replay a recording in real time
+gnsslab guard ~/gps_live_20261209_182533.bin --save g.png   # check for jamming/spoofing
 
 # Without hardware: generate and evaluate a synthetic recording
-gpslab synth test.bin --duration 1 --seed 1
-gpslab acq test.bin                      # compares automatically with test.bin.json
+gnsslab synth test.bin --duration 1 --seed 1
+gnsslab acq test.bin                      # compares automatically with test.bin.json
 
 # Jamming and spoofing scenarios – only as files, never transmit
-gpslab synth jam.bin --locator JO31jf --fs 2M --duration 20 --jammer cw:25:200k:12
-gpslab synth spoof.bin --locator JO31jf --fs 2M --duration 20 --spoofer JO31nr:0:48:60
-gpslab guard spoof.bin --fs 2M
+gnsslab synth jam.bin --locator JO31jf --fs 2M --duration 20 --jammer cw:25:200k:12
+gnsslab synth spoof.bin --locator JO31jf --fs 2M --duration 20 --spoofer JO31nr:0:48:60
+gnsslab guard spoof.bin --fs 2M
 ```
 
 ## Project structure
 
 ```
-gpslab/
+gnsslab/
   constants.py     GPS constants (IS-GPS-200)
   cacode.py        C/A code generator PRN 1–32
   iq.py            read/write IQ files (int8, uint8, int16, float32), level statistics
@@ -141,7 +148,7 @@ gpslab/
   inav.py          stage 6B: Galileo I/NAV (Viterbi, deinterleaving, CRC-24Q, words, GST)
   plots.py         plots for the command line (matplotlib)
   hackrf.py        recording via hackrf_transfer (receive only, transmit options blocked)
-  cli.py           command line `gpslab`
+  cli.py           command line `gnsslab`
   gui.py           user interface (PySide6 + pyqtgraph)
   desktop.py       desktop icons for macOS, Linux, Windows
   resources/       app icon (PNG, ICO, ICNS), Galileo E1 code tables
@@ -175,6 +182,6 @@ is checked with synthetic jammers and spoofers (files only).
 
 Copyright © Stefan Junger
 
-GPS-Lab is free software under the GNU General Public License, version 3
+GNSS-Lab is free software under the GNU General Public License, version 3
 or (at your option) any later version (GPL-3.0-or-later). The full text is in
 the file [LICENSE](LICENSE). The program comes without any warranty.

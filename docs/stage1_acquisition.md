@@ -20,7 +20,7 @@ via FFT: `IFFT(FFT(signal) · conj(FFT(code)))`. Several milliseconds are
 summed **non-coherently** (magnitudes). This is insensitive to the bit
 transitions of the navigation data.
 
-More details are in the header of [`gpslab/acquisition.py`](../gpslab/acquisition.py):
+More details are in the header of [`gnsslab/acquisition.py`](../gnsslab/acquisition.py):
 bin shift instead of re-mixing, code Doppler correction.
 
 ### Detection
@@ -59,7 +59,7 @@ the offset with long integration.
 ## Usage
 
 ```bash
-gpslab acq FILE [options]
+gnsslab acq FILE [options]
 ```
 
 | Option | Default | Meaning |
@@ -89,7 +89,7 @@ at ±10 kHz and 20 ms; 1.5 s at ±40 kHz.
 The recording `gps_l1.bin` (10 s, 4 MS/s, −33.8 dBFS, PortaPack TCXO):
 
 ```
-$ gpslab acq ~/gps_l1.bin --refine 400
+$ gnsslab acq ~/gps_l1.bin --refine 400
 Searching PRN 1–32, Doppler +0 Hz ±10 kHz in 250 Hz steps (81 bins), 20 ms non-coherent …
   done in 0.4 s
 Refinement: remaining PRNs in the window -2323 Hz ±6 kHz with 400 ms …
@@ -119,8 +119,8 @@ about ±3 LSB of the 8-bit converter.
 ## Synthetic tests
 
 ```bash
-gpslab synth test.bin --duration 1 --seed 1 --ppm 1.5
-gpslab acq test.bin
+gnsslab synth test.bin --duration 1 --seed 1 --ppm 1.5
+gnsslab acq test.bin
 ```
 
 If a generator `*.json` lies next to the recording, `acq` automatically

@@ -1,6 +1,6 @@
 # Stage 4 – Position
 
-> Since stage 6C, `gpslab pos` uses a Kalman filter with carrier smoothing by
+> Since stage 6C, `gnsslab pos` uses a Kalman filter with carrier smoothing by
 > default. `--solver ls --no-smoothing --no-velocity` gives exactly the
 > single-epoch solution described here ([stage 6C](stage6_accuracy.md)).
 
@@ -117,9 +117,9 @@ Doppler check: all 5 satellites −544.1 ± 0.1 Hz → crystal +0.345 ppm
 ## Command line
 
 ```bash
-gpslab pos ~/gps_l1_60s.bin                                   # searches, tracks, decodes, solves
-gpslab pos ~/gps_l1_60s.bin --tracks results/tracks60.npz     # existing tracks
-gpslab pos ~/gps_l1_60s.bin --json results/pos.json --save results/pos.png
+gnsslab pos ~/gps_l1_60s.bin                                   # searches, tracks, decodes, solves
+gnsslab pos ~/gps_l1_60s.bin --tracks results/tracks60.npz     # existing tracks
+gnsslab pos ~/gps_l1_60s.bin --json results/pos.json --save results/pos.png
 ```
 
 | Option | Meaning |
@@ -130,7 +130,7 @@ gpslab pos ~/gps_l1_60s.bin --json results/pos.json --save results/pos.png
 | `--no-tropo` | without troposphere correction |
 | `--reference` | locator for the check, `''` switches it off |
 
-The tracking and search options apply as for `gpslab track`.
+The tracking and search options apply as for `gnsslab track`.
 
 The plot shows:
 

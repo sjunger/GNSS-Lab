@@ -1,16 +1,17 @@
 """Tests of stage 5: ring buffer, sources, ephemeris cache, live receiver."""
 
 import json
+import os
 import stat
 import sys
 
 import numpy as np
 import pytest
 
-from gpslab import hackrf, live
-from gpslab import navigation as nv
-from gpslab import position as po
-from gpslab.tracking import ChannelStart, ChannelTracker, DataLost, TrackParams, track_channel
+from gnsslab import hackrf, live
+from gnsslab import navigation as nv
+from gnsslab import position as po
+from gnsslab.tracking import ChannelStart, ChannelTracker, DataLost, TrackParams, track_channel
 
 T_START = 300626.0
 WEEK = 2448
@@ -61,7 +62,7 @@ def test_cache(tmp_path):
 @pytest.fixture(scope="module")
 def live_file(tmp_path_factory):
     """Orbit-consistent signal, 25 s, 2 MS/s: subframes 1–3 from 4 s."""
-    from gpslab.signalgen import generate_file
+    from gnsslab.signalgen import generate_file
     f = po.maidenhead_square("JO31jf")
     sz, rx = po.scenario_from_orbits(f["lat"] + 0.01, f["lon"] - 0.02, 75.0, T_START, 25.0,
                                      fs=2e6, max_sats=5, ppm=0.5, seed=4)
@@ -72,7 +73,7 @@ def live_file(tmp_path_factory):
 
 def test_tracker_piecewise(live_file):
     """Block by block with a limited window gives the same values as in one piece."""
-    from gpslab.tracking import _Reader
+    from gnsslab.tracking import _Reader
     path, sz, _ = live_file
     s = sz.sats[0]
     start = ChannelStart(s.prn, sz.measured_doppler(s), s.code_phase * sz.fs / 1.023e6)
@@ -96,7 +97,7 @@ def _gps_unix(tow):
 
 
 def test_live_cold_and_warm(live_file, tmp_path, capsys):
-    from gpslab.cli import main
+    from gnsslab.cli import main
     path, sz, rx = live_file
     eph = str(tmp_path / "eph.json")
     js = str(tmp_path / "live.json")
@@ -134,7 +135,7 @@ STAND_IN_LIVE = r'''#!{python}
 import os, sys, time
 a = sys.argv[1:]
 assert "-t" not in a and a[a.index("-r") + 1] == "-" and "-n" not in a
-data = open(os.environ["GPSLAB_STAND_IN_FILE"], "rb").read()
+data = open(os.environ["GNSSLAB_STAND_IN_FILE"], "rb").read()
 for i in range(0, len(data), 200000):
     sys.stdout.buffer.write(data[i:i + 200000])
     sys.stdout.buffer.flush()
@@ -152,7 +153,7 @@ def test_hackrf_source(tmp_path, monkeypatch):
     raw = (np.random.default_rng(3).standard_normal(2 * 300000) * 10).astype(np.int8)
     infile = tmp_path / "in.bin"
     raw.tofile(infile)
-    monkeypatch.setenv("GPSLAB_STAND_IN_FILE", str(infile))
+    monkeypatch.setenv("GNSSLAB_STAND_IN_FILE", str(infile))
     cap = str(tmp_path / "capture.bin")
     q = live.HackRFSource(hackrf.RecordParams(fs=2e6), capture=cap, program=str(prog))
     assert "-n" not in q.command and q.command[1:3] == ["-r", "-"]
@@ -203,3 +204,19 @@ def test_outage_and_diagnosis(live_file, tmp_path):
     assert s["age_s"] > 4.0 and z["note"].startswith("0 of 4")
     assert s["time_utc"] == live._clock_text(s and r.solutions[-1].t_gps - 18)
     assert r.week == WEEK and s["gps_time"].startswith("2026-12-09")
+
+
+def test_cache_of_former_name_taken_over(tmp_path, monkeypatch):
+    import sys
+    from gnsslab import live
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    old = live._cache_dir("GPS-Lab", "gpslab")
+    os.makedirs(old)
+    with open(os.path.join(old, "ephemerides.json"), "w") as fh:
+        fh.write('{"ephemerides": {}}')
+    path = live.default_cache_path()
+    assert "GNSS-Lab" in path or "gnsslab" in path
+    assert open(path).read() == '{"ephemerides": {}}'
+    assert sys.platform != "darwin" or path.startswith(str(tmp_path))

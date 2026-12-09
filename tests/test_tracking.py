@@ -3,8 +3,8 @@
 import numpy as np
 import pytest
 
-from gpslab.signalgen import Generator, SatSignal, Scenario, generate_file
-from gpslab.tracking import (MODE_PLL, ChannelStart, TrackParams, bit_boundary_from_transitions,
+from gnsslab.signalgen import Generator, SatSignal, Scenario, generate_file
+from gnsslab.tracking import (MODE_PLL, ChannelStart, TrackParams, bit_boundary_from_transitions,
                              load, save, track_all, track_channel)
 
 FS = 4e6

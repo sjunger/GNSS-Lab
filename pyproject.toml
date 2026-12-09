@@ -3,9 +3,9 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "gpslab"
+name = "gnsslab"
 version = "0.1.0"
-description = "GPS-Lab – GPS L1 software receiver for HackRF One IQ data (learning project)"
+description = "GNSS-Lab – GNSS software receiver (GPS L1 C/A, Galileo E1) for HackRF One IQ data (learning project)"
 readme = "README.md"
 requires-python = ">=3.9"
 authors = [{ name = "Stefan Junger" }]
@@ -20,16 +20,18 @@ gui = ["PySide6>=6.5", "pyqtgraph>=0.13", "matplotlib>=3.5", "scipy>=1.8"]
 dev = ["pytest>=7", "matplotlib>=3.5", "scipy>=1.8", "PySide6>=6.5", "pyqtgraph>=0.13"]
 
 [project.scripts]
-gpslab = "gpslab.cli:main"
+gnsslab = "gnsslab.cli:main"
+gpslab = "gnsslab.cli:main"         # former name, kept as an alias
 
 [project.gui-scripts]
-gpslab-gui = "gpslab.gui:main"
+gnsslab-gui = "gnsslab.gui:main"
+gpslab-gui = "gnsslab.gui:main"
 
 [tool.setuptools.packages.find]
-include = ["gpslab*"]
+include = ["gnsslab*"]
 
 [tool.setuptools.package-data]
-gpslab = ["resources/*.png", "resources/*.ico", "resources/*.icns", "resources/*.txt"]
+gnsslab = ["resources/*.png", "resources/*.ico", "resources/*.icns", "resources/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

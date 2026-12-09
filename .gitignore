@@ -21,4 +21,4 @@ ergebnisse/
 
 # macOS
 .DS_Store
-!gpslab/resources/*.png
+!gnsslab/resources/*.png

@@ -1,6 +1,6 @@
 """Recording with the HackRF One via hackrf_transfer – receive only.
 
-GPS-Lab never transmits. This module only builds commands with "-r"
+GNSS-Lab never transmits. This module only builds commands with "-r"
 (receive into a file) and rejects every command that contains a transmit
 option (-t, -c, -x, -R). The check runs immediately before every start.
 """
@@ -61,7 +61,7 @@ def check_receive_only(cmd: List[str]) -> None:
     forbidden = TRANSMIT_OPTIONS.intersection(cmd[1:])
     if forbidden:
         raise TransmitForbidden(f"transmit option(s) {', '.join(sorted(forbidden))} "
-                                f"are forbidden in GPS-Lab.")
+                                f"are forbidden in GNSS-Lab.")
     if cmd.count("-r") != 1:
         raise TransmitForbidden("the command must contain exactly one receive option -r.")
 

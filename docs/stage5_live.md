@@ -1,6 +1,6 @@
 # Stage 5 – Live operation
 
-Up to stage 4 GPS-Lab evaluates finished recordings. In live operation
+Up to stage 4 GNSS-Lab evaluates finished recordings. In live operation
 search, tracking, navigation data and position run continuously while the
 HackRF receives. A new position comes every second.
 
@@ -19,7 +19,7 @@ hackrf_transfer -r -  ──►  reader thread  ──►  queue  ──►  rin
 ```
 
 **Data path.** `hackrf_transfer` writes to standard output with `-r -`.
-GPS-Lab reads the stream in blocks of 50 ms. The command goes through the
+GNSS-Lab reads the stream in blocks of 50 ms. The command goes through the
 same check as for a recording: exactly one `-r`, no transmit option. The raw
 data can optionally be captured to a file at the same time. That file can
 later be evaluated with stages 1–4.
@@ -65,13 +65,13 @@ Without prior knowledge the first position needs subframes 1, 2 and 3 of
 every satellite. They come every 30 s and together take 18 s. Including lock
 that is 25–40 s. Real receivers therefore store the orbit data.
 
-GPS-Lab stores every received ephemeris:
+GNSS-Lab stores every received ephemeris:
 
 | System | Location |
 |---|---|
-| macOS | `~/Library/Caches/GPS-Lab/ephemerides.json` |
-| Linux | `~/.cache/gpslab/ephemerides.json` |
-| Windows | `%LOCALAPPDATA%\GPS-Lab\ephemerides.json` |
+| macOS | `~/Library/Caches/GNSS-Lab/ephemerides.json` |
+| Linux | `~/.cache/gnsslab/ephemerides.json` |
+| Windows | `%LOCALAPPDATA%\GNSS-Lab\ephemerides.json` |
 
 At the next start, ephemerides whose reference time t_oe is at most 2 h away
 are used. Then the first position only needs the time mark from the next HOW
@@ -106,11 +106,11 @@ invented orbits and must never get into a real reception.
 ## Command line
 
 ```bash
-gpslab live                                     # HackRF, LNA 32 dB, VGA 30 dB, antenna power on
-gpslab live --capture ~/gps_live.bin            # also save the raw data
-gpslab live --duration 300 --json live.json     # 5 minutes, save the solutions
-gpslab live --file ~/gps_l1_60s.bin             # replay a recording in real time
-gpslab live --file ~/gps_l1_60s.bin --speed 0   # as fast as possible
+gnsslab live                                     # HackRF, LNA 32 dB, VGA 30 dB, antenna power on
+gnsslab live --capture ~/gps_live.bin            # also save the raw data
+gnsslab live --duration 300 --json live.json     # 5 minutes, save the solutions
+gnsslab live --file ~/gps_l1_60s.bin             # replay a recording in real time
+gnsslab live --file ~/gps_l1_60s.bin --speed 0   # as fast as possible
 ```
 
 A status line appears every second:
@@ -125,7 +125,7 @@ appear as separate lines in between. Ctrl+C ends the run and prints a summary.
 
 | Option | Meaning |
 |---|---|
-| `--lna`, `--vga`, `--amp`, `--no-antenna-power` | as for `gpslab record` |
+| `--lna`, `--vga`, `--amp`, `--no-antenna-power` | as for `gnsslab record` |
 | `--interval` | interval between positions |
 | `--mask` | elevation mask |
 | `--no-iono`, `--no-tropo` | switch off atmosphere corrections |
@@ -186,7 +186,7 @@ indicator below 0.3. In live operation the limit is 4 s, for files 2 s.
   view one after another, not at the same time.
 * **Level:** if it changes by 3 dB or more, a message appears. More power with
   worse C/N0 points to a jammer.
-* **Re-search:** after a loss GPS-Lab searches again after only 1 s.
+* **Re-search:** after a loss GNSS-Lab searches again after only 1 s.
 * **Stale position:** the display marks it as “Last position … s ago”. The GPS
   week is remembered, the time of day is shown correctly even without the
   week.

@@ -5,8 +5,8 @@ import math
 import numpy as np
 import pytest
 
-from gpslab import navigation as nv
-from gpslab import position as po
+from gnsslab import navigation as nv
+from gnsslab import position as po
 
 T0 = 300630.0
 WEEK = 2448
@@ -109,7 +109,7 @@ def test_check():
 
 @pytest.fixture(scope="module")
 def pos_file(tmp_path_factory):
-    from gpslab.signalgen import generate_file
+    from gnsslab.signalgen import generate_file
     f = po.maidenhead_square("JO31jf")
     sz, rx = po.scenario_from_orbits(f["lat"] + 0.01, f["lon"] - 0.02, 75.0, T0 - 3.0, 21.5,
                                      fs=2e6, max_sats=5, ppm=0.5, seed=4)
@@ -119,7 +119,7 @@ def pos_file(tmp_path_factory):
 
 
 def test_end_to_end(pos_file):
-    from gpslab.tracking import ChannelStart, TrackParams, track_channel
+    from gnsslab.tracking import ChannelStart, TrackParams, track_channel
     path, sz, rx = pos_file
     assert len(sz.sats) == 5
     tracks = [track_channel(path, ChannelStart(s.prn, sz.measured_doppler(s),
@@ -141,7 +141,7 @@ def test_end_to_end(pos_file):
 
 def test_cli_pos(pos_file, tmp_path, capsys):
     import json
-    from gpslab.cli import main
+    from gnsslab.cli import main
     path, sz, rx = pos_file
     js = str(tmp_path / "pos.json")
     assert main(["pos", path, "--fs", "2e6", "--processes", "1", "--json", js,

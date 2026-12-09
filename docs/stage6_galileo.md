@@ -28,8 +28,8 @@ Stage 6B is built in steps. Each step is tested on its own:
 | Pilot | – | secondary code, 25 chips = 100 ms |
 
 **Codes.** The 50 E1-B and 50 E1-C primary codes are published in the
-Galileo OS SIS ICD (Annex C) as hex tables. GPS-Lab stores them in
-`gpslab/resources/galileo_e1_codes.txt`, taken from the open-source receiver
+Galileo OS SIS ICD (Annex C) as hex tables. GNSS-Lab stores them in
+`gnsslab/resources/galileo_e1_codes.txt`, taken from the open-source receiver
 GNSS-SDR (GPL-3.0-or-later). The tests check:
 
 - the first chips against the ICD (E1-B PRN 1 starts with `F5D710`);
@@ -67,9 +67,9 @@ The acquisition C/N0 is about 2–3 dB too low for Galileo. The narrow BOC peak
 usually falls between two samples (0.26 chip apart at 4 MS/s).
 
 ```bash
-gpslab acq recording.bin --system galileo             # 40 ms
-gpslab acq recording.bin --system galileo --ms 200    # more sensitive
-gpslab synth test.bin --count 5 --galileo 4           # synthetic GPS + Galileo (file only)
+gnsslab acq recording.bin --system galileo             # 40 ms
+gnsslab acq recording.bin --system galileo --ms 200    # more sensitive
+gnsslab synth test.bin --count 5 --galileo 4           # synthetic GPS + Galileo (file only)
 ```
 
 ## First real recording
@@ -88,7 +88,7 @@ signals. At this moment the window sees 6 satellites instead of 4.
 
 ## Tracking (step 2)
 
-The Galileo channel (`gpslab/galtracking.py`) has the same structure as the
+The Galileo channel (`gnsslab/galtracking.py`) has the same structure as the
 GPS channel of stage 2. It uses what the pilot offers:
 
 | | GPS | Galileo |
@@ -157,13 +157,13 @@ Data and pilot arrive with the same amplitude, as the signal definition
 says. This confirms the E1-B data replica as well.
 
 ```bash
-gpslab track recording.bin --system galileo --npz galileo.npz
-gpslab trackplot galileo.npz
+gnsslab track recording.bin --system galileo --npz galileo.npz
+gnsslab trackplot galileo.npz
 ```
 
 ## I/NAV navigation message (step 3)
 
-`gpslab/inav.py` turns the E1-B symbols into data, one layer at a time.
+`gnsslab/inav.py` turns the E1-B symbols into data, one layer at a time.
 
 | Layer | GPS L1 C/A (stage 3) | Galileo E1-B I/NAV |
 |---|---|---|
@@ -239,7 +239,7 @@ reduced ephemerides (16) and Reed–Solomon words (17–20). The decoder
 recognises them but does not use them.
 
 ```bash
-gpslab nav recording.bin --system galileo --json galileo_nav.json
+gnsslab nav recording.bin --system galileo --json galileo_nav.json
 ```
 
 ## Common GPS + Galileo position (step 4)
@@ -275,7 +275,7 @@ single-epoch estimates, because the bias is a hardware constant.
 5 GPS and 4 Galileo satellites were tracked. In 60 s only 3 GPS satellites
 delivered a complete ephemeris, against all 4 Galileo satellites.
 
-| `gpslab pos --system …` | Satellites | PDOP | HDOP | Spread E/N/U (LS) | RMS |
+| `gnsslab pos --system …` | Satellites | PDOP | HDOP | Spread E/N/U (LS) | RMS |
 |---|---|---|---|---|---|
 | `gps` | G03, G08, G14 | – | – | no position (3 satellites) | – |
 | `galileo` | E11, E16, E25, E36 | 7.1 | 5.5 | 8.1 / 5.6 / 7.8 m | 0.0 m (no redundancy) |
@@ -295,13 +295,13 @@ delivered a complete ephemeris, against all 4 Galileo satellites.
   consistent.
 
 ```bash
-gpslab track recording.bin --system both --npz tracks.npz
-gpslab pos recording.bin --tracks tracks.npz --system both
+gnsslab track recording.bin --system both --npz tracks.npz
+gnsslab pos recording.bin --tracks tracks.npz --system both
 ```
 
 ## Live operation and user interface
 
-`gpslab live --system both` and the selector *GPS / Galileo / GPS + Galileo*
+`gnsslab live --system both` and the selector *GPS / Galileo / GPS + Galileo*
 in the live tab of the GUI run both systems at the same time.
 
 - **Search.** The searches for the two systems take turns. The Galileo

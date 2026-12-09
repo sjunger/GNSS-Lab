@@ -43,9 +43,9 @@ User interface: tab **3 · Tracking** → “Track satellites”. The start valu
 come from tab 2. If there is no result there, the tracking searches by itself.
 
 ```bash
-gpslab acq   ~/gps_l1.bin --refine 400 --json results/acq.json
-gpslab track ~/gps_l1.bin --acq results/acq.json --npz results/tracks.npz --plot
-gpslab trackplot results/tracks.npz --channel 13      # detail view of one channel
+gnsslab acq   ~/gps_l1.bin --refine 400 --json results/acq.json
+gnsslab track ~/gps_l1.bin --acq results/acq.json --npz results/tracks.npz --plot
+gnsslab trackplot results/tracks.npz --channel 13      # detail view of one channel
 ```
 
 | Option | Default | Meaning |
@@ -65,7 +65,7 @@ i.e. about 15 times faster than real time per core. Channels run in parallel.
 ## Example: real recording
 
 ```
-$ gpslab track ~/gps_l1.bin --acq results/acq.json
+$ gnsslab track ~/gps_l1.bin --acq results/acq.json
  PRN  duration[s]  bit boundary  PLL from[s]  C/N0[dB-Hz]  lock fraction  Doppler start→end [Hz]  rate[Hz/s]  status
   10         9.90             7         1.25         35.7        100.0 %       -2323 →    -2312       -0.35  tracking
   13         9.90            15         1.25         33.2         97.6 %       +1051 →    +1072       -0.30  tracking

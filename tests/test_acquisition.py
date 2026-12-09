@@ -3,9 +3,9 @@
 import numpy as np
 import pytest
 
-from gpslab.acquisition import AcqParams, acquire, refine
-from gpslab.constants import CODE_LEN, F_L1
-from gpslab.signalgen import SatSignal, Scenario, generate, quantize_int8, random_scenario
+from gnsslab.acquisition import AcqParams, acquire, refine
+from gnsslab.constants import CODE_LEN, F_L1
+from gnsslab.signalgen import SatSignal, Scenario, generate, quantize_int8, random_scenario
 
 FS = 4e6
 N = 4000
@@ -149,9 +149,9 @@ def test_weak_satellite_via_significance():
 
 def test_staged_search(tmp_path):
     """Weak satellites: 20 ms are not enough, the staged search takes 200 ms."""
-    from gpslab.acquisition import AcqParams, acquire, staged_search
-    from gpslab.iq import read_iq
-    from gpslab.signalgen import SatSignal, Scenario, generate_file
+    from gnsslab.acquisition import AcqParams, acquire, staged_search
+    from gnsslab.iq import read_iq
+    from gnsslab.signalgen import SatSignal, Scenario, generate_file
     path = str(tmp_path / "weak.bin")
     sz = Scenario(fs=4e6, ppm=0.6, seed=12, sats=[
         SatSignal(prn=p, doppler=d, code_phase=c, cn0=31.0)

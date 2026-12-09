@@ -53,7 +53,7 @@ SECONDARY_E1C = np.array([1 - 2 * int(b) for b in "0011100000001010110110010"],
 @lru_cache(maxsize=1)
 def _table() -> np.ndarray:
     """All 100 codes as ±1 (int8), rows 0-49 E1-B, 50-99 E1-C."""
-    text = resources.files("gpslab").joinpath("resources/galileo_e1_codes.txt").read_text()
+    text = resources.files("gnsslab").joinpath("resources/galileo_e1_codes.txt").read_text()
     rows = [line.strip() for line in text.splitlines()
             if line.strip() and not line.startswith("#")]
     if len(rows) != 2 * N_CODES:

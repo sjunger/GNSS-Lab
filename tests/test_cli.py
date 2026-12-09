@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from gpslab.cli import main
+from gnsslab.cli import main
 
 
 def test_synth_info_acq(tmp_path, capsys):

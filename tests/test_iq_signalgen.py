@@ -5,10 +5,10 @@ import json
 import numpy as np
 import pytest
 
-from gpslab import iq as iqm
-from gpslab.cacode import sampled_code
-from gpslab.constants import F_L1
-from gpslab.signalgen import (SatSignal, Scenario, generate, generate_file, quantize_int8,
+from gnsslab import iq as iqm
+from gnsslab.cacode import sampled_code
+from gnsslab.constants import F_L1
+from gnsslab.signalgen import (SatSignal, Scenario, generate, generate_file, quantize_int8,
                               random_scenario)
 
 

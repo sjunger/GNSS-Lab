@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from gpslab.cacode import FIRST_CHIPS_OCTAL, ca_code, ca_code_bits, first_chips_octal, sampled_code
+from gnsslab.cacode import FIRST_CHIPS_OCTAL, ca_code, ca_code_bits, first_chips_octal, sampled_code
 
 
 @pytest.mark.parametrize("prn", range(1, 33))

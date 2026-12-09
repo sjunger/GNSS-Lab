@@ -1,15 +1,15 @@
-"""Command line: gpslab <command> …
+"""Command line: gnsslab <command> …
 
-  gpslab info      FILE        level, clipping, DC, spectrum of a recording
-  gpslab record    OUTPUT      record with the HackRF (receive only)
-  gpslab synth     OUTPUT      generate a synthetic GPS recording (file only!)
-  gpslab acq       FILE        stage 1: satellite search (acquisition)
-  gpslab track     FILE        stage 2: follow satellites (tracking)
-  gpslab trackplot TRACKS.npz  show saved tracking results
-  gpslab nav       FILE        stage 3: decode the navigation message
-  gpslab pos       FILE        stage 4: determine the position
-  gpslab live                  stage 5: live operation with the HackRF (or replay)
-  gpslab guard     FILE        stage 6: check a recording for jamming and spoofing
+  gnsslab info      FILE        level, clipping, DC, spectrum of a recording
+  gnsslab record    OUTPUT      record with the HackRF (receive only)
+  gnsslab synth     OUTPUT      generate a synthetic GPS recording (file only!)
+  gnsslab acq       FILE        stage 1: satellite search (acquisition)
+  gnsslab track     FILE        stage 2: follow satellites (tracking)
+  gnsslab trackplot TRACKS.npz  show saved tracking results
+  gnsslab nav       FILE        stage 3: decode the navigation message
+  gnsslab pos       FILE        stage 4: determine the position
+  gnsslab live                  stage 5: live operation with the HackRF (or replay)
+  gnsslab guard     FILE        stage 6: check a recording for jamming and spoofing
 """
 
 from __future__ import annotations
@@ -337,7 +337,7 @@ def _table(res):
     else:
         print("No satellites found above the threshold.")
         print("Tips: antenna with a clear view of the sky, bias tee on (-p 1)?, "
-              "try --ms 100 or --refine 400, check the gain (gpslab info), "
+              "try --ms 100 or --refine 400, check the gain (gnsslab info), "
               "without TCXO --doppler 40000.")
     for h in res.notes:
         print(f"Note: {h}")
@@ -983,7 +983,7 @@ def cmd_record(args):
                  f"HackRF mode?)")
     n = os.path.getsize(args.output) // 2
     print(f"\nDone: {n} samples = {n / args.fs:.2f} s. Next step: "
-          f"gpslab info {args.output}")
+          f"gnsslab info {args.output}")
 
 
 # --------------------------------------------------------------------------- main
@@ -992,7 +992,7 @@ def _tracking_options(p):
     p.add_argument("--system", choices=("gps", "galileo", "both"), default="gps",
                    help="gps (C/A), galileo (E1, stage 6B) or both – default gps")
     p.add_argument("--acq", metavar="JSON",
-                   help="start values from 'gpslab acq --json'; otherwise a search runs first")
+                   help="start values from 'gnsslab acq --json'; otherwise a search runs first")
     p.add_argument("--prn", type=_prn_list, default=None,
                    help="only these PRNs (default: all found)")
     p.add_argument("--duration", type=float, default=None,
@@ -1032,9 +1032,9 @@ def _hackrf_options(p):
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="gpslab",
-        description="GPS-Lab – GPS L1 software receiver (HackRF One, receive only)")
-    ap.add_argument("--version", action="version", version=f"gpslab {__version__}")
+        prog="gnsslab",
+        description="GNSS-Lab – GNSS software receiver for GPS L1 C/A and Galileo E1 (HackRF One, receive only)")
+    ap.add_argument("--version", action="version", version=f"gnsslab {__version__}")
     sub = ap.add_subparsers(dest="command", metavar="COMMAND")
 
     p = sub.add_parser("info", help="level, clipping, DC and spectrum of a recording")
@@ -1185,7 +1185,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_track)
 
     p = sub.add_parser("trackplot", help="show saved tracking results")
-    p.add_argument("tracks", help=".npz file from 'gpslab track --npz'")
+    p.add_argument("tracks", help=".npz file from 'gnsslab track --npz'")
     p.add_argument("--channel", type=int, metavar="PRN", help="detailed view of one channel")
     p.add_argument("--plot", action="store_true", help="show plots (default without --save)")
     p.add_argument("--save", metavar="PNG", help="save the plot to a file")
@@ -1194,7 +1194,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("nav", help="stage 3: decode the navigation message")
     _common_input(p)
     p.add_argument("--tracks", metavar="NPZ",
-                   help="saved tracks from 'gpslab track --npz' (otherwise tracking runs)")
+                   help="saved tracks from 'gnsslab track --npz' (otherwise tracking runs)")
     _tracking_options(p)
     p.add_argument("--json", metavar="FILE", help="save the result as JSON (hand-over to stage 4)")
     p.add_argument("--plot", action="store_true", help="show the bit stream")
@@ -1209,7 +1209,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "each system and ≥ 6 in all, estimate = always, fixed = 0 (only GGTO)")
     _common_input(p)
     p.add_argument("--tracks", metavar="NPZ",
-                   help="saved tracks from 'gpslab track --npz' (otherwise tracking runs)")
+                   help="saved tracks from 'gnsslab track --npz' (otherwise tracking runs)")
     _tracking_options(p)
     p.add_argument("--interval", type=float, default=1.0, help="epoch spacing [s] (default 1)")
     p.add_argument("--mask", type=float, default=5.0, help="elevation mask [°] (default 5)")

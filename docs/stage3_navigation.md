@@ -96,23 +96,23 @@ hackrf_transfer -r gps_l1_60s.bin -f 1575420000 -s 4000000 -a 0 -l 32 -g 30 -p 1
 ## Command line
 
 ```bash
-gpslab nav ~/gps_l1.bin                                   # searches, tracks and decodes
-gpslab nav ~/gps_l1.bin --tracks results/tracks.npz       # use saved tracks
-gpslab nav ~/gps_l1.bin --json results/nav.json --save results/nav.png
+gnsslab nav ~/gps_l1.bin                                   # searches, tracks and decodes
+gnsslab nav ~/gps_l1.bin --tracks results/tracks.npz       # use saved tracks
+gnsslab nav ~/gps_l1.bin --json results/nav.json --save results/nav.png
 ```
 
 `--json` saves, per satellite, all subframes with parity result and fields,
 week, time mark, ephemeris and ionosphere/UTC. This is the hand-over to
 stage 4. The tracking options (`--prn`, `--duration`, `--bn-pll`, …) apply as
-for `gpslab track`.
+for `gnsslab track`.
 
 Synthetic recordings contain a real navigation message with parity, TOW and
-example ephemerides. `gpslab nav` automatically compares with the expected
+example ephemerides. `gnsslab nav` automatically compares with the expected
 values:
 
 ```bash
-gpslab synth syn.bin --duration 25 --fs 2e6 --tow 300626   # subframe 1 from 4 s
-gpslab nav syn.bin --fs 2e6
+gnsslab synth syn.bin --duration 25 --fs 2e6 --tow 300626   # subframe 1 from 4 s
+gnsslab nav syn.bin --fs 2e6
 ```
 
 `--tow` sets the transmit time at the start of the file, `--week` the GPS

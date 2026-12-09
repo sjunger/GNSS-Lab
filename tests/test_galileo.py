@@ -3,9 +3,9 @@
 import numpy as np
 import pytest
 
-from gpslab import galileo as gal
-from gpslab.acquisition import AcqParams, acquire
-from gpslab.signalgen import SatSignal, Scenario, generate
+from gnsslab import galileo as gal
+from gnsslab.acquisition import AcqParams, acquire
+from gnsslab.signalgen import SatSignal, Scenario, generate
 
 
 def test_code_table():
@@ -64,7 +64,7 @@ def test_galileo_acquisition(mixed):
 
 
 def test_cli_synth_and_acq(tmp_path, capsys):
-    from gpslab.cli import main
+    from gnsslab.cli import main
     path = str(tmp_path / "mix.bin")
     assert main(["synth", path, "--duration", "0.2", "--count", "3", "--galileo", "3",
                  "--seed", "9", "--random-bits"]) == 0
@@ -77,7 +77,7 @@ def test_cli_synth_and_acq(tmp_path, capsys):
 # --------------------------------------------------------------------------- step 2: tracking
 
 def _galileo_file(tmp_path, cn0, duration=3.0, seed=3):
-    from gpslab.signalgen import generate_file
+    from gnsslab.signalgen import generate_file
     rng = np.random.default_rng(1)
     bits = rng.choice([-1.0, 1.0], 2000)
     s = SatSignal(prn=11, system="galileo", doppler=1830.0, doppler_rate=-0.5,
@@ -90,9 +90,9 @@ def _galileo_file(tmp_path, cn0, duration=3.0, seed=3):
 
 @pytest.mark.parametrize("cn0, min_agree", [(40.0, 0.999), (30.0, 0.95)])
 def test_galileo_tracking(tmp_path, cn0, min_agree):
-    from gpslab.galtracking import symbols
-    from gpslab.signalgen import Generator
-    from gpslab.tracking import MODE_PLL, ChannelStart, TrackParams, track_channel
+    from gnsslab.galtracking import symbols
+    from gnsslab.signalgen import Generator
+    from gnsslab.tracking import MODE_PLL, ChannelStart, TrackParams, track_channel
     path, sz, s, bits = _galileo_file(tmp_path, cn0)
     start = ChannelStart(11, sz.measured_doppler(s) + 20, (s.code_phase + 0.08) * sz.fs / 1.023e6,
                          system="galileo")
@@ -117,7 +117,7 @@ def test_galileo_tracking(tmp_path, cn0, min_agree):
 
 
 def test_secondary_alignment_finds_offset():
-    from gpslab.galtracking import secondary_alignment
+    from gnsslab.galtracking import secondary_alignment
     rng = np.random.default_rng(4)
     k0, true_a = 37, 11
     k = k0 + np.arange(200)
@@ -130,8 +130,8 @@ def test_secondary_alignment_finds_offset():
 
 def test_galileo_tracking_rejects_noise(tmp_path):
     """No Galileo signal: the channel must give up, not lock onto noise."""
-    from gpslab.signalgen import generate_file
-    from gpslab.tracking import ChannelStart, TrackParams, track_channel
+    from gnsslab.signalgen import generate_file
+    from gnsslab.tracking import ChannelStart, TrackParams, track_channel
     sz = Scenario(fs=4e6, seed=5, sats=[SatSignal(prn=3, doppler=500, code_phase=100, cn0=45)])
     path = str(tmp_path / "noise.bin")
     generate_file(path, sz, 4.0)
@@ -141,8 +141,8 @@ def test_galileo_tracking_rejects_noise(tmp_path):
 
 
 def test_cli_track_galileo(tmp_path, capsys):
-    from gpslab.cli import main
-    from gpslab.tracking import load
+    from gnsslab.cli import main
+    from gnsslab.tracking import load
     path = str(tmp_path / "mix.bin")
     npz = str(tmp_path / "tracks.npz")
     assert main(["synth", path, "--duration", "2", "--count", "3", "--galileo", "2",
@@ -157,13 +157,13 @@ def test_cli_track_galileo(tmp_path, capsys):
 # --------------------------------------------------------------------------- step 3: I/NAV
 
 def test_crc24q_reference():
-    from gpslab import inav
+    from gnsslab import inav
     bits = np.unpackbits(np.frombuffer(b"123456789", dtype=np.uint8))
     assert inav.crc24q(bits) == 0xCDE703
 
 
 def test_viterbi_corrects_noisy_symbols():
-    from gpslab import inav
+    from gnsslab import inav
     rng = np.random.default_rng(1)
     raw_errors = 0
     for _ in range(20):
@@ -178,7 +178,7 @@ def test_viterbi_corrects_noisy_symbols():
 
 
 def test_interleaver_round_trip():
-    from gpslab import inav
+    from gnsslab import inav
     x = np.arange(240)
     assert np.array_equal(inav.deinterleave(inav.interleave(x)), x)
     assert not np.array_equal(inav.interleave(x), x)
@@ -186,7 +186,7 @@ def test_interleaver_round_trip():
 
 @pytest.mark.parametrize("wt", [0, 1, 2, 3, 4, 5, 6, 10])
 def test_word_round_trip(wt):
-    from gpslab import inav
+    from gnsslab import inav
     eph = inav.example_ephemeris(7, 345600.0, 1424)
     vals = inav.word_values(wt, eph, 345002.0, 1424)
     t, f = inav.decode_word(inav.encode_word(wt, vals))
@@ -199,9 +199,9 @@ def test_word_round_trip(wt):
 def test_inav_decoding_end_to_end(tmp_path):
     """Synthetic Galileo satellite with I/NAV at 30 dB-Hz: 34 s give all
     words, a complete ephemeris and the exact GST of each page."""
-    from gpslab import inav
-    from gpslab.signalgen import generate_file
-    from gpslab.tracking import ChannelStart, TrackParams, track_channel
+    from gnsslab import inav
+    from gnsslab.signalgen import generate_file
+    from gnsslab.tracking import ChannelStart, TrackParams, track_channel
     s = SatSignal(prn=11, system="galileo", doppler=1830.0, doppler_rate=-0.5,
                   code_phase=1234.5, cn0=30.0, nav_tow_s=345001.0, nav_week=2448)
     sz = Scenario(fs=4e6, ppm=0.4, seed=3, sats=[s])
@@ -227,7 +227,7 @@ def test_inav_decoding_end_to_end(tmp_path):
 
 def _mixed_measurements(isb_m, t_rx=345700.0, clock_m=12345.0):
     """Exact satellite times for visible GPS and Galileo example satellites."""
-    from gpslab import inav, navigation as nav, position as po
+    from gnsslab import inav, navigation as nav, position as po
     rx = po.lla_to_ecef(51.2277, 6.7927, 100.0)
     ephs, meas = {}, []
     cands = [(p, nav.example_ephemeris(p, 345600.0, 2448)) for p in range(1, 33)] + \
@@ -245,7 +245,7 @@ def _mixed_measurements(isb_m, t_rx=345700.0, clock_m=12345.0):
 
 @pytest.mark.parametrize("isb_m", [0.0, 25.0])
 def test_mixed_solution_estimates_bias(isb_m):
-    from gpslab import position as po
+    from gnsslab import position as po
     rx, ephs, meas, t_rx = _mixed_measurements(isb_m)
     n_gal = sum(po.is_galileo(p) for p, _ in meas)
     assert n_gal >= 2 and len(meas) - n_gal >= 2 and len(meas) >= 6
@@ -259,7 +259,7 @@ def test_mixed_solution_estimates_bias(isb_m):
 
 
 def test_galileo_only_solution():
-    from gpslab import position as po
+    from gnsslab import position as po
     rx, ephs, meas, t_rx = _mixed_measurements(0.0)
     gal = [m for m in meas if po.is_galileo(m[0])]
     if len(gal) < 4:
@@ -269,6 +269,6 @@ def test_galileo_only_solution():
 
 
 def test_sat_labels():
-    from gpslab import position as po
+    from gnsslab import position as po
     assert po.sat_label(po.sat_id("galileo", 5)) == "E05"
     assert po.sat_label(po.sat_id("gps", 5)) == "G05"

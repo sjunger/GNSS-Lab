@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from gpslab import hackrf
+from gnsslab import hackrf
 
 
 def test_command_receive_only():
@@ -97,7 +97,7 @@ def test_gui_recording(tmp_path, stand_in_program):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6 import QtCore, QtWidgets
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    from gpslab.gui import MainWindow
+    from gnsslab.gui import MainWindow
     settings = QtCore.QSettings(str(tmp_path / "t.ini"), QtCore.QSettings.IniFormat)
     w = MainWindow(settings)
     r = w.record_tab

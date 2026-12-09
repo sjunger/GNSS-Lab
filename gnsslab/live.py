@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -322,15 +323,26 @@ class HackRFSource(Source):
 # ---------------------------------------------------------------------------
 # Ephemeris cache
 # ---------------------------------------------------------------------------
-def default_cache_path() -> str:
+def _cache_dir(name: str, linux_name: str) -> str:
     if sys.platform == "darwin":
-        base = os.path.expanduser("~/Library/Caches/GPS-Lab")
-    elif sys.platform.startswith("win"):
-        base = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "GPS-Lab")
-    else:
-        base = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")),
-                            "gpslab")
-    return os.path.join(base, "ephemerides.json")
+        return os.path.expanduser(f"~/Library/Caches/{name}")
+    if sys.platform.startswith("win"):
+        return os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), name)
+    return os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")),
+                        linux_name)
+
+
+def default_cache_path() -> str:
+    """Ephemeris cache; a cache of the former name GPS-Lab is taken over once."""
+    path = os.path.join(_cache_dir("GNSS-Lab", "gnsslab"), "ephemerides.json")
+    old = os.path.join(_cache_dir("GPS-Lab", "gpslab"), "ephemerides.json")
+    if not os.path.exists(path) and os.path.exists(old):
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            shutil.copyfile(old, path)
+        except OSError:
+            pass
+    return path
 
 
 def gps_seconds(unix_time: float) -> float:

@@ -10,11 +10,11 @@ import math
 import numpy as np
 import pytest
 
-from gpslab import guard as gd
-from gpslab import live
-from gpslab import navigation as nv
-from gpslab import position as po
-from gpslab.signalgen import Jammer, SatSignal, Scenario, generate, generate_file
+from gnsslab import guard as gd
+from gnsslab import live
+from gnsslab import navigation as nv
+from gnsslab import position as po
+from gnsslab.signalgen import Jammer, SatSignal, Scenario, generate, generate_file
 
 T_START = 300626.0
 WEEK = 2448

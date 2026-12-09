@@ -5,7 +5,7 @@ import math
 import numpy as np
 import pytest
 
-from gpslab import navigation as nv
+from gnsslab import navigation as nv
 
 # Real subframe 5 of PRN 23 from a recording (09.12.2026), preceded by the
 # last 2 bits of the previous subframe. Checks the parity table independently
@@ -91,7 +91,7 @@ class _Track:
     """Minimal stand-in for a tracking result."""
 
     def __init__(self, prn, bits, bit_boundary=7, fs=4e6):
-        from gpslab.tracking import MODE_PLL
+        from gnsslab.tracking import MODE_PLL
         n = len(bits) * 20 + bit_boundary
         ip = np.full(n, 0.0)
         ip[bit_boundary:] = np.repeat(np.where(bits > 0, 1.0, -1.0), 20)
@@ -159,7 +159,7 @@ def test_clock_correction():
 @pytest.fixture(scope="module")
 def e2e_file(tmp_path_factory):
     """Synthetic recording with a real navigation message (subframe 1 from 4 s)."""
-    from gpslab.signalgen import SatSignal, Scenario, generate_file
+    from gnsslab.signalgen import SatSignal, Scenario, generate_file
     path = str(tmp_path_factory.mktemp("nav") / "nav.bin")
     sz = Scenario(fs=2e6, ppm=0.8, seed=5, sats=[
         SatSignal(prn=7, doppler=1500, doppler_rate=-0.4, code_phase=321.3, cn0=40,
@@ -171,8 +171,8 @@ def e2e_file(tmp_path_factory):
 
 
 def test_end_to_end(e2e_file):
-    from gpslab.signalgen import Generator
-    from gpslab.tracking import ChannelStart, TrackParams, track_channel
+    from gnsslab.signalgen import Generator
+    from gnsslab.tracking import ChannelStart, TrackParams, track_channel
     path, sz = e2e_file
     gen = Generator(sz, 10)
     for i, s in enumerate(sz.sats):

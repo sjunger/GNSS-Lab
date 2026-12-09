@@ -1,4 +1,4 @@
-"""Allows running as `python -m gpslab …`."""
+"""Allows running as `python -m gnsslab …`."""
 import sys
 
 from .cli import main

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Install GPS-Lab (macOS and Linux)
+# Install GNSS-Lab (macOS and Linux)
 #
 # Requirement: Python 3.9 or newer (python3). The script creates a virtual
-# environment .venv in the project folder, installs GPS-Lab with the user
+# environment .venv in the project folder, installs GNSS-Lab with the user
 # interface and creates a shortcut on the desktop.
 #
 #   ./install.sh                 install everything
@@ -47,15 +47,15 @@ if [ ! -x .venv/bin/python ]; then
 fi
 .venv/bin/python -m pip install --upgrade pip >/dev/null
 if [ "$GUI" = 1 ]; then
-  echo "Installing GPS-Lab with user interface (NumPy, SciPy, matplotlib, PySide6, pyqtgraph) …"
+  echo "Installing GNSS-Lab with user interface (NumPy, SciPy, matplotlib, PySide6, pyqtgraph) …"
   .venv/bin/python -m pip install -e ".[gui]"
 else
-  echo "Installing GPS-Lab (command line only) …"
+  echo "Installing GNSS-Lab (command line only) …"
   .venv/bin/python -m pip install -e ".[plot,fast]"
 fi
 
 if [ "$GUI" = 1 ]; then
-  .venv/bin/python -m gpslab.desktop $DESKTOP_ARG
+  .venv/bin/python -m gnsslab.desktop $DESKTOP_ARG
   if [ "$(uname)" = "Linux" ]; then
     echo
     echo "Note for Linux: if the interface does not start (error about 'xcb'), system libraries"
@@ -65,5 +65,5 @@ fi
 
 chmod +x start.sh 2>/dev/null || true
 echo
-echo "Done. Start the user interface:  ./start.sh   (or the 'GPS-Lab' icon on the desktop)"
-echo "Command line:                    .venv/bin/gpslab --help"
+echo "Done. Start the user interface:  ./start.sh   (or the 'GNSS-Lab' icon on the desktop)"
+echo "Command line:                    .venv/bin/gnsslab --help"

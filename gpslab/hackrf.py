@@ -7,6 +7,7 @@ eine Datei) und lehnt jeden Befehl ab, der eine Sendeoption enthält
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -84,8 +85,22 @@ def befehl(pfad: str, par: AufnahmeParameter, programm: Optional[str] = None) ->
     return b
 
 
-def finde_programm() -> Optional[str]:
-    return shutil.which(PROGRAMM)
+# Übliche Installationsorte. Ein per Desktop-Symbol gestartetes Programm erbt
+# unter macOS nur den Minimal-PATH (/usr/bin:/bin:…) ohne Homebrew.
+SUCHORTE = [
+    "/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin",
+    os.path.expanduser("~/.local/bin"),
+    r"C:\Program Files\PothosSDR\bin", r"C:\Program Files\HackRF\bin",
+]
+
+
+def finde_programm(zusatz_orte: Optional[List[str]] = None) -> Optional[str]:
+    """Pfad zu hackrf_transfer: erst über PATH, dann an den üblichen Orten."""
+    gefunden = shutil.which(PROGRAMM)
+    if gefunden:
+        return gefunden
+    orte = list(zusatz_orte or []) + SUCHORTE
+    return shutil.which(PROGRAMM, path=os.pathsep.join(o for o in orte if os.path.isdir(o)))
 
 
 _LEISTUNG = re.compile(r"average power\s+(-?[\d.]+)\s*dBfs", re.IGNORECASE)

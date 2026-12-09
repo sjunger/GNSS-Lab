@@ -118,3 +118,10 @@ def test_oberflaeche_aufnahme(tmp_path, ersatzprogramm):
     assert "dBFS" in w.aufnahme_reiter.text.text()
     assert einst.value("aufnahme/dauer") in (1, 1.0, "1", "1.0")
     w.close()
+
+
+def test_programm_ohne_path(monkeypatch, ersatzprogramm):
+    """Start per Desktop-Symbol: PATH ohne Homebrew – Suche an den üblichen Orten."""
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    ordner = os.path.dirname(ersatzprogramm)
+    assert hackrf.finde_programm([ordner]) == ersatzprogramm

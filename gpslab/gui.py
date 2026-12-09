@@ -34,7 +34,6 @@ from .tracking import (MODUS_PLL, TrackParameter, lade, speichere, starts_aus_ac
                        verfolge_alle)
 
 RESSOURCEN = Path(__file__).parent / "ressourcen"
-IMPRESSUM_URL = "https://j-lab.io"
 FARBEN = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2",
           "#7f7f7f", "#bcbd22", "#17becf", "#393b79", "#637939"]
 
@@ -732,9 +731,7 @@ class Hauptfenster(QtWidgets.QMainWindow):
         self.fortschritt.setMaximumWidth(160)
         self.fortschritt.hide()
         self.statusBar().addWidget(self.fortschritt)
-        fuss = QtWidgets.QLabel(f'Copyright Stefan Junger – <a href="{IMPRESSUM_URL}">'
-                                'Weitere Informationen &amp; Impressum</a>')
-        fuss.setOpenExternalLinks(True)
+        fuss = QtWidgets.QLabel("Copyright Stefan Junger")
         self.statusBar().addPermanentWidget(fuss)
 
         self._menue()
@@ -756,8 +753,6 @@ class Hauptfenster(QtWidgets.QMainWindow):
         a.setShortcut(QtGui.QKeySequence.Quit)
         h = self.menuBar().addMenu("&Hilfe")
         h.addAction("Über GPS-Lab", self.ueber)
-        h.addAction("Weitere Informationen & Impressum",
-                    lambda: QtGui.QDesktopServices.openUrl(QtCore.QUrl(IMPRESSUM_URL)))
 
     # ---- Hilfen für die Reiter
     def log(self, text):
@@ -875,8 +870,8 @@ class Hauptfenster(QtWidgets.QMainWindow):
             "Positionsbestimmung, Stufe für Stufe.</p>"
             "<p><b>Nur Empfang.</b> Synthetische Signale werden ausschließlich als Datei "
             "erzeugt und dürfen niemals ausgesendet werden.</p>"
-            f'<p>Copyright Stefan Junger – <a href="{IMPRESSUM_URL}">Weitere Informationen '
-            "&amp; Impressum</a></p>")
+            "<p>Copyright Stefan Junger<br>Lizenz: GNU General Public License v3.0 "
+            "(GPL-3.0), siehe Datei LICENSE.</p>")
 
     def closeEvent(self, ev):
         self.einst.setValue("datei", self.datei.text())

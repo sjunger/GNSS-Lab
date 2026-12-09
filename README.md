@@ -121,3 +121,12 @@ Acquisition (mit und ohne TCXO, schwache Signale, Code-Doppler, andere
 Abtastraten). Für das Tracking werden Code- und Trägerfehler, Bitgrenze,
 fehlerfreie Navigationsbits und C/N0 gegen die Sollwerte des Generators
 geprüft (45 bis 31 dB-Hz).
+
+## Lizenz
+
+Copyright © Stefan Junger
+
+GPS-Lab ist freie Software unter der GNU General Public License, Version 3
+oder (nach Wahl) jeder späteren Version (GPL-3.0-or-later). Den vollständigen
+Text enthält die Datei [LICENSE](LICENSE). Das Programm wird ohne jede
+Gewährleistung bereitgestellt.

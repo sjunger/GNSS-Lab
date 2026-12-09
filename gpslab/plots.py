@@ -128,13 +128,13 @@ def tracking_overview(tracks, path: Optional[str] = None, show: bool = True):
         ip = d["ip"]
         norm = np.percentile(np.abs(ip), 90) or 1.0
         ax[0, 0].plot(t, ip / norm / 2.5 + i, lw=0.4)
-        ax[0, 1].plot(t, d["cn0"], lw=1, label=f"PRN {tr.prn}")
+        ax[0, 1].plot(t, d["cn0"], lw=1, label=f"{tr.name}")
         f = d["f_carrier"]
-        ax[1, 0].plot(t, f - np.median(f), lw=1, label=f"PRN {tr.prn} ({np.median(f):+.0f} Hz)")
-        ax[1, 1].plot(t, d["lock"], lw=1, label=f"PRN {tr.prn}")
+        ax[1, 0].plot(t, f - np.median(f), lw=1, label=f"{tr.name} ({np.median(f):+.0f} Hz)")
+        ax[1, 1].plot(t, d["lock"], lw=1, label=f"{tr.name}")
     ax[0, 0].set_yticks(range(len(tracks)))
-    ax[0, 0].set_yticklabels([f"PRN {tr.prn}" for tr in tracks])
-    ax[0, 0].set_title("Prompt I (sign = navigation bits)")
+    ax[0, 0].set_yticklabels([f"{tr.name}" for tr in tracks])
+    ax[0, 0].set_title("Prompt I (GPS: sign = navigation bits; Galileo: pilot)")
     ax[0, 1].set_ylabel("C/N0 [dB-Hz]")
     ax[0, 1].set_title("Signal strength")
     ax[0, 1].legend(fontsize=8)
@@ -167,7 +167,7 @@ def tracking_channel(tr, path: Optional[str] = None, show: bool = True):
     ax[0, 0].set_aspect("equal", "datalim")
     ax[0, 0].set_xlabel("I")
     ax[0, 0].set_ylabel("Q")
-    ax[0, 0].set_title(f"PRN {tr.prn}: prompt I/Q (locked: two point clouds on the I axis)")
+    ax[0, 0].set_title(f"{tr.name}: prompt I/Q (locked: on the I axis)")
     ax[0, 0].legend(fontsize=8, markerscale=8)
     # 2) prompt I and Q over time
     ax[0, 1].plot(t, d["ip"], lw=0.4, label="I")

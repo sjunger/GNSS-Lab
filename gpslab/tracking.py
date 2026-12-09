@@ -94,6 +94,7 @@ class ChannelStart:
     prn: int
     doppler: float                     # measured Doppler [Hz]
     code_start_sample: float           # sample at which a code period begins
+    system: str = "gps"                # "gps" or "galileo" (stage 6B)
 
 
 @dataclass
@@ -111,6 +112,11 @@ class Track:
     pll_from_s: Optional[float] = None  # time of the switch to PLL mode
     corrections: int = 0               # interventions of the false-lock detector
     k0: int = 0                        # index of the first stored code period (live)
+    system: str = "gps"                # "gps" (1 ms periods) or "galileo" (4 ms periods)
+
+    @property
+    def name(self) -> str:
+        return f"E{self.prn:02d}" if self.system == "galileo" else f"PRN {self.prn}"
 
     def __len__(self):
         return len(self.data["ip"])
@@ -139,7 +145,7 @@ class Track:
         ok = pll & (np.nan_to_num(d["lock"], nan=0.0) > self.lock_threshold)
         rate = float(np.polyfit(t[ok], f[ok], 1)[0]) if ok.sum() > 500 else None
         return {
-            "prn": self.prn,
+            "prn": self.prn, "system": self.system,
             "status": self.status,
             "duration_s": round(float(t[-1] - t[0]), 3),
             "code_periods": n,
@@ -219,15 +225,19 @@ class ChannelTracker:
     with coherent integration over coh_ms within one navigation bit.
     """
 
+    FIELDS = FIELDS
+    SYSTEM = "gps"
+    SYNC_PERIOD = 20                   # code periods per navigation bit
+
     def __init__(self, source, start: ChannelStart, par: TrackParams,
                  capacity: int = 0, window_ms: Optional[int] = None):
-        if 20 % par.coh_ms:
+        if self.SYSTEM == "gps" and 20 % par.coh_ms:
             raise ValueError("coh_ms must divide 20 (1, 2, 4, 5, 10, 20)")
         self.start, self.par, self.window_ms = start, par, window_ms
         self.cap = max(capacity, (window_ms or 0) + 10000, 1000)
         self.data = {k: np.full(self.cap, np.nan, dtype=np.float64
                                 if k in ("sample", "carrier_phase") else np.float32)
-                     for k in FIELDS}
+                     for k in self.FIELDS}
         self.k0 = 0                    # index of the oldest stored code period
         self.k = 0                     # number of processed code periods
         self.status = "tracking"
@@ -281,14 +291,16 @@ class ChannelTracker:
         """Result so far as a Track (indices relative to k0)."""
         n = self.k - self.k0
         data = {key: (arr[:n].copy() if copy else arr[:n]) for key, arr in self.data.items()}
-        bb = None if self.bit_boundary is None else (self.bit_boundary - self.k0) % 20
+        bb = None if self.bit_boundary is None else \
+            (self.bit_boundary - self.k0) % self.SYNC_PERIOD
         return Track(prn=self.prn, fs=self.par.fs, data=data, status=self.status,
                      compute_time=self.compute_time, start=self.start,
                      settle_time=self.par.settle_time,
                      lock_threshold=self.par.lock_threshold, bit_boundary=bb,
-                     pll_from_s=self.pll_from, corrections=self.corrections, k0=self.k0)
+                     pll_from_s=self.pll_from, corrections=self.corrections, k0=self.k0,
+                     system=self.SYSTEM)
 
-    def _loop(self, source):
+    def _loop(self, source):  # noqa: C901 – one loop, deliberately in one place
         par, start = self.par, self.start
         fs = par.fs
         end = yield
@@ -487,7 +499,11 @@ def track_channel(path: str, start: ChannelStart, par: TrackParams) -> Track:
     if par.duration is not None:
         end = min(end, int(start.code_start_sample + par.duration * par.fs))
     n_max = max(0, int((end - start.code_start_sample) / par.fs * 1000) + 5)
-    v = ChannelTracker(reader, start, par, capacity=n_max)
+    if start.system == "galileo":
+        from .galtracking import GalileoTracker
+        v = GalileoTracker(reader, start, par, capacity=n_max // 4 + 5)
+    else:
+        v = ChannelTracker(reader, start, par, capacity=n_max)
     v.advance(end)
     v.finish()
     return v.track(copy=False)
@@ -536,7 +552,8 @@ def starts_from_acq(acq: dict, prns: Optional[Sequence[int]] = None) -> List[Cha
     for k in acq["channels"]:
         if (prns is None and k["prn"] in found) or (prns is not None and k["prn"] in prns):
             out.append(ChannelStart(prn=k["prn"], doppler=k["doppler_hz"],
-                                    code_start_sample=k["code_start_sample_absolute"]))
+                                    code_start_sample=k["code_start_sample_absolute"],
+                                    system=acq.get("params", {}).get("system", "gps")))
     return out
 
 
@@ -545,7 +562,7 @@ def save(path: str, tracks: Sequence[Track], par: TrackParams, source: str) -> N
     arrays = {}
     for tr in tracks:
         for key, arr in tr.data.items():
-            arrays[f"prn{tr.prn}_{key}"] = arr
+            arrays[f"{_key(tr.system, tr.prn)}_{key}"] = arr
     meta = {
         "stage": "tracking", "source": source, "fs": par.fs,
         "params": asdict(par),
@@ -553,6 +570,10 @@ def save(path: str, tracks: Sequence[Track], par: TrackParams, source: str) -> N
                           start=asdict(tr.start) if tr.start else None) for tr in tracks],
     }
     np.savez_compressed(path, meta=np.array(json.dumps(meta, ensure_ascii=False)), **arrays)
+
+
+def _key(system: str, prn: int) -> str:
+    return f"gal{prn}" if system == "galileo" else f"prn{prn}"
 
 
 def load(path: str) -> tuple:
@@ -563,12 +584,14 @@ def load(path: str) -> tuple:
     par = meta.get("params", {})
     for k in meta["channels"]:
         prn = k["prn"]
-        data = {f: z[f"prn{prn}_{f}"] for f in FIELDS if f"prn{prn}_{f}" in z}
+        system = (k.get("start") or {}).get("system", "gps")
+        head = _key(system, prn) + "_"
+        data = {f[len(head):]: z[f] for f in z.files if f.startswith(head)}
         st = ChannelStart(**k["start"]) if k.get("start") else None
         tracks.append(Track(prn=prn, fs=meta["fs"], data=data, status=k["status"],
                             compute_time=k.get("compute_time_s", 0.0), start=st,
                             settle_time=par.get("settle_time", 0.25),
                             lock_threshold=par.get("lock_threshold", 0.6),
                             bit_boundary=k.get("bit_boundary"), pll_from_s=k.get("pll_from_s"),
-                            corrections=k.get("false_lock_corrections", 0)))
+                            corrections=k.get("false_lock_corrections", 0), system=system))
     return tracks, meta

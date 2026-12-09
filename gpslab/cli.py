@@ -387,36 +387,44 @@ def _acq_for_tracking(args) -> dict:
         with open(args.acq, encoding="utf-8") as fh:
             return json.load(fh)
     print("No --acq file given: running the acquisition first …")
-    par = AcqParams(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
-                    doppler_center=_centre_offset(args))
+    if getattr(args, "system", "gps") == "galileo":
+        from .galileo import acq_params
+        par = acq_params(args.fs, ms=max(40, args.ms // 4 * 4), doppler_max=args.doppler,
+                         doppler_center=_centre_offset(args))
+    else:
+        par = AcqParams(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
+                        doppler_center=_centre_offset(args))
     try:
         res, _iq = staged_search(args.file, args.format, par, skip_ms=args.skip,
                                  refine_ms=args.refine, long_ms=args.long_ms)
     except ValueError as e:
         sys.exit(str(e))
-    print(f"  found: {', '.join(str(k.prn) for k in res.found()) or 'none'} "
+    print(f"  found: {', '.join(_sat_name(res, k.prn).strip() for k in res.found()) or 'none'} "
           f"({res.compute_time:.1f} s)")
     return res.as_dict()
 
 
 def _track_table(tracks):
-    print(" PRN  dur.[s]  bit bound.  PLL from[s]  C/N0[dB-Hz]  lock frac.  "
+    print(" PRN  dur.[s]  bit/sec.  PLL from[s]  C/N0[dB-Hz]  lock frac.  "
           "Doppler start→end [Hz]  rate[Hz/s]  status")
-    print(" ---  -------  ----------  -----------  -----------  ----------  "
+    print(" ---  -------  --------  -----------  -----------  ----------  "
           "----------------------  ----------  ------")
     for tr in tracks:
         z = tr.summary()
+        name = f"E{tr.prn:02d}" if tr.system == "galileo" else f"{tr.prn:3d}"
         if not z.get("code_periods"):
-            print(f" {tr.prn:3d}  {'–':>7}  {tr.status}")
+            print(f" {name}  {'–':>7}  {tr.status}")
             continue
         cn0 = f"{z['cn0_mean_dbhz']:11.1f}" if z["cn0_mean_dbhz"] is not None else "          –"
         rate = f"{z['doppler_rate_hz_s']:+10.2f}" if z["doppler_rate_hz_s"] is not None else "         –"
         pll = f"{z['pll_from_s']:11.2f}" if z["pll_from_s"] is not None else "          –"
-        bb = f"{z['bit_boundary']:10d}" if z["bit_boundary"] is not None else "         –"
-        print(f" {tr.prn:3d}  {z['duration_s']:7.2f}  {bb}  {pll}  {cn0}  "
+        bb = f"{z['bit_boundary']:8d}" if z["bit_boundary"] is not None else "       –"
+        print(f" {name}  {z['duration_s']:7.2f}  {bb}  {pll}  {cn0}  "
               f"{100*z['lock_fraction']:8.1f} %  {z['doppler_start_hz']:+10.0f} → "
               f"{z['doppler_end_hz']:+8.0f}  {rate}  {tr.status}")
-    print("\n  lock fraction: share of time in PLL mode with lock indicator > threshold.")
+    print("\n  bit/sec.: GPS bit boundary (code period mod 20), Galileo secondary code "
+          "alignment (mod 25).")
+    print("  lock fraction: share of time in PLL mode with lock indicator > threshold.")
     print("  The Doppler rate of real satellites is about −1 … +1 Hz/s "
           "(plus drift of the receiver oscillator).")
 
@@ -431,13 +439,18 @@ def _compute_tracks(args):
     par = TrackParams(fs=args.fs, fmt=args.format, duration=args.duration, coh_ms=args.coh_ms,
                       bn_pll=args.bn_pll, bn_dll=args.bn_dll, bn_fll=args.bn_fll,
                       correlator_spacing=args.correlator_spacing)
-    print(f"Tracking PRN {', '.join(str(s.prn) for s in starts)}"
+    gal = starts[0].system == "galileo"
+    names = ", ".join((f"E{s.prn:02d}" if gal else str(s.prn)) for s in starts)
+    print(f"Tracking {'Galileo ' + names if gal else 'PRN ' + names}"
           + (f" for {args.duration:g} s" if args.duration else " to the end of the file")
-          + f" (PLL {par.bn_pll:g} Hz, {par.coh_ms} ms coherent, DLL {par.bn_dll:g} Hz) …")
+          + (f" (pilot PLL {par.bn_pll:g} Hz, 20 ms coherent, BOC DLL {par.bn_dll:g} Hz, "
+             "spacing 0.2 chip) …" if gal else
+             f" (PLL {par.bn_pll:g} Hz, {par.coh_ms} ms coherent, DLL {par.bn_dll:g} Hz) …"))
     t0 = time.time()
 
     def progress(tr):
-        print(f"  PRN {tr.prn:2d}: {len(tr)} ms in {tr.compute_time:.1f} s – {tr.status}")
+        ms = len(tr) * (4 if tr.system == "galileo" else 1)
+        print(f"  {tr.name:>6}: {ms} ms in {tr.compute_time:.1f} s – {tr.status}")
 
     tracks = track_all(args.file, starts, par, processes=args.processes, progress=progress)
     print(f"  total {time.time() - t0:.1f} s\n")
@@ -1075,6 +1088,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("track", help="stage 2: follow satellites (tracking)")
     _common_input(p)
     _tracking_options(p)
+    p.add_argument("--system", choices=("gps", "galileo"), default="gps",
+                   help="gps (C/A) or galileo (E1, stage 6B) – default gps")
     p.add_argument("--npz", metavar="FILE", help="save the tracks (hand-over to stage 3)")
     p.add_argument("--plot", action="store_true", help="show plots")
     p.add_argument("--save", metavar="PNG", help="save the plot to a file")

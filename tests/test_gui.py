@@ -97,6 +97,9 @@ def test_oberflaeche_alle_reiter(app, tmp_path):
     assert lr.tabelle.rowCount() == 3
     assert [lr.tabelle.item(i, 0).text() for i in range(3)] == ["4", "11", "22"]
     assert "beendet" in lr.status.text() and "Noch keine Position" in lr.text.text()
+    from gpslab.waechter import PRUEFUNGEN
+    assert lr.w_tabelle.rowCount() == len(PRUEFUNGEN) and "Wächter:" in lr.ampel.text()
+    assert lr.w_tabelle.item(0, 0).text() == "Pegel"
     assert "Satellitensuche" in w.protokoll.toPlainText()
     w.close()
     assert einst.value("datei") == datei

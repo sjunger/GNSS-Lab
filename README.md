@@ -22,7 +22,8 @@ synthetischen Daten automatisch getestet (inspiriert vom 40C3-Vortrag
 | 3 | Navigationsnachricht (Parität, TOW, Woche, Ephemeriden, Uhr) | fertig | `gpslab nav` → [Doku](docs/stufe3_navigation.md) |
 | 4 | Positionsbestimmung (Pseudoentfernungen, Korrekturen, DOP, Locator, Plausibilität) | fertig | `gpslab pos` → [Doku](docs/stufe4_position.md) |
 | 5 | Live-Betrieb (laufende Verarbeitung, Position jede Sekunde, Ephemeriden-Zwischenspeicher) | fertig | `gpslab live` → [Doku](docs/stufe5_live.md) |
-| 6 | Erweiterungen (Jamming/Spoofing, Galileo, …) | später | |
+| 6A | Wächter gegen Störung (Jamming) und Täuschung (Spoofing) | fertig | `gpslab waechter` → [Doku](docs/stufe6_waechter.md) |
+| 6B… | weitere Erweiterungen (Genauigkeit, Galileo, EGNOS) | später | |
 
 ## Installation
 
@@ -56,14 +57,16 @@ Die **Oberfläche** führt in sechs Reitern durch die Stufen:
 3. **Tracking:** Bits, C/N0, Doppler, Lock sowie eine Detailansicht je Kanal.
 4. **Navigation:** Subframes, Parität, GPS-Zeit, Ephemeriden und Uhrkorrektur.
 5. **Position:** Koordinaten, Locator, DOP, Himmelsansicht und Plausibilitätsprüfung.
-6. **Live:** HackRF-Empfang (oder Wiedergabe) mit Kanalliste, Himmelsansicht und Position jede Sekunde.
+6. **Live:** HackRF-Empfang (oder Wiedergabe) mit Kanalliste, Himmelsansicht und Position jede Sekunde,
+   dazu die Wächter-Ampel und die Prüftabelle gegen Störung und Spoofing.
 
 Über *Datei → Testsignal erzeugen* lässt sich ohne Hardware eine
 synthetische Aufnahme erstellen. Einstellungen und die zuletzt geöffnete Datei
 merkt sich das Programm.
 
 Die **Kommandozeile** bietet dieselben Funktionen und eignet sich für Skripte:
-`gpslab aufnahme | live | info | synth | acq | track | trackplot | nav | pos` (jeweils mit `--help`).
+`gpslab aufnahme | live | waechter | info | synth | acq | track | trackplot | nav | pos`
+(jeweils mit `--help`).
 
 ## Aufnahme mit dem HackRF
 
@@ -104,10 +107,16 @@ gpslab nav ~/gps_l1.bin --json ergebnisse/nav.json            # Navigationsnachr
 gpslab pos ~/gps_l1_60s.bin --plot                            # Position (≥ 40 s Aufnahme)
 gpslab live                                                   # live mit dem HackRF
 gpslab live --datei ~/gps_l1_60s.bin                          # Aufnahme in Echtzeit wiedergeben
+gpslab waechter ~/gps_live_20261209_182533.bin --grafik w.png # auf Störung/Spoofing prüfen
 
 # Ohne Hardware: synthetische Aufnahme erzeugen und auswerten
 gpslab synth test.bin --dauer 1 --seed 1
 gpslab acq test.bin                      # vergleicht automatisch mit test.bin.json
+
+# Stör- und Spoofing-Szenarien – nur als Datei, niemals aussenden
+gpslab synth stoer.bin --ort JO31jf --fs 2M --dauer 20 --stoerer cw:25:200k:12
+gpslab synth spoof.bin --ort JO31jf --fs 2M --dauer 20 --spoofer JO31nr:0:48:60
+gpslab waechter spoof.bin --fs 2M
 ```
 
 ## Projektstruktur
@@ -117,12 +126,14 @@ gpslab/
   konstanten.py    GPS-Konstanten (IS-GPS-200)
   cacode.py        C/A-Code-Generator PRN 1–32
   iq.py            IQ-Dateien lesen/schreiben (int8, uint8, int16, float32), Pegelstatistik
-  signalgen.py     synthetischer Signalgenerator (Doppler, Code-Doppler, C/N0, ppm, Navigationsnachricht)
+  signalgen.py     synthetischer Signalgenerator (Doppler, Code-Doppler, C/N0, ppm, Navigationsnachricht,
+                   Störer und zeitlich begrenzte Signale – nur als Datei)
   acquisition.py   Stufe 1: PCPS-Acquisition, Versatzschätzung, Plausibilität
   tracking.py      Stufe 2: DLL, FLL/PLL, Bitsync, C/N0, Lock, Falsch-Lock-Detektor
   navigation.py    Stufe 3: Subframes, Parität, Ephemeriden, Uhrkorrektur, Kodierer
   position.py      Stufe 4: Bahnen, Pseudoentfernungen, Korrekturen, Ausgleich, DOP, Locator
   live.py          Stufe 5: Ringpuffer, Quellen, Hintergrundsuche, Zwischenspeicher, Live-Empfänger
+  waechter.py      Stufe 6A: Prüfungen gegen Störung und Spoofing, Suche nach doppelten Spitzen
   plots.py         Grafiken für die Kommandozeile (matplotlib)
   hackrf.py        Aufnahme über hackrf_transfer (nur Empfang, Sendeoptionen gesperrt)
   cli.py           Kommandozeile `gpslab`
@@ -139,7 +150,7 @@ referenz/          ursprüngliches Skript gps_acq.py (Ausgangspunkt)
 ## Tests
 
 ```bash
-.venv/bin/pytest          # ca. 1,5 min, inkl. Oberflächen-Rauchtest (offscreen)
+.venv/bin/pytest          # ca. 3 min, inkl. Oberflächen-Rauchtest (offscreen)
 ```
 
 Geprüft werden u. a. die ersten 10 Chips aller 32 PRNs gegen IS-GPS-200, die

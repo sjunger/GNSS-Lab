@@ -199,7 +199,7 @@ def test_ausfall_und_diagnose(live_datei, tmp_path):
     text = "\n".join(meld)
     assert z["erste_position_s"] < 9.0, text
     assert z["kanaele"] == [] and len(z["verloren"]) == 5, text
-    assert "C/N0 zuletzt" in text and "mehrere Satelliten innerhalb von 15 s" in text
+    assert "C/N0 zuletzt" in text and "Satellitenverluste" in text
     l = z["loesung"]
     assert l["alter_s"] > 4.0 and z["hinweis"].startswith("0 von 4")
     assert l["uhrzeit_utc"] == live._uhrzeit(l and e.loesungen[-1].t_gps - 18)

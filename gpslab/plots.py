@@ -317,3 +317,47 @@ def position(loesungen, zus: dict, fs: float, referenz: Optional[str] = None,
     ax.grid(alpha=0.3)
     fig.tight_layout()
     _ausgeben(plt, fig, datei, anzeigen)
+
+
+def waechter(w, datei: Optional[str] = None, anzeigen: bool = True):
+    """Verlauf des Wächters: Pegel, neue Spektrallinien, mittleres C/N0, Abstand zum Bezug."""
+    plt = _plt(anzeigen)
+    v = w.verlauf
+    fig, ax = plt.subplots(4, 1, figsize=(10, 9), sharex=True)
+    t = np.array(v["t"])
+    ax[0].plot(t, v["pegel"], color="tab:blue")
+    if w.pegel_bezug is not None:
+        for d, farbe in zip(w.par.pegel_db, ("orange", "red")):
+            ax[0].axhline(w.pegel_bezug + d, color=farbe, ls="--", lw=0.8)
+    ax[0].set_ylabel("Pegel [dBFS]")
+    ax[1].plot(t, v["linie"], color="tab:purple")
+    for d, farbe in zip(w.par.linie_db, ("orange", "red")):
+        ax[1].axhline(d, color=farbe, ls="--", lw=0.8)
+    ax[1].set_ylabel("neue Linie [dB]")
+    if v["cn0"]:
+        c = np.array(v["cn0"])
+        ax[2].plot(c[:, 0], c[:, 1], color="tab:green")
+    ax[2].set_ylabel("C/N0 Mittel [dB-Hz]")
+    if v["abstand"]:
+        a = np.array(v["abstand"])
+        ax[3].plot(a[:, 0], a[:, 1], ".", ms=3, color="tab:red")
+        for d, farbe in zip(w.par.bezug_km, ("orange", "red")):
+            ax[3].axhline(d, color=farbe, ls="--", lw=0.8)
+        ax[3].set_yscale("log")
+    ax[3].set_ylabel("Abstand Bezug [km]")
+    ax[3].set_xlabel("Signalzeit [s]")
+    for zeile in w.ereignisse:
+        try:
+            ts = float(zeile.split(" s ")[0])
+        except ValueError:
+            continue
+        farbe = "red" if "Alarm:" in zeile else "orange" if "auffällig:" in zeile else "grey"
+        for a_ in ax:
+            a_.axvline(ts, color=farbe, lw=1.0, alpha=0.8, zorder=0)
+    for a_ in ax:
+        a_.grid(alpha=0.3)
+    amp = w.ampel()
+    fig.suptitle(f"Wächter: {amp['text']}\n"
+                 "senkrechte Linien: Ereignisse (rot = Alarm, orange = auffällig)")
+    fig.tight_layout()
+    _ausgeben(plt, fig, datei, anzeigen)

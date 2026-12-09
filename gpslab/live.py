@@ -47,6 +47,7 @@ import numpy as np
 from . import hackrf
 from . import navigation as nv
 from . import position as po
+from . import waechter as wa
 from .acquisition import samples_pro_ms
 from .iq import get_format
 from .konstanten import F_L1, PRNS
@@ -151,6 +152,7 @@ class Quelle:
         self.info: dict = {}
         self.fehler: Optional[str] = None
         self.referenzzeit = time.time()        # für den 1024-Wochen-Überlauf
+        self.zeit_verlaesslich = False         # referenzzeit = Zeit des ersten Samples?
         self._stopp = threading.Event()
         self._fertig = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -219,7 +221,10 @@ class DateiQuelle(Quelle):
                  dauer: Optional[float] = None, referenzzeit: Optional[float] = None, **kw):
         super().__init__(fs, fmt, blockierend=tempo <= 0, **kw)
         self.pfad, self.tempo, self.dauer = pfad, tempo, dauer
-        self.referenzzeit = referenzzeit or nv.referenz_aus_datei(pfad)
+        name_zeit = wa.zeit_aus_dateiname(pfad)
+        self.referenzzeit = referenzzeit or name_zeit or nv.referenz_aus_datei(pfad)
+        # Zeitvergleich des Wächters nur mit bekannter Startzeit (Angabe oder Dateiname)
+        self.zeit_verlaesslich = (referenzzeit or name_zeit) is not None
 
     def _lauf(self) -> None:
         roh = np.memmap(self.pfad, dtype=self.fmt.dtype, mode="r")
@@ -274,6 +279,10 @@ class HackRFQuelle(Quelle):
                 roh = self.proc.stdout.read(n_bytes)
                 if not roh:
                     break
+                if not self.zeit_verlaesslich:
+                    # Rechneruhr zum ersten Sample (für den Zeitvergleich des Wächters)
+                    self.referenzzeit = time.time() - len(roh) / 2 / self.fs
+                    self.zeit_verlaesslich = True
                 if datei:
                     datei.write(roh)
                 roh = roh[:len(roh) // 2 * 2]
@@ -414,6 +423,8 @@ class LiveParameter:
     speicher: Optional[str] = None     # Pfad des Ephemeriden-Zwischenspeichers (None = aus)
     warte_auf_suche: bool = False      # Wiedergabe: Signal anhalten, bis die Suche fertig ist
     prozess_fuer_suche: bool = True
+    waechter: bool = True              # Störungs- und Spoofing-Wächter (Stufe 6A)
+    waechter_par: wa.WaechterParameter = field(default_factory=wa.WaechterParameter)
     # Live: Kanal erst nach 4 s Schwäche aufgeben (kurze Abschattungen überbrücken)
     track: TrackParameter = field(default_factory=lambda: TrackParameter(verlust_dauer=4.0))
 
@@ -468,8 +479,18 @@ class LiveEmpfaenger:
         self.woche: Optional[int] = None
         self._iono_gesehen: set = set()
         self._iono_quelle = "Speicher" if self.iono is not None else ""
-        self.pegel_ref: Optional[float] = None       # Pegel zur Überwachung [dBFS]
-        self._verlustzeiten: deque = deque(maxlen=32)
+        self._spitzen = None
+        self.naechster_blick = int(1.0 * self.fs)
+        self.naechste_spitzen = int(15.0 * self.fs)
+        self.waechter: Optional[wa.Waechter] = None
+        if self.par.waechter:
+            bezug = None
+            if self.par.referenz:
+                f = po.maidenhead_feld(self.par.referenz)
+                bezug = po.lla_zu_ecef(f["lat"], f["lon"], 0.0)
+            self.waechter = wa.Waechter(self.fs, self.par.waechter_par,
+                                        quelle.fmt.vollaussteuerung, bezug,
+                                        meldung=lambda t, text: self.melde(text))
         self._meldung = meldung
         self.meldungen: deque = deque(maxlen=200)
         self._neue: List[str] = []
@@ -504,6 +525,8 @@ class LiveEmpfaenger:
         """Holt verfügbare Blöcke und verarbeitet sie. Rückgabe: Anzahl Blöcke."""
         if self.par.warte_auf_suche and self._suche is not None:
             self._suche_pruefen(warten=True)
+        if self.par.warte_auf_suche and self._spitzen is not None:
+            self._spitzen_pruefen(warten=True)
         bloecke = self.quelle.hole(max_bloecke)
         for start, iq in bloecke:
             t = time.time()
@@ -511,7 +534,7 @@ class LiveEmpfaenger:
             for lk in self.kanaele.values():
                 lk.v.weiter(self.ring.ende)
             self._verluste()
-            self._pegel()
+            self._waechten()
             self._suche_pruefen()
             self._navigation()
             self._position()
@@ -520,6 +543,8 @@ class LiveEmpfaenger:
             self._last.append((iq.size / self.fs, dt))
             if self.par.warte_auf_suche and self._suche is not None:
                 self._suche_pruefen(warten=True)
+            if self.par.warte_auf_suche and self._spitzen is not None:
+                self._spitzen_pruefen(warten=True)
         return len(bloecke)
 
     def _verluste(self) -> None:
@@ -544,28 +569,60 @@ class LiveEmpfaenger:
             if pegel is not None:
                 info += f"; Pegel {pegel:.1f} dBFS"
             self.melde(f"PRN {prn}: {lk.v.status}" + (f" ({info})" if info else ""))
-            t = self.ring.ende / self.fs
-            self._verlustzeiten.append(t)
-            gleichzeitig = sum(1 for x in self._verlustzeiten if t - x <= 15.0)
-            if gleichzeitig == 3:
-                self.melde("Hinweis: mehrere Satelliten innerhalb von 15 s verloren – eher "
-                           "Störung oder Abschattung am Empfänger als Bahnbewegung")
+            if self.waechter:
+                self.waechter.verlust(self.ring.ende / self.fs, prn)
             # verlorene Satelliten bald wieder suchen
             if self._suche is None:
                 self.naechste_suche = min(self.naechste_suche, self.ring.ende + int(1.0 * self.fs))
 
-    def _pegel(self) -> None:
-        """Meldet Pegeländerungen ab 3 dB (Hinweis auf Störer oder Verstärkungsänderung)."""
-        p = self.quelle.info.get("dbfs")
-        if p is None:
+    # ---- Wächter (Stufe 6A) -----------------------------------------------
+    def _waechten(self) -> None:
+        w = self.waechter
+        if w is None:
             return
-        if self.pegel_ref is None:
-            self.pegel_ref = p
-        elif abs(p - self.pegel_ref) >= 3.0:
-            self.melde(f"Pegel ändert sich: {self.pegel_ref:.1f} → {p:.1f} dBFS "
-                       + ("(mehr Leistung – Störer in der Nähe?)" if p > self.pegel_ref
-                          else "(weniger Leistung)"))
-            self.pegel_ref = p
+        self._spitzen_pruefen()
+        if self.ring.ende < self.naechster_blick:
+            return
+        self.naechster_blick = self.ring.ende + int(1.0 * self.fs)
+        t = self.ring.ende / self.fs
+        iq, _ = self.ring.letzte(w.par.fft * w.par.bloecke)
+        w.spektrum(t, iq)
+        cn0 = {}
+        for prn, lk in self.kanaele.items():
+            v = lk.v
+            n = v.k - v.k0
+            if v.bitgrenze is None or n < 1:
+                continue                                 # noch im Einschwingen
+            c = v.daten["cn0"][max(0, n - 400):n]
+            c = c[np.isfinite(c)]
+            if c.size:
+                cn0[prn] = float(c[-1])
+        w.kanaele(t, cn0)
+        # doppelte Spitzen: regelmäßig, wenn gerade keine Suche läuft
+        if (self.ring.ende >= self.naechste_spitzen and self._suche is None
+                and self._spitzen is None and cn0):
+            ms = w.par.spitzen_ms
+            iq, start = self.ring.letzte(ms * samples_pro_ms(self.fs))
+            kan = []
+            for prn in cn0:
+                v = self.kanaele[prn].v
+                n = v.k - v.k0
+                kan.append((prn, float(v.daten["f_traeger"][n - 1]),
+                            float(v.daten["sample"][n - 1])))
+            self._spitzen = self._executor().submit(wa.spitzenauftrag, iq, start, self.fs,
+                                                    kan, ms)
+            self.naechste_spitzen = self.ring.ende + int(w.par.spitzen_alle_s * self.fs)
+
+    def _spitzen_pruefen(self, warten: bool = False) -> None:
+        if self._spitzen is None or not (warten or self._spitzen.done()):
+            return
+        try:
+            erg = self._spitzen.result()
+        except (BrokenProcessPool, OSError, RuntimeError):
+            erg = None
+        self._spitzen = None
+        if erg and self.waechter:
+            self.waechter.spitzen(self.ring.ende / self.fs, erg["ergebnis"])
 
     # ---- Satellitensuche ---------------------------------------------------
     def _suche_pruefen(self, warten: bool = False) -> None:
@@ -584,7 +641,7 @@ class LiveEmpfaenger:
                 return
             self._suche = None
             self._uebernimm(erg)
-        if self.ring.ende < self.naechste_suche:
+        if self.ring.ende < self.naechste_suche or self._spitzen is not None:
             return
         frei = [p for p in PRNS if p not in self.kanaele]
         if not frei or len(self.kanaele) >= self.par.max_kanaele:
@@ -656,6 +713,12 @@ class LiveEmpfaenger:
                         lk.eph.get("iode") != eph.get("iode"):
                     lk.eph, lk.eph_quelle = eph, "empfangen"
                     self.melde(f"PRN {lk.prn}: Ephemeride empfangen (IODE {eph.get('iode')})")
+                    if self.waechter:
+                        alt = self.vorrat.get(lk.prn)
+                        if alt is not None and abs(nv._zeitdiff(eph["toe"], alt["toe"])) > \
+                                EPH_GUELTIG_S:
+                            alt = None
+                        self.waechter.ephemeride(self.ring.ende / self.fs, lk.prn, eph, alt)
                     if self.par.speicher:
                         self.speicher.merke(lk.prn, eph)
             elif lk.eph is None and lk.prn in self.vorrat and lk.zeitmarke is not None:
@@ -736,6 +799,11 @@ class LiveEmpfaenger:
             return
         self.loesungen.append(lsg)
         self.hinweis = ""
+        if self.waechter:
+            erwartet = None
+            if self.quelle.zeit_verlaesslich:
+                erwartet = (gps_sekunden(self.quelle.referenzzeit) + s / self.fs) % nv.WOCHE_S
+            self.waechter.loesung(self.ring.ende / self.fs, lsg, kan, erwartet)
         if self.erste_position_s is None:
             self.erste_position_s = s / self.fs
             la, lo, h = lsg.lla
@@ -803,6 +871,7 @@ class LiveEmpfaenger:
             "iono_empfangen": self.iono is not None and self.iono != self.speicher.iono_utc
             if self.par.speicher else self.iono is not None,
             "fehler": self.quelle.fehler,
+            "waechter": self.waechter.zustand() if self.waechter else None,
         }
         self._neue = []
         if letzte is not None:

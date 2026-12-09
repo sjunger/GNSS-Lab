@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import time
+from typing import Optional
 
 import numpy as np
 
@@ -121,16 +122,52 @@ def _parse_sat(text: str):
     return s
 
 
+def _parse_stoerer(text: str):
+    """ART:JS[:FREQ[:START[:ENDE]]] – z. B. cw:25:200k:10 oder rauschen:10::5:20"""
+    from .signalgen import Stoerer
+    t = text.split(":")
+    if len(t) < 2 or t[0] not in ("cw", "rauschen"):
+        raise argparse.ArgumentTypeError("ART:JS[:FREQ[:START[:ENDE]]], ART = cw oder rauschen")
+    wert = lambda i, d: _zahl(t[i]) if len(t) > i and t[i] else d
+    return Stoerer(t[0], float(t[1]), wert(2, 0.0), wert(3, 0.0), wert(4, None))
+
+
+def _parse_spoofer(text: str):
+    """LOCATOR[:START[:CN0[:ZEITVERSATZ]]]"""
+    t = text.split(":")
+    try:
+        from .position import maidenhead_feld
+        maidenhead_feld(t[0])
+        return {"ort": t[0], "start_s": float(t[1]) if len(t) > 1 and t[1] else 0.0,
+                "cn0": float(t[2]) if len(t) > 2 and t[2] else 48.0,
+                "zeitversatz_s": float(t[3]) if len(t) > 3 and t[3] else 0.0}
+    except (ValueError, KeyError) as e:
+        raise argparse.ArgumentTypeError(f"LOCATOR[:START[:CN0[:ZEITVERSATZ]]] ({e})")
+
+
 def cmd_synth(args):
     from .signalgen import Szenario, erzeuge_datei, zufalls_szenario
-    if args.sat:
+    if args.spoofer and not args.ort:
+        sys.exit("--spoofer braucht --ort (bahnkonsistentes Szenario)")
+    if args.ort:
+        from .waechter import beispiel_szenario
+        sz, _ = beispiel_szenario(args.ort, args.dauer, fs=args.fs, tow=args.tow,
+                                  woche=args.woche, max_sats=args.anzahl,
+                                  stoerer=args.stoerer or [], spoofer=args.spoofer,
+                                  seed=args.seed or 4, ppm=args.ppm)
+        sz.pegel_dbfs = args.pegel
+    elif args.sat:
         sz = Szenario(fs=args.fs, ppm=args.ppm, pegel_dbfs=args.pegel, seed=args.seed,
                       sats=args.sat)
     else:
         sz = zufalls_szenario(args.anzahl, fs=args.fs, ppm=args.ppm, seed=args.seed,
                               cn0_bereich=(args.cn0_min, args.cn0_max), pegel_dbfs=args.pegel)
     sz.dc = complex(args.dc, args.dc)
+    if not args.ort:
+        sz.stoerer = args.stoerer or []
     for sat in sz.sats:
+        if args.ort:
+            continue                          # Navigationsdaten passen schon zur Bahn
         if args.zufallsbits:
             sat.nav_tow_s = None
         elif sat.nav_bits is None:
@@ -147,7 +184,12 @@ def cmd_synth(args):
     print("   PRN   Doppler[Hz]   gemessen[Hz]   Codephase[Chips]   C/N0[dB-Hz]")
     for s in sz.sats:
         print(f"   {s.prn:3d}   {s.doppler:+10.0f}   {sz.gemessener_doppler(s):+11.0f}   "
-              f"{s.code_phase:16.2f}   {s.cn0:11.1f}")
+              f"{s.code_phase:16.2f}   {s.cn0:11.1f}"
+              + (f"   ab {s.start_s:g} s (Spoofer)" if s.start_s or args.spoofer and s.cn0 ==
+                 args.spoofer["cn0"] else ""))
+    for st in sz.stoerer:
+        print(f"  Störer {st.art}: J/S {st.js_db:g} dB, {st.frequenz / 1e3:+g} kHz, "
+              f"{st.start_s:g} s bis {'Ende' if st.ende_s is None else f'{st.ende_s:g} s'}")
     t0 = time.time()
     n = erzeuge_datei(args.ausgabe, sz, args.dauer, args.format)
     print(f"Geschrieben: {args.ausgabe} ({n} Samples) und {args.ausgabe}.json "
@@ -613,6 +655,9 @@ def _live_zeile(z: dict) -> str:
             teile.append(f"VERALTET (vor {l['alter_s']:.0f} s) – {z['hinweis']}")
     elif z["hinweis"]:
         teile.append(z["hinweis"])
+    w = z.get("waechter")
+    if w and w["stufe"]:
+        teile.append(f"WÄCHTER: {w['text']}")
     return " | ".join(teile)
 
 
@@ -642,7 +687,8 @@ def cmd_live(args):
     lp = live.LiveParameter(fs=args.fs, intervall=args.intervall, maske_grad=args.maske,
                             ionosphaere=not args.ohne_iono, troposphaere=not args.ohne_tropo,
                             referenz=args.referenz or None, speicher=speicher,
-                            warte_auf_suche=bool(args.datei) and args.tempo <= 0)
+                            warte_auf_suche=bool(args.datei) and args.tempo <= 0,
+                            waechter=not args.ohne_waechter)
     print("Ephemeriden-Zwischenspeicher: " + (speicher or "aus"))
     print("Strg+C beendet.\n")
     emp = live.LiveEmpfaenger(quelle, lp, meldung=lambda t: print("  " + t))
@@ -676,6 +722,66 @@ def cmd_live(args):
             json.dump(po.ergebnis_dict(list(emp.loesungen), zz, args.datei or "HackRF live",
                                        list(emp.meldungen)), fh, indent=2, ensure_ascii=False)
         print(f"Ergebnis gespeichert: {args.json}")
+
+
+# --------------------------------------------------------------------------- waechter
+
+def _startzeit(text: Optional[str]) -> Optional[float]:
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    for muster in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return time.mktime(time.strptime(text, muster))
+        except ValueError:
+            continue
+    sys.exit(f"Startzeit nicht lesbar: {text!r} (z. B. '2026-12-09 18:25:33')")
+
+
+def cmd_waechter(args):
+    from . import live
+    from .waechter import STUFEN
+    _pruefe_datei(args.datei)
+    quelle = live.DateiQuelle(args.datei, args.fs, args.format, tempo=args.tempo,
+                              dauer=args.dauer, referenzzeit=_startzeit(args.startzeit))
+    lp = live.LiveParameter(fs=args.fs, referenz=args.referenz or None, speicher=args.speicher,
+                            warte_auf_suche=args.tempo <= 0)
+    print(f"Wächter prüft {args.datei} – Bezugsort {args.referenz or '–'}, Zeitprüfung "
+          + ("mit Startzeit " + time.strftime("%Y-%m-%d %H:%M:%S",
+                                               time.localtime(quelle.referenzzeit))
+             if quelle.zeit_verlaesslich else "aus (Startzeit unbekannt)"))
+    emp = live.LiveEmpfaenger(quelle, lp, meldung=lambda t: print("  " + t)
+                              if ("Wächter" in t or "verloren" in t or "Erste" in t) else None)
+    try:
+        z = emp.lauf()
+    except KeyboardInterrupt:
+        print("\nAbgebrochen.")
+        z = emp.zustand()
+    w = emp.waechter
+    zw = w.zustand()
+    print(f"\nGeprüft: {z['laufzeit_s']:.1f} s Signal, {len(emp.loesungen)} Positionen")
+    print(f"{'Prüfung':20s} {'jetzt':12s} {'höchste':12s} Befund")
+    for p in zw["pruefungen"]:
+        if not p["aktiv"]:
+            print(f"{p['name']:20s} {'–':12s} {'–':12s} nicht prüfbar")
+            continue
+        befund = p["max_text"] if p["max_stufe"] else p["text"]
+        if p["folge"]:
+            befund += " (Folge der Störung)"
+        print(f"{p['name']:20s} {STUFEN[p['stufe']]:12s} {STUFEN[p['max_stufe']]:12s} {befund}")
+    hoechste = max(p["max_stufe"] for p in zw["pruefungen"])
+    print(f"\nErgebnis: {zw['text']}" + ("" if zw["stufe"] == hoechste else
+                                         f" (zwischendurch: {STUFEN[hoechste]})"))
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(zw, fh, indent=2, ensure_ascii=False, default=float)
+        print(f"Befund gespeichert: {args.json}")
+    if args.grafik or args.zeigen:
+        from .plots import waechter as plot_waechter
+        plot_waechter(w, args.grafik, args.zeigen)
 
 
 # --------------------------------------------------------------------------- aufnahme
@@ -780,7 +886,29 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ohne-speicher", action="store_true", help="Zwischenspeicher nicht verwenden")
     p.add_argument("--takt", type=float, default=1.0, help="Statuszeile alle … s (Standard 1)")
     p.add_argument("--json", metavar="DATEI", help="Lösungen am Ende als JSON speichern")
+    p.add_argument("--ohne-waechter", action="store_true",
+                   help="Störungs- und Spoofing-Wächter ausschalten")
     p.set_defaults(func=cmd_live)
+
+    p = sub.add_parser("waechter", help="Stufe 6: Aufnahme auf Störung und Spoofing prüfen")
+    p.add_argument("datei", help="IQ-Datei")
+    p.add_argument("--fs", type=_zahl, default=4e6, help="Abtastrate [Hz] (Standard 4e6)")
+    p.add_argument("--format", default="int8", help="Sampleformat (Standard int8)")
+    p.add_argument("--tempo", type=float, default=0.0,
+                   help="0 = so schnell wie möglich (Standard), 1 = Echtzeit")
+    p.add_argument("--dauer", type=float, default=None, help="nur die ersten … s")
+    p.add_argument("--referenz", default="JO31jf",
+                   help="Bezugsort als Locator ('' = Abstand nicht prüfen)")
+    p.add_argument("--startzeit", metavar="ZEIT",
+                   help="Rechneruhr beim ersten Sample: 'JJJJ-MM-TT HH:MM:SS' (Ortszeit) oder "
+                        "Unix-Sekunden; sonst aus dem Dateinamen (gps_live_…), sonst keine "
+                        "Zeitprüfung")
+    p.add_argument("--speicher", metavar="JSON",
+                   help="Ephemeriden-Zwischenspeicher zum Vergleich (Standard: keiner)")
+    p.add_argument("--grafik", metavar="PNG", help="Verlauf als Bild speichern")
+    p.add_argument("--zeigen", action="store_true", help="Verlauf im Fenster anzeigen")
+    p.add_argument("--json", metavar="DATEI", help="Befund als JSON speichern")
+    p.set_defaults(func=cmd_waechter)
 
     p = sub.add_parser("synth", help="synthetische GPS-Aufnahme erzeugen (nur als Datei)")
     p.add_argument("ausgabe", help="Ausgabedatei (dazu wird AUSGABE.json mit Sollwerten geschrieben)")
@@ -804,6 +932,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--woche", type=int, default=2448, help="GPS-Woche (Standard 2448)")
     p.add_argument("--zufallsbits", action="store_true",
                    help="Zufallsbits statt Navigationsnachricht")
+    p.add_argument("--ort", metavar="LOCATOR",
+                   help="bahnkonsistentes Signal für einen Empfänger an diesem Locator "
+                        "(Beispiel-Ephemeriden; --anzahl = höchstens so viele Satelliten)")
+    p.add_argument("--stoerer", type=_parse_stoerer, action="append", metavar="ART:JS[:F[:A[:E]]]",
+                   help="Störer: cw oder rauschen, J/S [dB], Frequenz, Beginn, Ende [s]; "
+                        "z. B. cw:25:200k:10 – mehrfach möglich")
+    p.add_argument("--spoofer", type=_parse_spoofer, metavar="LOC[:START[:CN0[:DT]]]",
+                   help="Spoofer, der Position LOC (und Zeitversatz DT s) vortäuscht; "
+                        "nur mit --ort. Nur als Datei – niemals aussenden!")
     p.set_defaults(func=cmd_synth)
 
     p = sub.add_parser("acq", help="Stufe 1: Satellitensuche (Acquisition)")

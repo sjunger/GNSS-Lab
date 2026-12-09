@@ -10,6 +10,9 @@ HackRF One:
     als echte Navigationsnachricht mit Parität, TOW und Beispiel-Ephemeriden
   * Quarzversatz des Empfängers in ppm – wirkt auf Mischfrequenz UND Abtastrate
   * weißes Gaußsches Rauschen, Pegel in dBFS, int8-Quantisierung, DC-Offset
+  * Störer (Dauerträger oder Rauschen, zeitlich begrenzt) und zeitlich
+    begrenzte Satellitensignale – damit lassen sich Jamming- und
+    Spoofing-Szenarien für den Wächter (Stufe 6) als Datei nachstellen
 
 Modell des Quarzversatzes ε (= ppm·1e-6): Der Empfänger zählt Samples mit der
 Rate fs·(1+ε) und mischt mit f_L1·(1+ε). Für Sample n gilt die wahre Zeit
@@ -52,6 +55,23 @@ class SatSignal:
     nav_woche: int = 2448                      # GPS-Woche der Navigationsnachricht
     bit_offset_ms: int = 0         # Wie viele ms das erste Bit schon läuft (0–19)
     seed: Optional[int] = None     # für zufällige Navigationsbits
+    start_s: float = 0.0           # Signal erst ab dieser Zeit [s] (z. B. Spoofer)
+    ende_s: Optional[float] = None # Signal nur bis zu dieser Zeit [s]
+
+
+@dataclass
+class Stoerer:
+    """Störsignal (nur für synthetische Dateien).
+
+    art "cw": unmodulierter Träger bei `frequenz` (Basisband) – schmale Linie
+    art "rauschen": weißes Rauschen über das ganze Band – Pegel steigt
+    js_db: Leistung relativ zur Rauschleistung des Empfängers [dB]
+    """
+    art: str = "cw"
+    js_db: float = 20.0
+    frequenz: float = 0.0
+    start_s: float = 0.0
+    ende_s: Optional[float] = None
 
 
 @dataclass
@@ -63,6 +83,7 @@ class Szenario:
     dc: complex = 0j               # DC-Offset [LSB]
     seed: Optional[int] = None
     sats: list = field(default_factory=list)
+    stoerer: list = field(default_factory=list)
 
     def gemessener_doppler(self, sat: SatSignal) -> float:
         """Frequenz, unter der der Satellit im Basisband erscheint [Hz]."""
@@ -105,6 +126,8 @@ class Generator:
                 b = r.choice(np.array([-1.0, 1.0], dtype=np.float32), n_bits)
             self.bits.append(b)
         self.codes = [ca_code(s.prn) for s in sz.sats]
+        # Störer: eigener Zufallsgenerator, damit das Grundrauschen unverändert bleibt
+        self.rng_stoer = np.random.default_rng(None if sz.seed is None else sz.seed + 7919)
 
     def _doppler_zyklen(self, i: int, tau):
         s = self.sz.sats[i]
@@ -154,12 +177,33 @@ class Generator:
             d = bits[bit_idx % len(bits)]
             # Träger: Basisbandphase = Doppler-Phase − Quarzversatz (in Zyklen, Modulo 1)
             zyklen = np.mod(self._traeger_zyklen(i, tau), 1.0)
-            sig += a * c * d * np.exp(1j * (2 * np.pi * zyklen + s.carrier_phase))
+            beitrag = a * c * d * np.exp(1j * (2 * np.pi * zyklen + s.carrier_phase))
+            sig += beitrag * _fenster(tau, s.start_s, s.ende_s)
+        for st in sz.stoerer:
+            an = _fenster(tau, st.start_s, st.ende_s)
+            if not np.any(an):
+                continue
+            amp = 10 ** (st.js_db / 20)
+            if st.art == "cw":
+                sig += an * amp * np.exp(2j * np.pi * np.mod(st.frequenz * tau, 1.0))
+            elif st.art == "rauschen":
+                w = self.rng_stoer.standard_normal((n, 2))
+                sig += an * amp * (w[:, 0] + 1j * w[:, 1]) / np.sqrt(2)
+            else:
+                raise ValueError(f"unbekannte Störerart {st.art!r} (cw oder rauschen)")
         # I und Q verschränkt ziehen: Ergebnis unabhängig von der Blockgröße
         w = self.rng.standard_normal((n, 2))
         noise = (w[:, 0] + 1j * w[:, 1]) / np.sqrt(2)
         out = (sig + noise) * self.skala + sz.dc
         return out.astype(np.complex64)
+
+
+def _fenster(tau: np.ndarray, start: float, ende: Optional[float]):
+    """1 innerhalb [start, ende), sonst 0 (als float-Array)."""
+    an = tau >= start
+    if ende is not None:
+        an &= tau < ende
+    return an.astype(np.float64)
 
 
 def erzeuge(sz: Szenario, n: int, start: int = 0) -> np.ndarray:
@@ -209,6 +253,7 @@ def szenario_als_dict(sz: Szenario, dauer: float, fmt: str) -> dict:
         "fs": sz.fs, "dauer_s": dauer, "format": fmt, "ppm": sz.ppm,
         "versatz_hz": sz.versatz_hz(), "pegel_dbfs": sz.pegel_dbfs,
         "dc": [sz.dc.real, sz.dc.imag], "seed": sz.seed, "satelliten": sats,
+        "stoerer": [asdict(st) for st in sz.stoerer],
     }
 
 

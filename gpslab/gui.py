@@ -272,11 +272,11 @@ _ZEILEN = {
     "fehler": (("#fde9d6", "#000000"), ("#5a3020", "#fbe6dc")),
 }
 _TEXT = {"gruen": ("#1a7f37", "#5fd07a"), "rot": ("#c0392b", "#ff7b6e"),
-         "grau": ("#555555", "#a8a8a8")}
+         "grau": ("#555555", "#a8a8a8"), "orange": ("#b26a00", "#ffb347")}
 
 
 def _farbe(name: str) -> str:
-    """Textfarbe (gruen, rot, grau), passend zum hellen oder dunklen Erscheinungsbild."""
+    """Textfarbe (gruen, rot, grau, orange), passend zum hellen oder dunklen Erscheinungsbild."""
     return _TEXT[name][1 if _dunkel() else 0]
 
 
@@ -1380,6 +1380,7 @@ class LiveReiter(QtWidgets.QWidget):
                "Aufnahme wiedergeben – so schnell wie möglich")
     SPALTEN = ("PRN", "Zustand", "C/N0 [dB-Hz]", "Doppler [Hz]", "Lock", "Subframes",
                "Ephemeride", "Azimut", "Elevation", "Residuum [m]")
+    W_SPALTEN = ("Prüfung", "Art", "jetzt", "höchste", "Befund")
 
     def __init__(self, haupt):
         super().__init__()
@@ -1405,8 +1406,13 @@ class LiveReiter(QtWidgets.QWidget):
         self.knopf.clicked.connect(self.knopf_gedrueckt)
         kopf.addWidget(QtWidgets.QLabel("Quelle"))
         kopf.addWidget(self.quelle)
+        self.waechter_an = QtWidgets.QCheckBox("Wächter")
+        self.waechter_an.setChecked(einst.value("live/waechter", "true") in ("true", True))
+        self.waechter_an.setToolTip("Störungs- und Spoofing-Wächter: Pegel, Spektrum, C/N0, "
+                                    "doppelte Korrelationsspitzen, Position, Zeit, Bahndaten")
         kopf.addWidget(self.mitschnitt)
         kopf.addWidget(self.speicher)
+        kopf.addWidget(self.waechter_an)
         kopf.addWidget(_hinweis(
             "Live-Betrieb: Suche, Tracking, Navigationsdaten und Position laufen fortlaufend. "
             "HackRF-Verstärkung wie im Reiter „1 · Aufnahme“; nur Empfang. Ohne gespeicherte "
@@ -1414,7 +1420,13 @@ class LiveReiter(QtWidgets.QWidget):
         kopf.addWidget(self.knopf)
         lay.addLayout(kopf)
         self.status = QtWidgets.QLabel("–")
-        lay.addWidget(self.status)
+        zeile = QtWidgets.QHBoxLayout()
+        zeile.addWidget(self.status, 1)
+        self.ampel = QtWidgets.QLabel("")
+        self.ampel.setToolTip("Gesamtbild des Wächters – Einzelheiten in der Tabelle "
+                              "„Wächter“ links unten")
+        zeile.addWidget(self.ampel)
+        lay.addLayout(zeile)
 
         split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         links = QtWidgets.QWidget()
@@ -1431,6 +1443,15 @@ class LiveReiter(QtWidgets.QWidget):
         self.tabelle.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.tabelle.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
         ll.addWidget(self.tabelle, 1)
+        ll.addWidget(QtWidgets.QLabel("<b>Wächter</b> – Störung (Jamming) und Täuschung (Spoofing)"))
+        self.w_tabelle = QtWidgets.QTableWidget(0, len(self.W_SPALTEN))
+        self.w_tabelle.setHorizontalHeaderLabels(self.W_SPALTEN)
+        self.w_tabelle.verticalHeader().hide()
+        self.w_tabelle.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        kopf_w = self.w_tabelle.horizontalHeader()
+        kopf_w.setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        kopf_w.setStretchLastSection(True)
+        ll.addWidget(self.w_tabelle, 1)
         split.addWidget(links)
         rechts = QtWidgets.QWidget()
         g = QtWidgets.QVBoxLayout(rechts)
@@ -1461,6 +1482,7 @@ class LiveReiter(QtWidgets.QWidget):
         art = self.quelle.currentIndex()
         h.einst.setValue("live/quelle", art)
         h.einst.setValue("live/speicher", self.speicher.isChecked())
+        h.einst.setValue("live/waechter", self.waechter_an.isChecked())
         speicher = live.standard_speicherpfad() if self.speicher.isChecked() else None
         try:
             if art == 0:
@@ -1488,7 +1510,8 @@ class LiveReiter(QtWidgets.QWidget):
                                 maske_grad=h.pos_reiter.maske.value(),
                                 ionosphaere=h.pos_reiter.iono.isChecked(),
                                 troposphaere=h.pos_reiter.tropo.isChecked(),
-                                warte_auf_suche=art == 2)
+                                warte_auf_suche=art == 2,
+                                waechter=self.waechter_an.isChecked())
         self.arbeiter = LiveArbeiter(live.LiveEmpfaenger(quelle, lp), self)
         self.arbeiter.zustand.connect(self.zeige)
         self.arbeiter.finished.connect(self._beendet)
@@ -1531,6 +1554,7 @@ class LiveReiter(QtWidgets.QWidget):
         if z.get("beendet"):
             teile.append("<b>beendet</b>")
         self.status.setText(" · ".join(teile))
+        self._zeige_waechter(z.get("waechter"))
 
         # Kanaltabelle
         kan = z["kanaele"]
@@ -1614,6 +1638,40 @@ class LiveReiter(QtWidgets.QWidget):
                               symbolPen=pg.mkPen("r", width=2))
             weite = max(30.0, 1.2 * float(np.abs(enu[-120:, :2]).max()))
             self.p_wolke.setRange(xRange=(-weite, weite), yRange=(-weite, weite))
+
+
+    def _zeige_waechter(self, w):
+        from .waechter import STUFEN
+        if not w:
+            self.ampel.setText("")
+            self.w_tabelle.setRowCount(0)
+            return
+        farbe = (_farbe("gruen"), _farbe("orange"), _farbe("rot"))[w["stufe"]]
+        hoechste = w.get("hoechste", w["stufe"])
+        nachher = "" if hoechste <= w["stufe"] else \
+            f" <span style='color:{_farbe('grau')}'>(zwischendurch {STUFEN[hoechste]})</span>"
+        self.ampel.setText(f"<span style='color:{farbe}; font-size:16pt'>●</span> "
+                           f"<b>Wächter: {w['text']}</b>{nachher}")
+        pr = w["pruefungen"]
+        self.w_tabelle.setRowCount(len(pr))
+        for i, p in enumerate(pr):
+            if p["aktiv"]:
+                befund = p["text"]
+                if p["max_stufe"] > p["stufe"]:
+                    befund += f"  ·  zuvor: {p['max_text']}"
+                if p.get("folge"):
+                    befund += "  (Folge der Störung)"
+                werte = (p["name"], p["art"], STUFEN[p["stufe"]], STUFEN[p["max_stufe"]], befund)
+            else:
+                werte = (p["name"], p["art"], "–", "–", "noch nicht prüfbar")
+            for j, t in enumerate(werte):
+                it = QtWidgets.QTableWidgetItem(t)
+                if p["aktiv"] and j in (2, 3):
+                    st = p["stufe"] if j == 2 else p["max_stufe"]
+                    _markiere(it, ("ok", "teil", "fehler")[st])
+                elif not p["aktiv"]:
+                    it.setForeground(QtGui.QColor(_farbe("grau")))
+                self.w_tabelle.setItem(i, j, it)
 
 
 # ---------------------------------------------------------------- Testsignal-Dialog

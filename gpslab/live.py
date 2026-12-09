@@ -60,6 +60,16 @@ C = po.C
 EPH_VALID_S = 7200.0                 # use an ephemeris ±2 h around t_oe
 
 
+def _health_text(eph: dict) -> str:
+    if eph.get("system") == "galileo":
+        hs = {1: "out of service", 2: "will be out of service", 3: "in test"}
+        parts = [hs[eph["e1b_hs"]]] if eph.get("e1b_hs") in hs else []
+        if eph.get("e1b_dvs"):
+            parts.append("data without guarantee")
+        return ", ".join(parts) or f"health {eph.get('health')}"
+    return f"health {eph.get('health')}"
+
+
 def sat_text(i: int) -> str:
     """Satellite name in messages: 'PRN 5' for GPS, 'E11' for Galileo."""
     return po.sat_label(i) if po.is_galileo(i) else f"PRN {i}"
@@ -457,6 +467,7 @@ class LiveChannel:
     eph_source: str = ""
     week: Optional[int] = None
     next_nav: int = 0
+    flagged: bool = False                          # unhealthy satellite already reported
 
     @property
     def prn(self) -> int:
@@ -906,6 +917,10 @@ class LiveReceiver:
                 without.append(lc.prn)
                 continue
             if lc.eph.get("health", 0) != 0:
+                if not lc.flagged:
+                    lc.flagged = True
+                    self.report(f"{sat_text(lc.prn)}: satellite flagged unhealthy "
+                                f"({_health_text(lc.eph)}) – not used")
                 continue
             tr = lc.tracker.track(copy=False)
             d = tr.data
@@ -973,6 +988,8 @@ class LiveReceiver:
             t = (self.ring.end - lc.begin) / self.fs
             state = "settling" if t < v.par.settle_time else \
                 ("secondary code search" if lc.galileo else "bit search")
+        elif lc.eph is not None and lc.eph.get("health", 0) != 0:
+            state = "unhealthy – not used"
         elif lc.eph is not None and lc.time_mark is not None:
             state = "ready"
         elif lc.galileo:

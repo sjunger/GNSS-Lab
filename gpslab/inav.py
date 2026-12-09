@@ -393,7 +393,9 @@ def _assemble(ch: InavChannel) -> None:
             e.update(words[("iod", t)][iod])
         w5 = words.get(5, {})
         e["tgd"] = w5.get("bgd_e1e5b", 0.0)          # single frequency E1: BGD(E1, E5b)
-        e["health"] = int(w5.get("e1b_hs", 0)) | int(w5.get("e1b_dvs", 0))
+        e["e1b_hs"] = int(w5.get("e1b_hs", 0))        # 0 ok, 1 out of service, 2 will be,
+        e["e1b_dvs"] = int(w5.get("e1b_dvs", 0))      # 3 test; DVS 1 = no guarantee
+        e["health"] = e["e1b_hs"] | e["e1b_dvs"]
         e["mu"] = MU_GALILEO
         e["week"] = None if ch.week is None else ch.week + GST_WEEK_OFFSET   # GPS-week count
         e["system"] = "galileo"

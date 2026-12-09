@@ -347,3 +347,22 @@ Real-time replay of the 60 s recording (`--speed 1`):
 
 Compute load: 40–50 % of one core for 4 GPS and 4 Galileo channels. GPS
 alone would not have given a position in these 60 s.
+
+### Live test with the oscillator correction (10 December 2026, 00:29)
+
+The test ran 180 s with the HackRF, receive only, with GPS + Galileo and
+the ephemeris cache.
+
+- **First position:** after 15.8 s, with ephemerides from the cache.
+- **Rejections:** the Kalman filter rejected no measurement at all. Before
+  the correction it had rejected 120 in a run of the same length.
+- **Oscillator and clock:** the oscillator error was estimated at
+  +11.1 Hz. The clock drift from Doppler (0.345 ppm) and from the code
+  (0.346 ppm) agreed.
+- **Geometry:** only G03, G17, E02, E36 and, from 112 s, E25 were usable.
+  PDOP was 21 with 4 satellites and 9.6 with 5.
+- **Spread:** the last 30 solutions spread by 1.2 / 0.3 / 0.3 m.
+- **Unhealthy satellite:** E09 was tracked and its ephemeris received, but
+  it flags itself as unhealthy (word 5: E1-B HS/DVS) and is not used. The
+  live receiver now reports this, and the channel table shows "unhealthy –
+  not used".

@@ -3,6 +3,8 @@
   gpslab info   DATEI         Pegel, Übersteuerung, DC, Spektrum einer Aufnahme
   gpslab synth  AUSGABE       synthetische GPS-Aufnahme erzeugen (nur als Datei!)
   gpslab acq    DATEI         Stufe 1: Satellitensuche (Acquisition)
+  gpslab track  DATEI         Stufe 2: Satelliten verfolgen (Tracking)
+  gpslab trackplot SPUR.npz   gespeicherte Tracking-Ergebnisse anzeigen
 """
 
 from __future__ import annotations
@@ -292,6 +294,104 @@ def _soll_vergleich(args, erg):
     print(f"  Fehlalarme: {', '.join(map(str, fehl)) if fehl else 'keine'}")
 
 
+# --------------------------------------------------------------------------- track
+
+def _acq_fuer_tracking(args) -> dict:
+    """Startwerte: aus --acq JSON oder durch eigene Acquisition."""
+    from .acquisition import AcqParameter, acquire, nachsuche, samples_pro_ms
+    from .iq import read_iq
+    if args.acq:
+        with open(args.acq, encoding="utf-8") as fh:
+            return json.load(fh)
+    print("Keine --acq-Datei angegeben: führe zuerst die Acquisition aus …")
+    par = AcqParameter(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
+                       doppler_mitte=_mittenversatz(args))
+    n = samples_pro_ms(args.fs)
+    start = int(round(args.skip * args.fs / 1000))
+    ms_lesen = max(args.ms, args.nachsuche or 0)
+    iq = read_iq(args.datei, args.format, start, ms_lesen * n, remove_dc=True)
+    erg = acquire(iq, par, start_sample=start)
+    if args.nachsuche:
+        nachsuche(erg, iq, args.nachsuche)
+    print(f"  gefunden: {', '.join(str(k.prn) for k in erg.gefunden()) or 'keine'} "
+          f"({erg.rechenzeit:.1f} s)")
+    return erg.als_dict()
+
+
+def _track_tabelle(spuren):
+    print(" PRN  Dauer[s]  Bitgrenze  PLL ab[s]  C/N0[dB-Hz]  Lock-Anteil  "
+          "Doppler Start→Ende [Hz]  Rate[Hz/s]  Status")
+    print(" ---  --------  ---------  ---------  -----------  -----------  "
+          "-----------------------  ----------  ------")
+    for sp in spuren:
+        z = sp.zusammenfassung()
+        if not z.get("codeperioden"):
+            print(f" {sp.prn:3d}  {'–':>8}  {sp.status}")
+            continue
+        cn0 = f"{z['cn0_mittel_dbhz']:11.1f}" if z["cn0_mittel_dbhz"] is not None else "          –"
+        rate = f"{z['doppler_rate_hz_s']:+10.2f}" if z["doppler_rate_hz_s"] is not None else "         –"
+        pll = f"{z['pll_ab_s']:9.2f}" if z["pll_ab_s"] is not None else "        –"
+        bg = f"{z['bitgrenze']:9d}" if z["bitgrenze"] is not None else "        –"
+        print(f" {sp.prn:3d}  {z['dauer_s']:8.2f}  {bg}  {pll}  {cn0}  "
+              f"{100*z['lock_anteil']:10.1f} %  {z['doppler_start_hz']:+10.0f} → "
+              f"{z['doppler_ende_hz']:+8.0f}  {rate}  {sp.status}")
+    print("\n  Lock-Anteil: Zeitanteil im PLL-Betrieb mit Lock-Indikator > Schwelle.")
+    print("  Die Doppler-Rate echter Satelliten liegt bei etwa −1 … +1 Hz/s "
+          "(plus Drift des Empfängeroszillators).")
+
+
+def cmd_track(args):
+    from .tracking import TrackParameter, speichere, starts_aus_acq, verfolge_alle
+    _pruefe_datei(args.datei)
+    acq = _acq_fuer_tracking(args)
+    starts = starts_aus_acq(acq, args.prn)
+    if not starts:
+        sys.exit("Keine Satelliten zum Verfolgen (Acquisition ohne Fund).")
+    par = TrackParameter(fs=args.fs, fmt=args.format, dauer=args.dauer, koh_ms=args.koh_ms,
+                         bn_pll=args.bn_pll, bn_dll=args.bn_dll, bn_fll=args.bn_fll,
+                         korrelatorabstand=args.korrelatorabstand)
+    print(f"Verfolge PRN {', '.join(str(s.prn) for s in starts)}"
+          + (f" über {args.dauer:g} s" if args.dauer else " bis zum Dateiende")
+          + f" (PLL {par.bn_pll:g} Hz, {par.koh_ms} ms kohärent, DLL {par.bn_dll:g} Hz) …")
+    t0 = time.time()
+
+    def fortschritt(sp):
+        print(f"  PRN {sp.prn:2d}: {len(sp)} ms in {sp.rechenzeit:.1f} s – {sp.status}")
+
+    spuren = verfolge_alle(args.datei, starts, par, prozesse=args.prozesse,
+                           fortschritt=fortschritt)
+    print(f"  gesamt {time.time() - t0:.1f} s\n")
+    _track_tabelle(spuren)
+    if args.npz:
+        speichere(args.npz, spuren, par, args.datei)
+        print(f"\nSpuren gespeichert: {args.npz}")
+    _track_grafik(args, spuren)
+
+
+def _track_grafik(args, spuren):
+    if not (args.plot or args.bild):
+        return
+    from . import plots
+    if args.kanal:
+        sp = next((s for s in spuren if s.prn == args.kanal), None)
+        if sp is None:
+            sys.exit(f"PRN {args.kanal} wurde nicht verfolgt.")
+        plots.tracking_kanal(sp, args.bild, args.plot)
+    else:
+        plots.tracking_uebersicht(spuren, args.bild, args.plot)
+
+
+def cmd_trackplot(args):
+    from .tracking import lade
+    _pruefe_datei(args.spur)
+    spuren, meta = lade(args.spur)
+    print(f"Spuren aus {args.spur} (Quelle {meta.get('quelle')}):\n")
+    _track_tabelle(spuren)
+    if not (args.plot or args.bild):
+        args.plot = True
+    _track_grafik(args, spuren)
+
+
 # --------------------------------------------------------------------------- main
 
 def build_parser() -> argparse.ArgumentParser:
@@ -361,6 +461,42 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ohne-soll", action="store_true",
                    help="keinen Sollwert-Vergleich mit DATEI.json ausgeben")
     p.set_defaults(func=cmd_acq)
+
+    p = sub.add_parser("track", help="Stufe 2: Satelliten verfolgen (Tracking)")
+    _gemeinsame_eingabe(p)
+    p.add_argument("--acq", metavar="JSON",
+                   help="Startwerte aus 'gpslab acq --json'; sonst wird zuerst gesucht")
+    p.add_argument("--prn", type=_prn_liste, default=None,
+                   help="nur diese PRNs verfolgen (Standard: alle gefundenen)")
+    p.add_argument("--dauer", type=float, default=None, help="verfolgte Dauer [s] (Standard: alles)")
+    p.add_argument("--koh-ms", type=int, default=10, choices=[1, 2, 4, 5, 10, 20],
+                   help="kohärente Integration im PLL-Betrieb [ms] (Standard 10)")
+    p.add_argument("--bn-pll", type=float, default=8.0, help="PLL-Bandbreite [Hz] (Standard 8)")
+    p.add_argument("--bn-fll", type=float, default=1.0,
+                   help="FLL-Stützung im PLL-Betrieb [Hz] (Standard 1, 0 = aus)")
+    p.add_argument("--bn-dll", type=float, default=0.5, help="DLL-Bandbreite [Hz] (Standard 0,5)")
+    p.add_argument("--korrelatorabstand", type=float, default=1.0,
+                   help="Abstand Early–Late [Chips] (Standard 1)")
+    p.add_argument("--prozesse", type=int, default=0,
+                   help="parallele Prozesse (Standard: ein Kern je Kanal)")
+    p.add_argument("--npz", metavar="DATEI", help="Spuren speichern (Übergabe an Stufe 3)")
+    p.add_argument("--plot", action="store_true", help="Grafiken anzeigen")
+    p.add_argument("--bild", metavar="PNG", help="Grafik als Datei speichern")
+    p.add_argument("--kanal", type=int, metavar="PRN", help="Detailansicht eines Kanals")
+    # nur für die eingebaute Acquisition (ohne --acq)
+    p.add_argument("--ms", type=int, default=20, help="Acquisition: ms (Standard 20)")
+    p.add_argument("--skip", type=float, default=100, help="Acquisition: Anfang überspringen [ms]")
+    p.add_argument("--doppler", type=_zahl, default=10000, help="Acquisition: Suchbereich ± [Hz]")
+    p.add_argument("--nachsuche", type=int, default=400, metavar="MS",
+                   help="Acquisition: Nachsuche mit MS ms (Standard 400, 0 = aus)")
+    p.set_defaults(func=cmd_track)
+
+    p = sub.add_parser("trackplot", help="gespeicherte Tracking-Spuren anzeigen")
+    p.add_argument("spur", help=".npz-Datei von 'gpslab track --npz'")
+    p.add_argument("--kanal", type=int, metavar="PRN", help="Detailansicht eines Kanals")
+    p.add_argument("--plot", action="store_true", help="Grafiken anzeigen (Standard ohne --bild)")
+    p.add_argument("--bild", metavar="PNG", help="Grafik als Datei speichern")
+    p.set_defaults(func=cmd_trackplot)
     return ap
 
 

@@ -112,3 +112,92 @@ def info(freq, psd, pegel_t, pegel_db, fs: float, datei: Optional[str] = None,
     ax[1].grid(alpha=0.3)
     fig.tight_layout()
     _ausgeben(plt, fig, datei, anzeigen)
+
+
+def tracking_uebersicht(spuren, datei: Optional[str] = None, anzeigen: bool = True):
+    """Alle Kanäle: Prompt-I (Navigationsbits), C/N0, Doppler, Lock-Indikator."""
+    plt = _plt(anzeigen)
+    fig, ax = plt.subplots(2, 2, figsize=(14, 9), sharex=True)
+    for i, sp in enumerate(spuren):
+        if len(sp) == 0:
+            continue
+        t = sp.t
+        d = sp.daten
+        # Prompt-I über 20 ms gemittelt, normiert und versetzt gestapelt
+        ip = d["ip"]
+        norm = np.percentile(np.abs(ip), 90) or 1.0
+        ax[0, 0].plot(t, ip / norm / 2.5 + i, lw=0.4)
+        ax[0, 1].plot(t, d["cn0"], lw=1, label=f"PRN {sp.prn}")
+        f = d["f_traeger"]
+        ax[1, 0].plot(t, f - np.median(f), lw=1, label=f"PRN {sp.prn} ({np.median(f):+.0f} Hz)")
+        ax[1, 1].plot(t, d["lock"], lw=1, label=f"PRN {sp.prn}")
+    ax[0, 0].set_yticks(range(len(spuren)))
+    ax[0, 0].set_yticklabels([f"PRN {sp.prn}" for sp in spuren])
+    ax[0, 0].set_title("Prompt I (Vorzeichen = Navigationsbits)")
+    ax[0, 1].set_ylabel("C/N0 [dB-Hz]")
+    ax[0, 1].set_title("Signalstärke")
+    ax[0, 1].legend(fontsize=8)
+    ax[1, 0].set_ylabel("Abweichung [Hz]")
+    ax[1, 0].set_xlabel("Zeit [s]")
+    ax[1, 0].set_title("Doppler-Verlauf relativ zum Mittelwert (Legende)")
+    ax[1, 0].set_ylim(-30, 30)
+    ax[1, 0].legend(fontsize=8)
+    ax[1, 1].set_ylabel("cos(2Δφ)")
+    ax[1, 1].set_xlabel("Zeit [s]")
+    ax[1, 1].set_ylim(-0.2, 1.05)
+    ax[1, 1].set_title("PLL-Lock-Indikator (1 = eingerastet)")
+    for a in ax.flat:
+        a.grid(alpha=0.3)
+    fig.tight_layout()
+    _ausgeben(plt, fig, datei, anzeigen)
+
+
+def tracking_kanal(sp, datei: Optional[str] = None, anzeigen: bool = True):
+    """Detailansicht eines Kanals."""
+    plt = _plt(anzeigen)
+    d = sp.daten
+    t = sp.t
+    fig, ax = plt.subplots(3, 2, figsize=(14, 11))
+    pll = d["modus"] == 1
+    # 1) I/Q-Konstellation (PLL-Betrieb, 1 ms)
+    ax[0, 0].plot(d["ip"][~pll], d["qp"][~pll], ".", ms=1, alpha=0.3, color="tab:gray",
+                  label="FLL-Phase")
+    ax[0, 0].plot(d["ip"][pll], d["qp"][pll], ".", ms=1, alpha=0.4, label="PLL-Betrieb")
+    ax[0, 0].set_aspect("equal", "datalim")
+    ax[0, 0].set_xlabel("I")
+    ax[0, 0].set_ylabel("Q")
+    ax[0, 0].set_title(f"PRN {sp.prn}: Prompt I/Q (eingerastet: zwei Punktwolken auf der I-Achse)")
+    ax[0, 0].legend(fontsize=8, markerscale=8)
+    # 2) Prompt I und Q über die Zeit
+    ax[0, 1].plot(t, d["ip"], lw=0.4, label="I")
+    ax[0, 1].plot(t, d["qp"], lw=0.4, label="Q", alpha=0.7)
+    ax[0, 1].set_title("Prompt I/Q über die Zeit")
+    ax[0, 1].legend(fontsize=8)
+    # 3) Early/Prompt/Late-Beträge (gleitend gemittelt)
+    def glatt(x, n=50):
+        return np.convolve(x, np.ones(n) / n, mode="same")
+    for key_i, key_q, name in (("ie", "qe", "Early"), ("ip", "qp", "Prompt"), ("il", "ql", "Late")):
+        ax[1, 0].plot(t, glatt(np.hypot(d[key_i], d[key_q])), lw=1, label=name)
+    ax[1, 0].set_title("Korrelatorbeträge |E|, |P|, |L| (50 ms gemittelt)")
+    ax[1, 0].legend(fontsize=8)
+    # 4) Doppler
+    ax[1, 1].plot(t, d["f_traeger"], lw=1)
+    ax[1, 1].set_title("Trägerfrequenz [Hz]")
+    # 5) Diskriminatoren
+    ax[2, 0].plot(t, d["e_dll"], lw=0.6, label="DLL [Chips]")
+    ax[2, 0].plot(t, d["e_pll"], lw=0.6, label="PLL [Zyklen]", alpha=0.8)
+    ax[2, 0].set_ylim(-0.3, 0.3)
+    ax[2, 0].set_title("Diskriminatoren")
+    ax[2, 0].legend(fontsize=8)
+    ax[2, 0].set_xlabel("Zeit [s]")
+    # 6) C/N0 und Lock
+    ax[2, 1].plot(t, d["cn0"], lw=1, label="C/N0 [dB-Hz]")
+    ax2 = ax[2, 1].twinx()
+    ax2.plot(t, d["lock"], lw=1, color="tab:orange", label="Lock")
+    ax2.set_ylim(-0.2, 1.05)
+    ax[2, 1].set_title("C/N0 (blau) und PLL-Lock (orange)")
+    ax[2, 1].set_xlabel("Zeit [s]")
+    for a in ax.flat:
+        a.grid(alpha=0.3)
+    fig.tight_layout()
+    _ausgeben(plt, fig, datei, anzeigen)

@@ -37,3 +37,18 @@ def test_zu_kurz(tmp_path):
     main(["synth", datei, "--dauer", "0.05", "--anzahl", "2"])
     with pytest.raises(SystemExit, match="zu kurz"):
         main(["acq", datei])
+
+
+def test_track_und_trackplot(tmp_path, capsys):
+    datei = str(tmp_path / "syn.bin")
+    main(["synth", datei, "--dauer", "2.5", "--seed", "5",
+          "--sat", "4:1200:100:44", "--sat", "11:-2500:700.5:40"])
+    js = str(tmp_path / "acq.json")
+    main(["acq", datei, "--json", js])
+    npz = str(tmp_path / "spur.npz")
+    assert main(["track", datei, "--acq", js, "--npz", npz, "--bild",
+                 str(tmp_path / "t.png"), "--prozesse", "1"]) == 0
+    aus = capsys.readouterr().out
+    assert aus.count("verfolgt") >= 4
+    assert main(["trackplot", npz, "--kanal", "11", "--bild", str(tmp_path / "k.png")]) == 0
+    assert (tmp_path / "k.png").stat().st_size > 10000

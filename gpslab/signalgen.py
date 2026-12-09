@@ -41,6 +41,7 @@ class SatSignal:
     """Parameter eines simulierten Satellitensignals."""
     prn: int
     doppler: float = 0.0           # Satelliten-Doppler [Hz] (ohne Quarzversatz)
+    doppler_rate: float = 0.0      # Änderung des Dopplers [Hz/s] (real bis ca. ±1 Hz/s)
     code_phase: float = 0.0        # Code-Verzögerung beim ersten Sample [Chips]
     cn0: float = 45.0              # Träger-Rausch-Leistungsdichte [dB-Hz]
     carrier_phase: float = 0.0     # Anfangsphase des Trägers [rad]
@@ -97,23 +98,54 @@ class Generator:
             self.bits.append(b)
         self.codes = [ca_code(s.prn) for s in sz.sats]
 
+    def _doppler_zyklen(self, i: int, tau):
+        s = self.sz.sats[i]
+        return s.doppler * tau + 0.5 * s.doppler_rate * tau * tau
+
+    def _chips(self, i: int, tau):
+        """Empfangene Codephase [Chips] zur wahren Zeit tau (Code wächst mit dem Doppler)."""
+        s = self.sz.sats[i]
+        return F_CHIP * (tau + self._doppler_zyklen(i, tau) / F_L1) - s.code_phase
+
+    def _traeger_zyklen(self, i: int, tau):
+        return self._doppler_zyklen(i, tau) - self.sz.ppm * 1e-6 * F_L1 * tau
+
+    # --- Sollwerte für Tests (Index i = Position in sz.sats) ---
+    def soll_chips(self, i: int, sample) -> np.ndarray:
+        """Codephase [Chips, fortlaufend] an (gebrochenen) Sample-Positionen."""
+        return self._chips(i, np.asarray(sample, dtype=np.float64) * self.dt)
+
+    def soll_doppler(self, i: int, sample) -> np.ndarray:
+        """Im Basisband gemessene Frequenz [Hz, pro Nominalsekunde] an Sample-Positionen."""
+        s = self.sz.sats[i]
+        tau = np.asarray(sample, dtype=np.float64) * self.dt
+        eps = self.sz.ppm * 1e-6
+        return (s.doppler + s.doppler_rate * tau - eps * F_L1) / (1 + eps)
+
+    def soll_bit(self, i: int, sample) -> np.ndarray:
+        """Navigationsbit (±1), das an den Sample-Positionen gesendet wird."""
+        s = self.sz.sats[i]
+        idx = np.floor(self.soll_chips(i, sample)).astype(np.int64)
+        periode = np.floor_divide(idx, CODE_LEN) + s.bit_offset_ms
+        b = self.bits[i]
+        return b[np.floor_divide(periode, CODES_PRO_BIT) % len(b)]
+
     def block(self, start: int, n: int) -> np.ndarray:
         """Samples [start, start+n) als complex64 in LSB (noch nicht quantisiert)."""
         sz = self.sz
         tau = (start + np.arange(n, dtype=np.float64)) * self.dt
         sig = np.zeros(n, dtype=np.complex128)
-        for s, a, code, bits in zip(sz.sats, self.amp, self.codes, self.bits):
+        for i, (s, a, code, bits) in enumerate(zip(sz.sats, self.amp, self.codes, self.bits)):
             # Code: Chiprate inkl. Code-Doppler
-            chips = tau * F_CHIP * (1 + s.doppler / F_L1) - s.code_phase
+            chips = self._chips(i, tau)
             code_idx = np.floor(chips).astype(np.int64)
             c = code[code_idx % CODE_LEN]
             # Navigationsbit: wechselt nur an Codeperioden-Grenzen
             periode = np.floor_divide(code_idx, CODE_LEN) + s.bit_offset_ms
             bit_idx = np.floor_divide(periode, CODES_PRO_BIT)
             d = bits[bit_idx % len(bits)]
-            # Träger: Basisbandfrequenz = Doppler − Quarzversatz (in Zyklen, Modulo 1)
-            f_bb = s.doppler - sz.ppm * 1e-6 * F_L1
-            zyklen = np.mod(tau * f_bb, 1.0)
+            # Träger: Basisbandphase = Doppler-Phase − Quarzversatz (in Zyklen, Modulo 1)
+            zyklen = np.mod(self._traeger_zyklen(i, tau), 1.0)
             sig += a * c * d * np.exp(1j * (2 * np.pi * zyklen + s.carrier_phase))
         # I und Q verschränkt ziehen: Ergebnis unabhängig von der Blockgröße
         w = self.rng.standard_normal((n, 2))

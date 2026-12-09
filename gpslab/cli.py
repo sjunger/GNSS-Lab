@@ -1,0 +1,378 @@
+"""Kommandozeile: gpslab <befehl> …
+
+  gpslab info   DATEI         Pegel, Übersteuerung, DC, Spektrum einer Aufnahme
+  gpslab synth  AUSGABE       synthetische GPS-Aufnahme erzeugen (nur als Datei!)
+  gpslab acq    DATEI         Stufe 1: Satellitensuche (Acquisition)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+
+import numpy as np
+
+from . import __version__
+from .konstanten import F_L1
+
+
+# --------------------------------------------------------------------------- Hilfen
+
+def _zahl(text: str) -> float:
+    """Erlaubt Angaben wie 4e6, 4M, 1575.42M, 40k."""
+    t = text.strip().replace(",", ".")
+    faktor = {"k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9}.get(t[-1:], None)
+    return float(t[:-1]) * faktor if faktor else float(t)
+
+
+def _gemeinsame_eingabe(ap: argparse.ArgumentParser):
+    ap.add_argument("datei", help="IQ-Datei (z. B. von hackrf_transfer -r)")
+    ap.add_argument("--fs", type=_zahl, default=4e6, help="Abtastrate [Hz] (Standard 4e6)")
+    ap.add_argument("--format", default="int8",
+                    help="Sampleformat: int8 (HackRF), uint8 (RTL-SDR), int16, float32 "
+                         "(Standard int8)")
+    ap.add_argument("--fc", type=_zahl, default=F_L1,
+                    help="Mittenfrequenz der Aufnahme [Hz] (Standard 1575.42M)")
+
+
+def _pruefe_datei(pfad: str):
+    if not os.path.isfile(pfad):
+        sys.exit(f"Datei nicht gefunden: {pfad}")
+
+
+def _mittenversatz(args) -> float:
+    """Liegt die Aufnahme nicht genau auf L1, erscheint das Signal um F_L1 − fc verschoben."""
+    return F_L1 - args.fc
+
+
+# --------------------------------------------------------------------------- info
+
+def cmd_info(args):
+    from . import iq as iqm
+    _pruefe_datei(args.datei)
+    n_total = iqm.anzahl_samples(args.datei, args.format)
+    dauer = n_total / args.fs
+    print(f"Datei:        {args.datei}")
+    print(f"Format:       {args.format}, {args.fs/1e6:g} MS/s, Mitte {args.fc/1e6:.6f} MHz")
+    print(f"Länge:        {n_total} Samples = {dauer:.2f} s")
+    if n_total == 0:
+        return
+    # Pegelverlauf in Abschnitten
+    abschnitt = int(args.abschnitt * args.fs)
+    zeiten, pegel = [], []
+    gesamt = None
+    print(f"\n   Zeit [s]   RMS [LSB]   Pegel [dBFS]   Clipping   DC [LSB]")
+    for i, pos in enumerate(range(0, n_total, abschnitt)):
+        n = min(abschnitt, n_total - pos)
+        st = iqm.statistik(iqm.read_iq(args.datei, args.format, pos, n), args.format)
+        zeiten.append(pos / args.fs)
+        pegel.append(st.dbfs)
+        if i < args.zeilen:
+            print(f"   {pos/args.fs:8.2f}   {st.rms:9.2f}   {st.dbfs:12.1f}   "
+                  f"{100*st.clipping_anteil:7.3f} %   {st.dc.real:+.2f}{st.dc.imag:+.2f}j")
+        if gesamt is None:
+            gesamt = st
+    if len(zeiten) > args.zeilen:
+        print(f"   … ({len(zeiten) - args.zeilen} weitere Abschnitte)")
+    print(f"\nPegel min/max: {min(pegel):.1f} / {max(pegel):.1f} dBFS")
+    print(f"I/Q-Ungleichgewicht (1. Abschnitt): {gesamt.iq_amplitude_db:+.2f} dB, "
+          f"{gesamt.iq_phase_grad:+.2f}°")
+    bewertung = []
+    if max(pegel) > -10:
+        bewertung.append("Pegel hoch – Übersteuerung möglich, Verstärkung (-l/-g) senken.")
+    if min(pegel) < -40:
+        bewertung.append("Pegel sehr niedrig – nur wenige Quantisierungsstufen, "
+                         "Verstärkung erhöhen (-l/-g).")
+    if gesamt.clipping_anteil > 1e-4:
+        bewertung.append("Clipping erkannt – Verstärkung senken.")
+    if pegel and len(pegel) > 1 and pegel[0] < np.median(pegel) - 3:
+        bewertung.append("Anfang deutlich leiser – Einschwingen; --skip bei acq verwenden.")
+    print("Bewertung:    " + ("\n              ".join(bewertung) if bewertung else
+                              "Pegel in Ordnung (für GNSS ist −35 … −15 dBFS gut)."))
+
+    if args.plot or args.bild:
+        from . import plots
+        n = min(n_total, int(args.fs * 0.5))
+        freq, psd = iqm.spektrum(iqm.read_iq(args.datei, args.format, 0, n, remove_dc=False),
+                                 args.fs)
+        plots.info(freq, psd, zeiten, pegel, args.fs, args.bild, args.plot)
+
+
+# --------------------------------------------------------------------------- synth
+
+def _parse_sat(text: str):
+    from .signalgen import SatSignal
+    teile = text.split(":")
+    if not 1 <= len(teile) <= 4:
+        raise argparse.ArgumentTypeError("Format: PRN[:DOPPLER[:CODEPHASE[:CN0]]]")
+    werte = [_zahl(t) for t in teile]
+    s = SatSignal(prn=int(werte[0]))
+    if len(werte) > 1:
+        s.doppler = werte[1]
+    if len(werte) > 2:
+        s.code_phase = werte[2]
+    if len(werte) > 3:
+        s.cn0 = werte[3]
+    return s
+
+
+def cmd_synth(args):
+    from .signalgen import Szenario, erzeuge_datei, zufalls_szenario
+    if args.sat:
+        sz = Szenario(fs=args.fs, ppm=args.ppm, pegel_dbfs=args.pegel, seed=args.seed,
+                      sats=args.sat)
+    else:
+        sz = zufalls_szenario(args.anzahl, fs=args.fs, ppm=args.ppm, seed=args.seed,
+                              cn0_bereich=(args.cn0_min, args.cn0_max), pegel_dbfs=args.pegel)
+    sz.dc = complex(args.dc, args.dc)
+    print("Erzeuge synthetische GPS-Aufnahme (nur zur Auswertung – niemals aussenden!)")
+    print(f"  {args.dauer:g} s, {args.fs/1e6:g} MS/s, {args.format}, Pegel {args.pegel:g} dBFS, "
+          f"Quarzversatz {args.ppm:+g} ppm = {sz.versatz_hz():+.0f} Hz")
+    print("   PRN   Doppler[Hz]   gemessen[Hz]   Codephase[Chips]   C/N0[dB-Hz]")
+    for s in sz.sats:
+        print(f"   {s.prn:3d}   {s.doppler:+10.0f}   {sz.gemessener_doppler(s):+11.0f}   "
+              f"{s.code_phase:16.2f}   {s.cn0:11.1f}")
+    t0 = time.time()
+    n = erzeuge_datei(args.ausgabe, sz, args.dauer, args.format)
+    print(f"Geschrieben: {args.ausgabe} ({n} Samples) und {args.ausgabe}.json "
+          f"in {time.time()-t0:.1f} s")
+
+
+# --------------------------------------------------------------------------- acq
+
+def _prn_liste(text: str):
+    prns = set()
+    for teil in text.split(","):
+        if "-" in teil:
+            a, b = teil.split("-")
+            prns.update(range(int(a), int(b) + 1))
+        elif teil.strip():
+            prns.add(int(teil))
+    if not prns or min(prns) < 1 or max(prns) > 32:
+        raise argparse.ArgumentTypeError("PRNs 1–32, z. B. 1-32 oder 3,7,12")
+    return sorted(prns)
+
+
+def cmd_acq(args):
+    from .acquisition import AcqParameter, acquire, korrelation, nachsuche, samples_pro_ms
+    from .iq import anzahl_samples, read_iq
+
+    _pruefe_datei(args.datei)
+    par = AcqParameter(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
+                       doppler_step=args.step,
+                       doppler_mitte=args.mitte + _mittenversatz(args),
+                       schwelle=args.schwelle, z_schwelle=args.signifikanz,
+                       max_sat_doppler=args.max_sat_doppler,
+                       max_ppm=args.max_ppm, code_doppler=not args.ohne_code_doppler,
+                       prns=args.prn)
+    n = samples_pro_ms(args.fs)
+    ms_lesen = max(args.ms, args.nachsuche or 0)
+    start = int(round(args.skip * args.fs / 1000))
+    total = anzahl_samples(args.datei, args.format)
+    if start + ms_lesen * n > total:
+        sys.exit(f"Datei zu kurz: {total/args.fs:.3f} s vorhanden, benötigt "
+                 f"{(start + ms_lesen*n)/args.fs:.3f} s (--skip {args.skip:g} ms + {ms_lesen} ms)")
+    print(f"Lese {args.datei} ab {args.skip:g} ms …")
+    iq = read_iq(args.datei, args.format, start, ms_lesen * n, remove_dc=True)
+    rms = float(np.sqrt(np.mean(np.abs(iq[: args.ms * n]) ** 2)))
+    from .iq import get_format
+    vs = get_format(args.format).vollaussteuerung
+    print(f"  {args.ms * n} Samples, RMS {rms:.1f} LSB ({20*np.log10(max(rms,1e-12)/vs):.1f} dBFS)")
+
+    n_dop = len(par.dopplers())
+    print(f"Suche PRN {_prn_text(par.prns)}, Doppler {par.doppler_mitte:+.0f} Hz ±"
+          f"{par.doppler_max/1000:g} kHz in {par.doppler_step:g}-Hz-Schritten ({n_dop} Bins), "
+          f"{par.ms} ms nichtkohärent …")
+    erg = acquire(iq, par, start_sample=start)
+    print(f"  fertig in {erg.rechenzeit:.1f} s")
+
+    if args.nachsuche:
+        if erg.versatz_sicher:
+            print(f"Nachsuche: übrige PRNs im Fenster {erg.versatz_hz:+.0f} Hz "
+                  f"±{par.max_sat_doppler/1000:g} kHz mit {args.nachsuche} ms …")
+            t0 = time.time()
+            neu = nachsuche(erg, iq, args.nachsuche)
+            print(f"  fertig in {time.time()-t0:.1f} s, neu gefunden: "
+                  f"{', '.join(map(str, neu)) if neu else 'keine'}")
+        else:
+            print("Nachsuche übersprungen: Quarzversatz nicht sicher geschätzt (< 3 Satelliten).")
+    print()
+    _tabelle(erg)
+    _soll_vergleich(args, erg)
+
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(erg.als_dict(), fh, indent=2, ensure_ascii=False)
+        print(f"\nErgebnis gespeichert: {args.json}")
+
+    if args.plot or args.bild:
+        from . import plots
+        prn = args.flaeche or (max(erg.kanaele, key=lambda k: k.signifikanz).prn)
+        # Korrelationsfläche nur für den gewünschten Satelliten nachrechnen (spart Speicher)
+        k = erg.kanal(prn)
+        roh = korrelation(iq, par.fs, par.ms, par.dopplers(), [prn], par.code_doppler, [prn])
+        erg.flaechen[prn] = roh["flaechen"][prn]
+        erg.doppler_profil[prn] = roh["profil"][0]
+        plots.acquisition(erg, prn, args.bild, args.plot)
+
+
+def _prn_text(prns):
+    prns = list(prns)
+    if prns == list(range(prns[0], prns[-1] + 1)) and len(prns) > 2:
+        return f"{prns[0]}–{prns[-1]}"
+    return ",".join(map(str, prns))
+
+
+def _tabelle(erg):
+    print(" PRN  Peak/Neben  Signif.  SNR[dB]  C/N0*[dB-Hz]  Doppler gemessen  Sat-Doppler  "
+          "Codephase[Chips]  Status")
+    print(" ---  ----------  -------  -------  ------------  ----------------  -----------  "
+          "----------------  ------")
+    for k in sorted(erg.kanaele, key=lambda k: -k.signifikanz):
+        sd = f"{k.sat_doppler:+8.0f} Hz" if k.sat_doppler is not None else "          -"
+        cn0 = f"{k.cn0_dbhz:12.1f}" if k.gefunden else "           -"
+        st = k.status + (" (Nachsuche)" if k.nachsuche else "")
+        if k.hinweis:
+            st += f" – {k.hinweis}"
+        print(f" {k.prn:3d}  {k.ratio:10.2f}  {k.signifikanz:7.1f}  {k.snr_db:7.1f}  {cn0}  {k.doppler:+13.0f} Hz  "
+              f"{sd}  {k.code_phase_chips:16.2f}  {st}")
+    print()
+    gef = erg.gefunden()
+    if gef:
+        print(f"Gefunden: {len(gef)} Satelliten: {', '.join(str(k.prn) for k in gef)}")
+        if erg.versatz_hz is not None:
+            print(f"Gemeinsamer Frequenzversatz (Empfängeroszillator): {erg.versatz_hz:+.0f} Hz "
+                  f"≈ {erg.versatz_ppm:+.2f} ppm"
+                  + ("" if erg.versatz_sicher else "  (unsicher)"))
+        print("  Sat-Doppler = gemessener Doppler minus Versatz; realistisch sind etwa ±5 kHz.")
+        print("  Der Versatz ist der Median der Funde – Genauigkeit ca. ±1–2 kHz, "
+              "exakt erst mit der Positionslösung.")
+        print(f"  Gefunden heißt: Peak/Nebenpeak ≥ {erg.parameter.schwelle:g} oder "
+              f"Signifikanz ≥ {erg.parameter.z_schwelle:g} σ.")
+        print("  * C/N0 aus der Acquisition: grobe Schätzung (eher 1–2 dB zu niedrig).")
+    else:
+        print("Keine Satelliten über der Schwelle gefunden.")
+        print("Tipps: Antenne mit freier Sicht zum Himmel, Bias-Tee aktiv (-p 1)?, "
+              "--ms 100 oder --nachsuche 400 probieren, Verstärkung prüfen (gpslab info), ohne TCXO --doppler 40000.")
+    for h in erg.hinweise:
+        print(f"Hinweis: {h}")
+
+
+def _soll_vergleich(args, erg):
+    """Bei synthetischen Dateien: Vergleich mit den Sollwerten aus DATEI.json."""
+    meta_pfad = args.datei + ".json"
+    if args.ohne_soll or not os.path.isfile(meta_pfad):
+        return
+    try:
+        with open(meta_pfad, encoding="utf-8") as fh:
+            meta = json.load(fh)
+        sats = meta["satelliten"]
+    except (OSError, ValueError, KeyError):
+        return
+    print(f"\nVergleich mit Sollwerten aus {meta_pfad} (synthetische Aufnahme):")
+    print(f"  Versatz soll {meta['versatz_hz']:+.0f} Hz, ist "
+          + (f"{erg.versatz_hz:+.0f} Hz" if erg.versatz_hz is not None else "–"))
+    print("   PRN   C/N0 soll   gefunden   ΔDoppler[Hz]   ΔCodephase[Chips]")
+    soll_prns = set()
+    for s in sats:
+        soll_prns.add(s["prn"])
+        if s["prn"] not in [k.prn for k in erg.kanaele]:
+            continue
+        k = erg.kanal(s["prn"])
+        start_chips = erg.start_sample * 1.023e6 / erg.parameter.fs
+        # Codephase des Solls zum Startsample des Suchfensters fortschreiben
+        cp_soll = (s["code_phase"] - start_chips * (1 + s["gemessener_doppler"] / F_L1)) % 1023
+        dcp = (k.code_phase_chips - cp_soll + 511.5) % 1023 - 511.5
+        print(f"   {s['prn']:3d}   {s['cn0']:9.1f}   {'ja' if k.ok else 'NEIN':>8}   "
+              f"{k.doppler - s['gemessener_doppler']:+12.1f}   {dcp:+17.3f}")
+    fehl = [k.prn for k in erg.gefunden() if k.prn not in soll_prns]
+    print(f"  Fehlalarme: {', '.join(map(str, fehl)) if fehl else 'keine'}")
+
+
+# --------------------------------------------------------------------------- main
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="gpslab",
+        description="GPS-Lab – GPS-L1-Empfänger in Software (HackRF One, nur Empfang)")
+    ap.add_argument("--version", action="version", version=f"gpslab {__version__}")
+    sub = ap.add_subparsers(dest="befehl", metavar="BEFEHL")
+
+    p = sub.add_parser("info", help="Pegel, Clipping, DC und Spektrum einer Aufnahme")
+    _gemeinsame_eingabe(p)
+    p.add_argument("--abschnitt", type=float, default=1.0, help="Abschnittslänge [s] (Standard 1)")
+    p.add_argument("--zeilen", type=int, default=20, help="max. Tabellenzeilen (Standard 20)")
+    p.add_argument("--plot", action="store_true", help="Spektrum/Pegelverlauf anzeigen")
+    p.add_argument("--bild", metavar="PNG", help="Grafik als Datei speichern")
+    p.set_defaults(func=cmd_info)
+
+    p = sub.add_parser("synth", help="synthetische GPS-Aufnahme erzeugen (nur als Datei)")
+    p.add_argument("ausgabe", help="Ausgabedatei (dazu wird AUSGABE.json mit Sollwerten geschrieben)")
+    p.add_argument("--dauer", type=float, default=1.0, help="Dauer [s] (Standard 1)")
+    p.add_argument("--fs", type=_zahl, default=4e6, help="Abtastrate [Hz] (Standard 4e6)")
+    p.add_argument("--format", default="int8", help="Sampleformat (Standard int8)")
+    p.add_argument("--ppm", type=float, default=0.5,
+                   help="Quarzversatz des Empfängers [ppm] (Standard 0,5 wie TCXO)")
+    p.add_argument("--pegel", type=float, default=-31.5, help="Pegel [dBFS] (Standard −31,5)")
+    p.add_argument("--dc", type=float, default=0.0, help="DC-Offset [LSB] (Standard 0)")
+    p.add_argument("--seed", type=int, default=None, help="Zufallsstartwert (reproduzierbar)")
+    p.add_argument("--sat", type=_parse_sat, action="append",
+                   help="Satellit PRN[:DOPPLER[:CODEPHASE[:CN0]]], mehrfach möglich; "
+                        "ohne Angabe zufällige Konstellation")
+    p.add_argument("--anzahl", type=int, default=8, help="Anzahl zufälliger Satelliten (Standard 8)")
+    p.add_argument("--cn0-min", type=float, default=38.0, help="min. C/N0 zufällig [dB-Hz]")
+    p.add_argument("--cn0-max", type=float, default=50.0, help="max. C/N0 zufällig [dB-Hz]")
+    p.set_defaults(func=cmd_synth)
+
+    p = sub.add_parser("acq", help="Stufe 1: Satellitensuche (Acquisition)")
+    _gemeinsame_eingabe(p)
+    p.add_argument("--ms", type=int, default=20,
+                   help="Anzahl 1-ms-Blöcke, nichtkohärent summiert (Standard 20)")
+    p.add_argument("--skip", type=float, default=100,
+                   help="Am Anfang überspringen [ms] – Einschwingen (Standard 100)")
+    p.add_argument("--doppler", type=_zahl, default=10000,
+                   help="Doppler-Suchbereich ± [Hz] (Standard 10k für TCXO; ohne TCXO 40k)")
+    p.add_argument("--step", type=_zahl, default=250, help="Doppler-Schrittweite [Hz] (Standard 250)")
+    p.add_argument("--mitte", type=_zahl, default=0.0, help="Mitte des Suchbereichs [Hz] (Standard 0)")
+    p.add_argument("--schwelle", type=float, default=2.0,
+                   help="Mindestverhältnis Peak/Nebenpeak (Standard 2,0)")
+    p.add_argument("--signifikanz", type=float, default=10.0,
+                   help="Mindest-Signifikanz (Peak über Rauschen in σ), alternativ zur Schwelle "
+                        "(Standard 10)")
+    p.add_argument("--max-sat-doppler", type=_zahl, default=6000,
+                   help="Plausibilitätsgrenze Sat-Doppler ± [Hz] (Standard 6000)")
+    p.add_argument("--max-ppm", type=float, default=5.0,
+                   help="Plausibilitätsgrenze Quarzversatz [ppm] (Standard 5 für TCXO)")
+    p.add_argument("--prn", type=_prn_liste, default=list(range(1, 33)),
+                   help="PRN-Auswahl, z. B. 1-32 oder 3,7,12 (Standard alle)")
+    p.add_argument("--nachsuche", type=int, metavar="MS", default=0,
+                   help="zweiter Durchgang für nicht gefundene PRNs mit MS ms im schmalen "
+                        "Fenster um den Versatz (z. B. 80)")
+    p.add_argument("--ohne-code-doppler", action="store_true",
+                   help="Code-Doppler-Korrektur abschalten (zum Vergleich)")
+    p.add_argument("--json", metavar="DATEI", help="Ergebnis als JSON speichern (Übergabe ans Tracking)")
+    p.add_argument("--plot", action="store_true", help="Grafiken anzeigen")
+    p.add_argument("--bild", metavar="PNG", help="Grafik als Datei speichern")
+    p.add_argument("--flaeche", type=int, metavar="PRN",
+                   help="PRN für die Korrelationsfläche (Standard: stärkster)")
+    p.add_argument("--ohne-soll", action="store_true",
+                   help="keinen Sollwert-Vergleich mit DATEI.json ausgeben")
+    p.set_defaults(func=cmd_acq)
+    return ap
+
+
+def main(argv=None):
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    if not getattr(args, "befehl", None):
+        ap.print_help()
+        return 1
+    args.func(args)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

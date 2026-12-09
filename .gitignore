@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+build/
+dist/
+
+# IQ-Aufnahmen und Ergebnisse gehören nicht ins Repository (zu groß)
+*.bin
+*.iq
+*.cf32
+*.cs8
+*.cs16
+aufnahmen/
+ergebnisse/
+*.png
+
+# macOS
+.DS_Store

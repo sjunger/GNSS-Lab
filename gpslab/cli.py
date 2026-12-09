@@ -608,7 +608,9 @@ def _live_zeile(z: dict) -> str:
     l = z["loesung"]
     if l:
         teile.append(f"{l['breite']:.6f}° {l['laenge']:.6f}° {l['hoehe']:.0f} m "
-                     f"{l['locator']} PDOP {l['dop']['pdop']:.1f} {l['utc'][11:19]} UTC")
+                     f"{l['locator']} PDOP {l['dop']['pdop']:.1f} {l['uhrzeit_utc']} UTC")
+        if l["alter_s"] > 5:
+            teile.append(f"VERALTET (vor {l['alter_s']:.0f} s) – {z['hinweis']}")
     elif z["hinweis"]:
         teile.append(z["hinweis"])
     return " | ".join(teile)

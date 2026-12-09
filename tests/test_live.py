@@ -166,3 +166,41 @@ def test_hackrf_quelle(tmp_path, monkeypatch):
     np.testing.assert_array_equal(iq.real, roh[0::2])
     assert q.info.get("dbfs") == -34.5
     assert open(mit, "rb").read() == datei.read_bytes()
+
+
+class _MitAusfall(live.DateiQuelle):
+    """Spielt die Datei ab und liefert danach nur noch Rauschen (Antenne abgedeckt)."""
+
+    def _lauf(self):
+        super()._lauf()
+        rng = np.random.default_rng(5)
+        for _ in range(int(15.0 / 0.05)):
+            if self._stopp.is_set():
+                return
+            self._liefere((rng.standard_normal(self.block) * 8
+                           + 1j * rng.standard_normal(self.block) * 8).astype(np.complex64))
+
+
+def test_ausfall_und_diagnose(live_datei, tmp_path):
+    """Warmstart aus selbst gefülltem Speicher, dann Signalausfall: Diagnose und veraltete Position."""
+    pfad, sz, empf = live_datei
+    eph = str(tmp_path / "eph.json")
+    sp = live.Ephemeridenspeicher(eph)
+    for s in sz.sats:
+        e = nv.beispiel_ephemeride(s.prn, nv.toe_fuer(T_START), WOCHE)
+        e["woche"] = WOCHE
+        sp.merke(s.prn, e)
+    q = _MitAusfall(pfad, sz.fs, tempo=0, dauer=14.0, referenzzeit=_gps_unix(T_START + 10))
+    meld = []
+    e = live.LiveEmpfaenger(q, live.LiveParameter(fs=sz.fs, speicher=eph, warte_auf_suche=True,
+                                                  nachsuche_alle_s=1000),
+                            meldung=meld.append)
+    z = e.lauf()
+    text = "\n".join(meld)
+    assert z["erste_position_s"] < 9.0, text
+    assert z["kanaele"] == [] and len(z["verloren"]) == 5, text
+    assert "C/N0 zuletzt" in text and "mehrere Satelliten innerhalb von 15 s" in text
+    l = z["loesung"]
+    assert l["alter_s"] > 4.0 and z["hinweis"].startswith("0 von 4")
+    assert l["uhrzeit_utc"] == live._uhrzeit(l and e.loesungen[-1].t_gps - 18)
+    assert e.woche == WOCHE and l["gps_zeit"].startswith("2026-12-09")

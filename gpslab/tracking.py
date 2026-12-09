@@ -468,7 +468,11 @@ class Kanalverfolger:
                 schwach = (not np.isfinite(cn0) or cn0 < par.verlust_cn0 or
                            (modus == MODUS_PLL and np.isfinite(lock_jetzt)
                             and lock_jetzt < par.verlust_lock))
-                schwach_ms = schwach_ms + cf if schwach else 0
+                # Zählt schwache Fenster auf und gute wieder ab: Auf reinem Rauschen
+                # streut die C/N0-Schätzung um die Schwelle – ein einzelnes "gutes"
+                # Fenster darf den Zähler daher nicht ganz zurücksetzen. Gute Fenster
+                # zählen doppelt: schwankende echte Signale (≈ 29 dB-Hz) bleiben erhalten.
+                schwach_ms = schwach_ms + cf if schwach else max(0, schwach_ms - 2 * cf)
                 if schwach_ms >= par.verlust_dauer * 1000 and t_lauf > par.einschwingzeit:
                     self.status = f"verloren nach {t_lauf:.1f} s"
                     self.k = k + 1

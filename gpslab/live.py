@@ -414,7 +414,8 @@ class LiveParameter:
     speicher: Optional[str] = None     # Pfad des Ephemeriden-Zwischenspeichers (None = aus)
     warte_auf_suche: bool = False      # Wiedergabe: Signal anhalten, bis die Suche fertig ist
     prozess_fuer_suche: bool = True
-    track: TrackParameter = field(default_factory=TrackParameter)
+    # Live: Kanal erst nach 4 s Schwäche aufgeben (kurze Abschattungen überbrücken)
+    track: TrackParameter = field(default_factory=lambda: TrackParameter(verlust_dauer=4.0))
 
 
 @dataclass
@@ -431,6 +432,11 @@ class LiveKanal:
     @property
     def prn(self) -> int:
         return self.v.prn
+
+
+def _uhrzeit(sekunde_der_woche: float) -> str:
+    t = sekunde_der_woche % 86400
+    return f"{int(t // 3600):02d}:{int(t % 3600 // 60):02d}:{int(t % 60):02d}"
 
 
 class LiveEmpfaenger:
@@ -459,6 +465,9 @@ class LiveEmpfaenger:
         self._ex = None
         self.erste_position_s: Optional[float] = None
         self.hinweis = "Warte auf Daten …"
+        self.woche: Optional[int] = None
+        self.pegel_ref: Optional[float] = None       # Pegel zur Überwachung [dBFS]
+        self._verlustzeiten: deque = deque(maxlen=32)
         self._meldung = meldung
         self.meldungen: deque = deque(maxlen=200)
         self._neue: List[str] = []
@@ -500,6 +509,7 @@ class LiveEmpfaenger:
             for lk in self.kanaele.values():
                 lk.v.weiter(self.ring.ende)
             self._verluste()
+            self._pegel()
             self._suche_pruefen()
             self._navigation()
             self._position()
@@ -512,10 +522,48 @@ class LiveEmpfaenger:
 
     def _verluste(self) -> None:
         for prn, lk in list(self.kanaele.items()):
-            if not lk.v.aktiv:
-                del self.kanaele[prn]
-                self.verloren[prn] = lk.v.status
-                self.melde(f"PRN {prn}: {lk.v.status}")
+            if lk.v.aktiv:
+                continue
+            del self.kanaele[prn]
+            self.verloren[prn] = lk.v.status
+            # Diagnose: C/N0 kurz vor dem Verlust und davor
+            v = lk.v
+            n = v.k - v.k0
+            cn0 = v.daten["cn0"][:n]
+            jetzt = cn0[-int(v.par.verlust_dauer * 1000):]
+            davor = cn0[-12000:-int(v.par.verlust_dauer * 1000)]
+            teile = []
+            for name, x in (("zuletzt", jetzt), ("davor", davor)):
+                x = x[np.isfinite(x)]
+                if x.size:
+                    teile.append(f"{name} {np.median(x):.0f}")
+            pegel = self.quelle.info.get("dbfs")
+            info = ("C/N0 " + ", ".join(teile) + " dB-Hz") if teile else ""
+            if pegel is not None:
+                info += f"; Pegel {pegel:.1f} dBFS"
+            self.melde(f"PRN {prn}: {lk.v.status}" + (f" ({info})" if info else ""))
+            t = self.ring.ende / self.fs
+            self._verlustzeiten.append(t)
+            gleichzeitig = sum(1 for x in self._verlustzeiten if t - x <= 15.0)
+            if gleichzeitig == 3:
+                self.melde("Hinweis: mehrere Satelliten innerhalb von 15 s verloren – eher "
+                           "Störung oder Abschattung am Empfänger als Bahnbewegung")
+            # verlorene Satelliten bald wieder suchen
+            if self._suche is None:
+                self.naechste_suche = min(self.naechste_suche, self.ring.ende + int(1.0 * self.fs))
+
+    def _pegel(self) -> None:
+        """Meldet Pegeländerungen ab 3 dB (Hinweis auf Störer oder Verstärkungsänderung)."""
+        p = self.quelle.info.get("dbfs")
+        if p is None:
+            return
+        if self.pegel_ref is None:
+            self.pegel_ref = p
+        elif abs(p - self.pegel_ref) >= 3.0:
+            self.melde(f"Pegel ändert sich: {self.pegel_ref:.1f} → {p:.1f} dBFS "
+                       + ("(mehr Leistung – Störer in der Nähe?)" if p > self.pegel_ref
+                          else "(weniger Leistung)"))
+            self.pegel_ref = p
 
     # ---- Satellitensuche ---------------------------------------------------
     def _suche_pruefen(self, warten: bool = False) -> None:
@@ -623,13 +671,15 @@ class LiveEmpfaenger:
                             self.speicher.merke_iono(iono)
 
     def _woche(self) -> Optional[int]:
+        """GPS-Woche: einmal bekannt, bleibt sie gemerkt (auch wenn alle Kanäle weg sind)."""
         for lk in self.kanaele.values():
-            if lk.woche is not None:
-                return lk.woche
-        for lk in self.kanaele.values():
-            if lk.eph is not None and lk.eph.get("woche") is not None:
-                return lk.eph["woche"]
-        return None
+            for w in (lk.woche, (lk.eph or {}).get("woche")):
+                if w is not None:
+                    self.woche = w
+                    return w
+        if self.woche is None and self.vorrat:
+            self.woche = next(iter(self.vorrat.values())).get("woche")
+        return self.woche
 
     # ---- Position ----------------------------------------------------------
     def _position(self) -> None:
@@ -753,6 +803,7 @@ class LiveEmpfaenger:
                 "utc": nv.gps_zeit_text(woche, letzte.t_gps - self._schaltsekunden())
                 .replace(" GPS", " UTC"),
                 "alter_s": (self.ring.ende - letzte.sample) / self.fs,
+                "uhrzeit_utc": _uhrzeit(letzte.t_gps - self._schaltsekunden()),
                 "az_el": {p: list(v) for p, v in letzte.az_el.items()},
             }
             grenze = letzte.sample - self.par.mittel_s * self.fs

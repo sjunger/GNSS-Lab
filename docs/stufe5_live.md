@@ -173,6 +173,30 @@ Reiter **6 · Live**:
 
 Der Oberflächentest spielt eine Aufnahme im Live-Reiter ab.
 
+## Satellitenverluste und Diagnose
+
+Ein Kanal wird aufgegeben, wenn er zu lange schwach ist: C/N0 unter 24 dB-Hz
+oder Lock-Indikator unter 0,3. Im Live-Betrieb liegt die Grenze bei 4 s, bei
+Dateien bei 2 s.
+
+* **Zähler:** Schwache 200-ms-Fenster zählen hoch, gute doppelt so schnell
+  wieder herunter. Auf reinem Rauschen streut die C/N0-Schätzung um
+  24–26 dB-Hz, also um die Schwelle. Bisher setzte ein einzelnes „gutes“
+  Fenster den Zähler zurück, und ein Kanal ohne Signal konnte endlos
+  weiterlaufen.
+* **Verlustmeldung:** Sie nennt C/N0 kurz vor dem Verlust und davor sowie den
+  Pegel, zum Beispiel „PRN 16: verloren nach 210.4 s (C/N0 zuletzt 22, davor
+  30 dB-Hz; Pegel −29.5 dBFS)“.
+* **Mehrere Verluste:** Gehen drei oder mehr Satelliten innerhalb von 15 s
+  verloren, folgt ein Hinweis auf Störung oder Abschattung am Empfänger.
+  Satelliten laufen aus dem Bild nacheinander hinaus, nicht gleichzeitig.
+* **Pegel:** Ändert er sich um 3 dB oder mehr, erscheint eine Meldung. Mehr
+  Leistung bei schlechterem C/N0 deutet auf einen Störer.
+* **Nachsuche:** Nach einem Verlust sucht GPS-Lab schon nach 1 s wieder.
+* **Veraltete Position:** Die Anzeige kennzeichnet sie als „Letzte Position vor
+  … s“. Die GPS-Woche bleibt gemerkt, die Uhrzeit wird auch ohne Woche richtig
+  angezeigt.
+
 ## Grenzen
 
 * Geprüft ist bisher nur die Wiedergabe von Aufnahmen. Der Betrieb mit dem

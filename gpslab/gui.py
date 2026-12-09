@@ -1559,11 +1559,17 @@ class LiveReiter(QtWidgets.QWidget):
                       z["hinweis"] or ""]
         else:
             d = l["dop"]
+            alt = l["alter_s"] > 5
+            grau = _farbe("grau")
+            kopf = (f"<span style='color:{_farbe('rot')}'><b>Letzte Position vor "
+                    f"{l['alter_s']:.0f} s</b> – zurzeit keine Lösung: {z['hinweis']}</span>"
+                    if alt else "")
             zeilen = [
-                f"<span style='font-size:15pt'><b>{l['breite']:.6f}° N &nbsp; "
-                f"{l['laenge']:.6f}° O</b></span>",
+                kopf,
+                f"<span style='font-size:15pt{'; color:' + grau if alt else ''}'><b>"
+                f"{l['breite']:.6f}° N &nbsp; {l['laenge']:.6f}° O</b></span>",
                 f"<span style='font-size:13pt'>Locator <b>{l['locator']}</b> &nbsp; Höhe "
-                f"{l['hoehe']:.0f} m &nbsp; <b>{l['utc'][11:19]} UTC</b></span>",
+                f"{l['hoehe']:.0f} m &nbsp; <b>{l['uhrzeit_utc']} UTC</b></span>",
                 f"{len(l['satelliten'])} Satelliten ({', '.join(map(str, l['satelliten']))}) · "
                 f"PDOP {d['pdop']:.1f} · HDOP {d['hdop']:.1f} · Residuen {l['rms']:.1f} m",
                 f"Erste Position nach {z['erste_position_s']:.1f} s",

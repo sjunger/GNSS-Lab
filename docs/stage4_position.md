@@ -1,5 +1,9 @@
 # Stage 4 – Position
 
+> Since stage 6C, `gpslab pos` uses a Kalman filter with carrier smoothing by
+> default. `--solver ls --no-smoothing --no-velocity` gives exactly the
+> single-epoch solution described here ([stage 6C](stage6_accuracy.md)).
+
 ## Theory in brief
 
 **Pseudorange.** The tracking (stage 2) delivers, for every code period, the

@@ -581,19 +581,24 @@ def cmd_pos(args):
                  "use a longer recording (≥ 40 s).")
     fs = tracks[0].fs
     t0 = time.time()
-    sols = po.positions(chans, fs, args.interval, corr, args.mask)
+    est = _estimator(args, fs, _centre_offset(args))
+    sols = po.positions(chans, fs, args.interval, corr, args.mask, estimator=est)
     if not sols:
         sys.exit("No solution found.")
     week = next((k.week for k in navc if k.week is not None), None)
     leap = iono["dt_ls"] if iono else None
     z = po.summary(sols, args.reference, week, leap, chans)
-    print(f"{len(sols)} epochs solved at {args.interval:g} s intervals ({time.time() - t0:.2f} s)\n")
-    print("   t [s]  sats  lat [°]      lon [°]     height [m]  PDOP  HDOP  RMS [m]  clock [km]")
+    print(f"{len(sols)} epochs solved at {args.interval:g} s intervals ({time.time() - t0:.2f} s), "
+          f"solver {_solver_text(args)}\n")
+    print("   t [s]  sats  lat [°]      lon [°]     height [m]  PDOP  HDOP  RMS [m]  clock [km]"
+          "  speed [m/s]")
     step = max(1, len(sols) // 12)
     for l in sols[::step]:
         la, lo, h = l.lla
+        v = f"{l.speed:11.2f}" if l.speed is not None else "          –"
         print(f"  {(l.sample / fs):6.1f}  {len(l.sats):4d}  {la:10.6f}  {lo:10.6f}  {h:10.1f}  "
-              f"{l.dop['pdop']:4.1f}  {l.dop['hdop']:4.1f}  {l.rms:7.1f}  {l.clock_m / 1000:9.2f}")
+              f"{l.dop['pdop']:4.1f}  {l.dop['hdop']:4.1f}  {l.rms:7.1f}  {l.clock_m / 1000:9.2f}"
+              f"  {v}")
     sp = z["spread_m"]
     print(f"""
 Position (mean over {z['epochs']} epochs):
@@ -604,6 +609,8 @@ Position (mean over {z['epochs']} epochs):
 VDOP {z['dop']['vdop']:.1f}  TDOP {z['dop']['tdop']:.1f}
   time: {z['gps_time']} = {z['utc']} (GPS − UTC = {z['leap_seconds']} s)
   receiver clock: error {z['clock_error_ms']:+.3f} ms (arbitrary start), drift {z['clock_drift_ppm']:+.3f} ppm""")
+    if z.get("velocity"):
+        print(_velocity_text(z["velocity"], "  "))
     mid = sols[len(sols) // 2]
     print("\n  PRN  azimuth  elevation  residual [m]")
     for p in sorted(mid.az_el):
@@ -630,6 +637,52 @@ VDOP {z['dop']['vdop']:.1f}  TDOP {z['dop']['tdop']:.1f}
 
 # --------------------------------------------------------------------------- live
 
+def _estimator_options(p) -> None:
+    p.add_argument("--solver", choices=("ekf", "ls"), default="ekf",
+                   help="ekf = Kalman filter over all epochs (default), "
+                        "ls = every epoch on its own (stage 4)")
+    p.add_argument("--no-smoothing", action="store_true",
+                   help="no carrier smoothing of the pseudoranges")
+    p.add_argument("--no-velocity", action="store_true",
+                   help="no Doppler velocity and clock drift")
+    p.add_argument("--dynamics", choices=("static", "walk", "car"), default="static",
+                   help="motion model of the Kalman filter (default static)")
+
+
+def _estimator_params(args, offset_hz: float = 0.0):
+    from .estimation import EstimatorParams
+    return EstimatorParams(solver=args.solver, smoothing=not args.no_smoothing,
+                           velocity=not args.no_velocity, dynamics=args.dynamics,
+                           carrier_offset_hz=offset_hz)
+
+
+def _estimator(args, fs: float, offset_hz: float = 0.0):
+    from .estimation import Estimator, EstimatorParams
+    if args.solver == "ls" and args.no_smoothing and args.no_velocity:
+        return None                       # exactly stage 4
+    par = EstimatorParams(solver=args.solver, smoothing=not args.no_smoothing,
+                          velocity=not args.no_velocity, dynamics=args.dynamics,
+                          carrier_offset_hz=offset_hz)
+    return Estimator(fs, par, args.interval)
+
+
+def _solver_text(args) -> str:
+    t = "Kalman filter" if args.solver == "ekf" else "least squares per epoch"
+    extras = [x for x, off in (("carrier smoothing", args.no_smoothing),
+                               ("Doppler velocity", args.no_velocity)) if not off]
+    if args.solver == "ekf":
+        extras.append(f"dynamics {args.dynamics}")
+    return t + (" + " + ", ".join(extras) if extras else "")
+
+
+def _velocity_text(v: dict, indent: str = "") -> str:
+    d = v.get("doppler_drift_ppm")
+    return (f"{indent}velocity (mean over {v['epochs']} epochs): east {v['east']:+.2f}, "
+            f"north {v['north']:+.2f}, up {v['up']:+.2f} m/s – speed {v['speed_mean']:.2f} m/s "
+            f"(max {v['speed_max']:.2f})\n"
+            f"{indent}clock drift from Doppler: " + (f"{d:+.3f} ppm" if d is not None else "–"))
+
+
 def _live_line(z: dict) -> str:
     chans = " ".join(f"{k['prn']}{'*' if k['used'] else ''}"
                      f"({k['cn0']:.0f})" if k["cn0"] is not None else f"{k['prn']}(–)"
@@ -646,6 +699,8 @@ def _live_line(z: dict) -> str:
     if s:
         parts.append(f"{s['lat']:.6f}° {s['lon']:.6f}° {s['height']:.0f} m "
                      f"{s['locator']} PDOP {s['dop']['pdop']:.1f} {s['time_utc']} UTC")
+        if s.get("speed") is not None:
+            parts.append(f"{s['speed']:.1f} m/s")
         if s["age_s"] > 5:
             parts.append(f"STALE ({s['age_s']:.0f} s ago) – {z['note']}")
     elif z["note"]:
@@ -683,7 +738,8 @@ def cmd_live(args):
                          ionosphere=not args.no_iono, troposphere=not args.no_tropo,
                          reference=args.reference or None, cache=cache,
                          wait_for_search=bool(args.file) and args.speed <= 0,
-                         guard=not args.no_guard)
+                         guard=not args.no_guard,
+                         estimator=_estimator_params(args, _centre_offset(args)))
     print("Ephemeris cache: " + (cache or "off"))
     print("Ctrl+C stops.\n")
     rx = live.LiveReceiver(source, lp, message=lambda t: print("  " + t))
@@ -705,11 +761,14 @@ def cmd_live(args):
         print("No position determined. " + (z["note"] or ""))
         return
     sp = zz["spread_m"]
-    print(f"First position after {z['first_fix_s']:.1f} s, {len(rx.solutions)} solutions")
+    print(f"First position after {z['first_fix_s']:.1f} s, {len(rx.solutions)} solutions "
+          f"({_solver_text(args)})")
     print(f"Position (mean of the last {zz['epochs']} solutions): {zz['lat']:.6f}° "
           f"{zz['lon']:.6f}° height {zz['height']:.1f} m  locator {zz['locator']}")
     print(f"  spread east {sp['east']:.1f} m, north {sp['north']:.1f} m, up {sp['up']:.1f} m, "
           f"PDOP {zz['dop']['pdop']:.1f}, time {zz['utc']}")
+    if zz.get("velocity"):
+        print(_velocity_text(zz["velocity"], "  "))
     for p in zz.get("checks", []):
         print(f"  {'✓' if p['ok'] else '✗'} {p['text']}")
     if args.json:
@@ -887,6 +946,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", metavar="FILE", help="save the solutions as JSON at the end")
     p.add_argument("--no-guard", action="store_true",
                    help="switch off the jamming and spoofing guard")
+    _estimator_options(p)
     p.set_defaults(func=cmd_live)
 
     p = sub.add_parser("guard", help="stage 6: check a recording for jamming and spoofing")
@@ -1021,6 +1081,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", metavar="FILE", help="save the result as JSON")
     p.add_argument("--plot", action="store_true", help="show plots")
     p.add_argument("--save", metavar="PNG", help="save the plot to a file")
+    _estimator_options(p)
     p.set_defaults(func=cmd_pos)
     return ap
 

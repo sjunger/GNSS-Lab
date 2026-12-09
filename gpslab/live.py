@@ -43,6 +43,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 
 import numpy as np
 
+from . import estimation as es
 from . import guard as gd
 from . import hackrf
 from . import navigation as nv
@@ -423,6 +424,8 @@ class LiveParams:
     process_for_search: bool = True
     guard: bool = True                 # jamming and spoofing guard (stage 6A)
     guard_params: gd.GuardParams = field(default_factory=gd.GuardParams)
+    # stage 6C: Kalman filter, carrier smoothing, Doppler velocity
+    estimator: es.EstimatorParams = field(default_factory=es.EstimatorParams)
     # live: give up a channel only after 4 s of weakness (bridges short shadowing)
     track: TrackParams = field(default_factory=lambda: TrackParams(loss_duration=4.0))
 
@@ -466,6 +469,7 @@ class LiveReceiver:
         self.iono: Optional[dict] = self.cache.iono_utc if self.par.cache else None
         self.solutions: deque = deque(maxlen=3600)
         self.pos_channels: List[po.Channel] = []
+        self.estimator = es.Estimator(self.fs, self.par.estimator, self.par.interval)
         self.t0: Optional[float] = None
         self.next_pos = 0
         self.next_search = int(0.1 * self.fs)
@@ -775,7 +779,7 @@ class LiveReceiver:
                 continue
             ok = (d["mode"] == MODE_PLL) & np.isfinite(d["cn0"])
             chans.append(po.Channel(lc.prn, lc.eph, d["sample"], ok, lc.time_mark[0] - tr.k0,
-                                    lc.time_mark[1], d["f_carrier"]))
+                                    lc.time_mark[1], d["f_carrier"], d["carrier_phase"]))
         self.pos_channels = chans
         if len(chans) < 4:
             self.note = (f"{len(chans)} of 4 satellites ready"
@@ -791,8 +795,8 @@ class LiveReceiver:
             self.t0 = max(t for _, t in meas) + 0.070 - s / self.fs
         corr = po.Corrections(ionosphere=self.par.ionosphere,
                               troposphere=self.par.troposphere, iono_params=self.iono)
-        sol = po.solve(meas, {k.prn: k.eph for k in chans}, self.t0 + s / self.fs, corr,
-                       self.par.mask_deg, sample=s)
+        sol, snapshot = self.estimator.epoch(chans, s, self.t0 + s / self.fs, corr,
+                                             self.par.mask_deg)
         if sol is None:
             self.note = "no solution (geometry or measurement errors)"
             return
@@ -802,7 +806,9 @@ class LiveReceiver:
             expected = None
             if self.source.time_reliable:
                 expected = (gps_seconds(self.source.reference_time) + s / self.fs) % nv.WEEK_S
-            self.guard.solution(self.ring.end / self.fs, sol, chans, expected)
+            # the guard looks at the raw single-epoch solution: a filter would hide jumps
+            if snapshot is not None:
+                self.guard.solution(self.ring.end / self.fs, snapshot, chans, expected)
         if self.first_fix_s is None:
             self.first_fix_s = s / self.fs
             la, lo, h = sol.lla
@@ -886,6 +892,11 @@ class LiveReceiver:
                 "age_s": (self.ring.end - last.sample) / self.fs,
                 "time_utc": _clock_text(last.t_gps - self._leap_seconds()),
                 "az_el": {p: list(v) for p, v in last.az_el.items()},
+                "kind": last.kind, "smoothed": last.smoothed,
+                "speed": last.speed,
+                "velocity_enu": None if last.velocity is None
+                else [float(v) for v in last.velocity_enu],
+                "drift_ppm": None if last.drift_mps is None else last.drift_mps / C * 1e6,
             }
             limit = last.sample - self.par.average_s * self.fs
             selection = [l for l in self.solutions if l.sample >= limit]

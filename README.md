@@ -23,7 +23,8 @@ automatically with synthetic data (inspired by the 40C3 talk
 | 4 | Position (pseudoranges, corrections, DOP, locator, plausibility) | done | `gpslab pos` → [docs](docs/stage4_position.md) |
 | 5 | Live operation (continuous processing, position every second, ephemeris cache) | done | `gpslab live` → [docs](docs/stage5_live.md) |
 | 6A | Guard against jamming and spoofing | done | `gpslab guard` → [docs](docs/stage6_guard.md) |
-| 6B… | further extensions (accuracy, Galileo, EGNOS) | later | |
+| 6C | Accuracy: Doppler velocity, carrier smoothing, Kalman filter | done | `gpslab pos`/`live --solver` → [docs](docs/stage6_accuracy.md) |
+| 6B, 6D | further extensions (Galileo E1, EGNOS) | later | |
 
 ## Installation
 
@@ -103,6 +104,7 @@ gpslab acq  ~/gps_l1.bin --refine 400 --json results/acq.json
 gpslab track ~/gps_l1.bin --acq results/acq.json --plot   # track satellites
 gpslab nav ~/gps_l1.bin --json results/nav.json            # navigation message
 gpslab pos ~/gps_l1_60s.bin --plot                         # position (≥ 40 s recording)
+gpslab pos ~/gps_l1_60s.bin --solver ls --no-smoothing    # single epochs as in stage 4
 gpslab live                                                # live with the HackRF
 gpslab live --file ~/gps_l1_60s.bin                        # replay a recording in real time
 gpslab guard ~/gps_live_20261209_182533.bin --save g.png   # check for jamming/spoofing
@@ -132,6 +134,7 @@ gpslab/
   position.py      stage 4: orbits, pseudoranges, corrections, least squares, DOP, locator
   live.py          stage 5: ring buffer, sources, background search, cache, live receiver
   guard.py         stage 6A: checks against jamming and spoofing, search for double peaks
+  estimation.py    stage 6C: Doppler velocity, Hatch carrier smoothing, Kalman filter
   plots.py         plots for the command line (matplotlib)
   hackrf.py        recording via hackrf_transfer (receive only, transmit options blocked)
   cli.py           command line `gpslab`

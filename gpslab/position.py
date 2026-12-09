@@ -210,6 +210,7 @@ class Channel:
     k_mark: int                   # code period with known transmit time
     tow_mark: float               # its satellite time [s of week]
     f_carrier: Optional[np.ndarray] = None   # measured carrier frequency [Hz] per code period
+    carrier_phase: Optional[np.ndarray] = None   # accumulated carrier NCO phase [cycles]
 
     def t_sv(self, s: float) -> Optional[float]:
         """Satellite time received at sample s (None outside / invalid)."""
@@ -218,6 +219,36 @@ class Channel:
             return None
         frac = (s - self.sample[k]) / (self.sample[k + 1] - self.sample[k])
         return self.tow_mark + 0.001 * (k - self.k_mark + frac)
+
+    def phase(self, s: float) -> Optional[float]:
+        """Accumulated carrier phase [cycles] at sample s (None outside / invalid)."""
+        if self.carrier_phase is None:
+            return None
+        k = int(np.searchsorted(self.sample, s, side="right")) - 1
+        if k < 0 or k >= len(self.sample) - 1 or not (self.valid[k] and self.valid[k + 1]):
+            return None
+        frac = (s - self.sample[k]) / (self.sample[k + 1] - self.sample[k])
+        return float(self.carrier_phase[k] + frac * (self.carrier_phase[k + 1]
+                                                     - self.carrier_phase[k]))
+
+    def doppler(self, s: float, fs: float, half_s: float = 0.05) -> Optional[float]:
+        """Measured carrier frequency [Hz] around sample s.
+
+        Preferably from the carrier phase difference over ±half_s (integrated
+        Doppler, much less noisy than the NCO frequency), otherwise the mean
+        NCO frequency.
+        """
+        h = half_s * fs
+        p1, p2 = self.phase(s - h), self.phase(s + h)
+        if p1 is not None and p2 is not None:
+            return (p2 - p1) / (2 * half_s)
+        if self.f_carrier is None:
+            return None
+        i = int(np.searchsorted(self.sample, s))
+        n = max(1, int(half_s * 1000))
+        if not n <= i < len(self.sample) - n or not self.valid[i - n:i + n].all():
+            return None
+        return float(np.mean(self.f_carrier[i - n:i + n]))
 
 
 def channels_from(tracks: Sequence, nav_channels: Sequence[nav.NavChannel],
@@ -244,7 +275,7 @@ def channels_from(tracks: Sequence, nav_channels: Sequence[nav.NavChannel],
         if cn0 is not None:
             ok &= ~np.isnan(cn0) | (smp < (settle_s + 0.3) * tr.fs)
         out.append(Channel(tr.prn, k.ephemeris, smp, ok, tm["period"], tm["tow_s"],
-                           d.get("f_carrier")))
+                           d.get("f_carrier"), d.get("carrier_phase")))
     return out, notes
 
 
@@ -263,6 +294,22 @@ class Solution:
     dop: Dict[str, float]
     rejected: Dict[int, str] = field(default_factory=dict)
     iterations: int = 0
+    velocity: Optional[np.ndarray] = None   # receiver velocity ECEF [m/s] (stage 6C)
+    drift_mps: Optional[float] = None       # receiver clock drift × c [m/s] (stage 6C)
+    kind: str = "ls"                        # "ls" single epoch, "ekf" Kalman filter
+    smoothed: bool = False                  # carrier-smoothed pseudoranges used
+
+    @property
+    def velocity_enu(self) -> Optional[np.ndarray]:
+        if self.velocity is None:
+            return None
+        lat, lon, _ = self.lla
+        return enu_matrix(lat, lon) @ self.velocity
+
+    @property
+    def speed(self) -> Optional[float]:
+        v = self.velocity_enu
+        return None if v is None else float(np.hypot(v[0], v[1]))
 
     @property
     def t_gps(self) -> float:
@@ -287,6 +334,46 @@ class Corrections:
     iono_params: Optional[dict] = None        # None -> default values
 
 
+@dataclass
+class SatModel:
+    """Geometry and modelled pseudorange (without receiver clock) of one satellite."""
+    sat: np.ndarray            # position at transmit time, rotated into the ECEF frame at reception
+    u: np.ndarray              # unit vector receiver -> satellite
+    range: float               # geometric distance [m]
+    model: float               # range − c·Δt_SV + atmosphere [m]
+    dtsv: float                # satellite clock correction [s]
+    t_tx: float                # transmit time (GPS) [s of week]
+    travel: float              # signal travel time [s]
+    az: float = 0.0
+    el: float = 90.0
+
+
+def sat_model(eph: dict, tsv: float, x: np.ndarray, corr: "Corrections", iono: dict,
+              lla: Optional[Tuple[float, float, float]] = None) -> SatModel:
+    """Measurement model of one satellite for a receiver at x.
+
+    lla = (lat, lon, height) of x enables elevation-dependent corrections;
+    without it (start of the iteration far from the Earth's surface) the
+    travel time is assumed to be 75 ms and the atmosphere is left out.
+    """
+    dtsv = nav.clock_correction(eph, tsv) if corr.clock else 0.0
+    t_tx = tsv - dtsv
+    sat = satellite_position(eph, t_tx)
+    travel = np.linalg.norm(sat - x) / C if lla is not None else 0.075
+    if corr.sagnac:
+        sat = sagnac(sat, travel)
+    d = sat - x
+    r = float(np.linalg.norm(d))
+    delay, az, el = 0.0, 0.0, 90.0
+    if lla is not None:
+        az, el = azimuth_elevation(x, sat)
+        if corr.troposphere:
+            delay += troposphere(el, lla[2])
+        if corr.ionosphere:
+            delay += C * klobuchar(iono, lla[0], lla[1], az, el, (t_tx + travel) % 86400)
+    return SatModel(sat, d / r, r, r - C * dtsv + delay, dtsv, t_tx, travel, az, el)
+
+
 def _least_squares(meas: List[Tuple[int, float]], ephs: Dict[int, dict], t_rx: float,
                    corr: Corrections, max_iter: int = 15):
     """Gauss-Newton solution. Returns (x, b, H, residuals, az_el, iterations)."""
@@ -303,24 +390,11 @@ def _least_squares(meas: List[Tuple[int, float]], ephs: Dict[int, dict], t_rx: f
         if near:
             lat, lon, height = ecef_to_lla(x)
         for j, (prn, tsv) in enumerate(meas):
-            eph = ephs[prn]
-            dtsv = nav.clock_correction(eph, tsv) if corr.clock else 0.0
-            sat = satellite_position(eph, tsv - dtsv)
-            travel = np.linalg.norm(sat - x) / C if near else 0.075
-            if corr.sagnac:
-                sat = sagnac(sat, travel)
-            d = sat - x
-            r = float(np.linalg.norm(d))
-            delay = 0.0
+            g = sat_model(ephs[prn], tsv, x, corr, iono, (lat, lon, height) if near else None)
             if near:
-                az, el = azimuth_elevation(x, sat)
-                az_el[prn] = (az, el)
-                if corr.troposphere:
-                    delay += troposphere(el, height)
-                if corr.ionosphere:
-                    delay += C * klobuchar(iono, lat, lon, az, el, (tsv - dtsv + travel) % 86400)
-            dz[j] = C * (t_rx - tsv) - (r + b - C * dtsv + delay)
-            h[j, :3] = -d / r
+                az_el[prn] = (g.az, g.el)
+            dz[j] = C * (t_rx - tsv) - (g.model + b)
+            h[j, :3] = -g.u
             h[j, 3] = 1.0
         dx, *_ = np.linalg.lstsq(h, dz, rcond=None)
         x = x + dx[:3]
@@ -380,8 +454,13 @@ def solve(meas: List[Tuple[int, float]], ephs: Dict[int, dict], t_rx: float,
 
 
 def positions(channels: Sequence[Channel], fs: float, interval: float = 1.0,
-              corr: Optional[Corrections] = None, mask_deg: float = 5.0) -> List[Solution]:
-    """Solutions on a fixed time grid over the common measurement period."""
+              corr: Optional[Corrections] = None, mask_deg: float = 5.0,
+              estimator=None) -> List[Solution]:
+    """Solutions on a fixed time grid over the common measurement period.
+
+    estimator: an estimation.Estimator (stage 6C: velocity, carrier smoothing,
+    Kalman filter); None = single-epoch least squares as in stage 4.
+    """
     if len(channels) < 4:
         return []
     begin = max(k.sample[np.argmax(k.valid)] for k in channels)
@@ -396,7 +475,10 @@ def positions(channels: Sequence[Channel], fs: float, interval: float = 1.0,
             if t0 is None:
                 # set the receiver clock arbitrarily: ≈ 70 ms after the earliest transmit time
                 t0 = max(t for _, t in meas) + 0.070 - s / fs
-            sol = solve(meas, ephs, t0 + s / fs, corr, mask_deg, sample=s)
+            if estimator is None:
+                sol = solve(meas, ephs, t0 + s / fs, corr, mask_deg, sample=s)
+            else:
+                sol, _ = estimator.epoch(channels, s, t0 + s / fs, corr, mask_deg)
             if sol is not None:
                 out.append(sol)
         s += interval * fs
@@ -411,9 +493,14 @@ def doppler_check(channels: Sequence[Channel], solution: Solution) -> Optional[d
     ε of the receiver, common to all satellites). If the ε derived from this
     agrees with the clock drift from the pseudoranges, position, orbits and
     measurements are consistent.
+
+    If the solution carries a receiver velocity (stage 6C), the receiver's own
+    motion is included; the spread then shows how well the Dopplers agree with
+    one common velocity (meaningful with ≥ 5 satellites).
     """
     from .constants import F_L1
     rx = solution.ecef
+    v_rx = solution.velocity if solution.velocity is not None else np.zeros(3)
     values = {}
     for k in channels:
         if k.f_carrier is None:
@@ -423,8 +510,8 @@ def doppler_check(channels: Sequence[Channel], solution: Solution) -> Optional[d
             continue
         t = solution.t_gps
         dt = 0.5
-        r1 = np.linalg.norm(satellite_position(k.eph, t - dt) - rx)
-        r2 = np.linalg.norm(satellite_position(k.eph, t + dt) - rx)
+        r1 = np.linalg.norm(satellite_position(k.eph, t - dt) - (rx - v_rx * dt))
+        r2 = np.linalg.norm(satellite_position(k.eph, t + dt) - (rx + v_rx * dt))
         orbit = -(r2 - r1) / (2 * dt) / C * F_L1
         measured = float(np.median(k.f_carrier[i - 100:i + 100]))
         values[k.prn] = {"orbit_hz": float(orbit), "measured_hz": measured,
@@ -471,6 +558,21 @@ def summary(solutions: Sequence[Solution], reference: Optional[str] = REFERENCE_
         "utc": nav.gps_time_text(week, t_gps - ls).replace(" GPS", " UTC"),
         "leap_seconds": ls,
     }
+    moving = [l for l in solutions if l.velocity is not None]
+    if moving:
+        v = np.array([r @ l.velocity for l in moving])
+        speed = np.hypot(v[:, 0], v[:, 1])
+        drifts = [l.drift_mps for l in moving if l.drift_mps is not None]
+        z["velocity"] = {
+            "epochs": len(moving),
+            "east": float(v[:, 0].mean()), "north": float(v[:, 1].mean()),
+            "up": float(v[:, 2].mean()),
+            "speed_mean": float(speed.mean()), "speed_max": float(speed.max()),
+            "spread_mps": float(np.sqrt(v.var(axis=0).sum())),
+            "doppler_drift_ppm": float(np.mean(drifts) / C * 1e6) if drifts else None,
+        }
+    z["solver"] = solutions[-1].kind
+    z["smoothed"] = any(l.smoothed for l in solutions)
     if channels:
         middle = solutions[len(solutions) // 2]
         z["doppler"] = doppler_check(channels, middle)
@@ -518,6 +620,9 @@ def result_dict(solutions: Sequence[Solution], summ: dict, source: str = "",
             "residuals_m": {str(p): v for p, v in l.residuals.items()},
             "az_el": {str(p): list(v) for p, v in l.az_el.items()},
             "dop": l.dop, "rejected": {str(p): v for p, v in l.rejected.items()},
+            "kind": l.kind, "smoothed": l.smoothed,
+            "velocity_enu": None if l.velocity is None else [float(v) for v in l.velocity_enu],
+            "drift_mps": l.drift_mps,
         } for l in solutions],
     }
 
@@ -547,7 +652,8 @@ def signal_time(eph: dict, rx: np.ndarray, t_rx: float, iono: Optional[dict] = N
 def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, duration: float,
                          fs: float = 2e6, week: int = 2448, ppm: float = 0.5,
                          mask_deg: float = 15.0, max_sats: int = 7, cn0=(38.0, 45.0),
-                         seed: int = 1, atmosphere: bool = True):
+                         seed: int = 1, atmosphere: bool = True,
+                         velocity_enu: Sequence[float] = (0.0, 0.0, 0.0)):
     """Signal scenario whose code phases, Dopplers and navigation data match a
     receiver at (lat, lon, height) and the example ephemerides.
 
@@ -555,10 +661,14 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
     visible satellite the course of the received satellite time t_SV(τ) is
     computed and approximated quadratically: this yields code phase,
     Doppler, Doppler rate, bit position and transmit time of the first bit.
+
+    velocity_enu (east, north, up) [m/s] moves the receiver in a straight
+    line; the returned position is the one at the first sample.
     """
     from .constants import F_CHIP, F_L1
     from .signalgen import SatSignal, Scenario
     rx = lla_to_ecef(lat, lon, height)
+    v_ecef = enu_matrix(lat, lon).T @ np.asarray(velocity_enu, dtype=float)
     rng = np.random.default_rng(seed)
     toe = nav.toe_for(t_start)
     candidates = []
@@ -571,7 +681,8 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
     sats = []
     tau = np.linspace(0.0, duration, 9)
     for el, prn, eph in candidates[:max_sats]:
-        tsv = np.array([signal_time(eph, rx, t_start + x, atmosphere=atmosphere)[0] for x in tau])
+        tsv = np.array([signal_time(eph, rx + v_ecef * x, t_start + x, atmosphere=atmosphere)[0]
+                        for x in tau])
         h2, h1, h0 = np.polyfit(tau, tsv - t_start - tau, 2)
         c0 = t_start + h0                              # satellite time at τ = 0
         m = math.ceil(c0 / 0.001)

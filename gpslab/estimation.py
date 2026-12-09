@@ -1,0 +1,399 @@
+"""Stage 6C – velocity, carrier smoothing and Kalman filter.
+
+Stage 4 solves every epoch on its own from code pseudoranges. The tracking
+measures much more: the carrier frequency (Doppler) and the accumulated
+carrier phase. This module uses them in three ways:
+
+* **Doppler velocity.** The measured carrier frequency f gives the
+  pseudorange rate −λ·f = u·(v_sat − v) + d. Here u is the unit vector to
+  the satellite, v_sat its velocity from the ephemeris, v the receiver
+  velocity and d the receiver clock drift × c. With ≥ 4 satellites, v and d
+  follow by least squares, exactly like position and clock error. The
+  frequency is taken from the carrier phase difference over 0.1 s
+  (integrated Doppler), which is far less noisy than the NCO frequency.
+
+* **Carrier smoothing (Hatch filter).** The carrier phase changes exactly
+  like the range, with millimetre noise, but has an unknown constant offset.
+  The code is noisy (metres) but absolute. The Hatch filter combines both:
+
+      P̄_k = P_k / n + (n − 1)/n · (P̄_{k−1} − λ·(Φ_k − Φ_{k−1}))
+
+  with n growing up to the window length (100 s). A jump between code and
+  carrier larger than 20 m (cycle slip, lost channel) restarts the filter.
+
+* **Extended Kalman filter.** State [x, y, z, vx, vy, vz, b, d]: position,
+  velocity, clock error and clock drift (all in metres or m/s). Between
+  epochs the state is predicted with a constant-velocity model, then
+  updated with all pseudoranges and pseudorange rates. The filter averages
+  over time, bridges epochs with fewer than four satellites and rejects
+  single outliers via the innovation test.
+
+The receiver clock drift from the Doppler is the same quantity as the slope
+of the clock error from the pseudoranges (stage 4) – two independent paths.
+
+The guard (stage 6A) keeps receiving the single-epoch solution of the raw
+code ("snapshot"): a filter would smooth away exactly the jumps the guard
+looks for.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict, Optional, Sequence, Tuple
+
+import numpy as np
+
+from . import navigation as nav
+from . import position as po
+from .constants import C, F_L1
+
+LAMBDA = C / F_L1                     # L1 wavelength ≈ 0.19 m
+
+# white acceleration noise [m²/s³] of the motion model
+DYNAMICS = {"static": 1e-3, "walk": 0.5, "car": 10.0}
+
+
+@dataclass
+class EstimatorParams:
+    solver: str = "ekf"               # "ls" (single epoch) or "ekf" (Kalman filter)
+    smoothing: bool = True            # carrier-smoothed pseudoranges
+    velocity: bool = True             # Doppler velocity and clock drift
+    hatch_s: float = 100.0            # smoothing window [s]
+    slip_m: float = 20.0              # code−carrier jump that restarts the smoothing [m]
+    doppler_half_s: float = 0.05      # Doppler from the phase difference over ±… s
+    dynamics: str = "static"          # static / walk / car
+    q_accel: Optional[float] = None   # overrides the value from `dynamics`
+    q_bias: float = 1.0               # clock error noise [m²/s]
+    q_drift: float = 0.1              # clock drift random walk [m²/s³]
+    sigma_code: float = 5.0           # raw pseudorange [m]
+    sigma_smoothed: float = 1.5       # smoothed pseudorange [m]
+    sigma_rate: float = 0.3           # pseudorange rate [m/s]
+    gate: float = 5.0                 # innovation test [σ]
+    max_rate_residual: float = 5.0    # velocity LS outlier limit [m/s]
+    reinit_m: float = 150.0           # filter ↔ snapshot distance that counts as divergence
+    carrier_offset_hz: float = 0.0    # F_L1 − centre frequency of the recording
+
+    @property
+    def accel(self) -> float:
+        if self.q_accel is not None:
+            return self.q_accel
+        if self.dynamics not in DYNAMICS:
+            raise ValueError(f"unknown dynamics '{self.dynamics}' (static, walk, car)")
+        return DYNAMICS[self.dynamics]
+
+
+# ---------------------------------------------------------------------------
+# Satellite velocity
+# ---------------------------------------------------------------------------
+def satellite_velocity(eph: dict, t_tx: float, travel: float, sagnac: bool = True) -> np.ndarray:
+    """Satellite velocity in the ECEF frame [m/s] (central difference over 1 s)."""
+    v = po.satellite_position(eph, t_tx + 0.5) - po.satellite_position(eph, t_tx - 0.5)
+    return po.sagnac(v, travel) if sagnac else v
+
+
+def clock_drift(eph: dict, t: float) -> float:
+    """Rate of the satellite clock correction [s/s] (a_f1 + 2·a_f2·(t − t_oc))."""
+    return eph["af1"] + 2 * eph["af2"] * nav._time_diff(t, eph["toc"])
+
+
+def _rate_row(eph: dict, g: po.SatModel, f_hz: float, corr: po.Corrections):
+    """Observation z = −λ·f + c·ḋt_SV − u·v_sat for the model z = −u·v + d."""
+    vsat = satellite_velocity(eph, g.t_tx, g.travel, corr.sagnac)
+    z = -LAMBDA * f_hz + (C * clock_drift(eph, g.t_tx) if corr.clock else 0.0)
+    return z - float(g.u @ vsat), g.u, vsat
+
+
+def solve_velocity(sol: po.Solution, ephs: Dict[int, dict], meas: Dict[int, float],
+                   rates: Dict[int, float], corr: Optional[po.Corrections] = None,
+                   max_residual: float = 5.0) -> Optional[Tuple[np.ndarray, float, Dict[int, float]]]:
+    """Receiver velocity and clock drift from Dopplers at a known position.
+
+    meas: {PRN: satellite time} of the epoch, rates: {PRN: carrier frequency
+    [Hz]}. Returns (velocity ECEF [m/s], drift × c [m/s], residuals [m/s]).
+    """
+    corr = corr or po.Corrections()
+    iono = corr.iono_params or nav.EXAMPLE_IONO_UTC
+    lla = po.ecef_to_lla(sol.ecef)
+    rows = {}
+    for prn in sol.sats:
+        if prn not in rates or prn not in meas:
+            continue
+        g = po.sat_model(ephs[prn], meas[prn], sol.ecef, corr, iono, lla)
+        z, u, _ = _rate_row(ephs[prn], g, rates[prn], corr)
+        rows[prn] = (z, u)
+    while len(rows) >= 4:
+        prns = list(rows)
+        h = np.array([[*(-rows[p][1]), 1.0] for p in prns])
+        z = np.array([rows[p][0] for p in prns])
+        x, *_ = np.linalg.lstsq(h, z, rcond=None)
+        res = z - h @ x
+        worst = int(np.argmax(np.abs(res)))
+        if abs(res[worst]) > max_residual and len(rows) > 4:
+            del rows[prns[worst]]
+            continue
+        return x[:3], float(x[3]), {p: float(r) for p, r in zip(prns, res)}
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Hatch filter
+# ---------------------------------------------------------------------------
+@dataclass
+class _Hatch:
+    p: float          # smoothed pseudorange [m]
+    phase: float      # carrier phase at the last epoch [cycles]
+    s: float          # sample of the last epoch
+    n: int            # number of epochs in the average
+
+
+class HatchSmoother:
+    """Carrier smoothing of the pseudoranges, one state per satellite."""
+
+    def __init__(self, fs: float, window: int, slip_m: float = 20.0,
+                 carrier_offset_hz: float = 0.0):
+        self.fs, self.window, self.slip_m = fs, max(1, window), slip_m
+        self.offset = carrier_offset_hz
+        self.state: Dict[int, _Hatch] = {}
+        self.resets = 0
+
+    def update(self, prn: int, s: float, p: float, phase: Optional[float],
+               max_gap: float) -> Tuple[float, int]:
+        """Smoothed pseudorange and number of epochs it contains (1 = raw code)."""
+        st = self.state.get(prn)
+        if phase is None:
+            self.state.pop(prn, None)
+            return p, 1
+        if st is not None and 0 < s - st.s <= max_gap:
+            dphi = phase - st.phase - self.offset * (s - st.s) / self.fs
+            pred = st.p - LAMBDA * dphi
+            if abs(p - pred) <= self.slip_m:
+                n = min(st.n + 1, self.window)
+                ps = p / n + (n - 1) / n * pred
+                self.state[prn] = _Hatch(ps, phase, s, n)
+                return ps, n
+            self.resets += 1
+        self.state[prn] = _Hatch(p, phase, s, 1)
+        return p, 1
+
+
+# ---------------------------------------------------------------------------
+# Kalman filter
+# ---------------------------------------------------------------------------
+class Ekf:
+    """Extended Kalman filter, state [x, y, z, vx, vy, vz, b, d]."""
+
+    def __init__(self, par: EstimatorParams):
+        self.par = par
+        self.x = np.zeros(8)
+        self.p = np.eye(8)
+        self.s: Optional[float] = None           # sample of the last epoch
+
+    def init(self, sol: po.Solution, velocity: Optional[np.ndarray], drift: Optional[float]):
+        self.x[:3] = sol.ecef
+        self.x[3:6] = velocity if velocity is not None else 0.0
+        self.x[6] = sol.clock_m
+        self.x[7] = drift if drift is not None else 0.0
+        sp = max(10.0, 5.0 * sol.dop.get("pdop", 3.0))
+        sv = 1.0 if velocity is not None else 30.0
+        sd = 1.0 if drift is not None else 1e4
+        self.p = np.diag([sp ** 2] * 3 + [sv ** 2] * 3 + [sp ** 2, sd ** 2])
+        self.s = sol.sample
+
+    def predict(self, dt: float) -> None:
+        f = np.eye(8)
+        f[0:3, 3:6] = np.eye(3) * dt
+        f[6, 7] = dt
+        qa, qb, qd = self.par.accel, self.par.q_bias, self.par.q_drift
+        q = np.zeros((8, 8))
+        for i in range(3):
+            q[i, i] = qa * dt ** 3 / 3
+            q[i, i + 3] = q[i + 3, i] = qa * dt ** 2 / 2
+            q[i + 3, i + 3] = qa * dt
+        q[6, 6] = qb * dt + qd * dt ** 3 / 3
+        q[6, 7] = q[7, 6] = qd * dt ** 2 / 2
+        q[7, 7] = qd * dt
+        self.x = f @ self.x
+        self.p = f @ self.p @ f.T + q
+
+    def update(self, meas: Dict[int, Tuple[float, bool]], rates: Dict[int, float],
+               ephs: Dict[int, dict], t_rx: float, corr: po.Corrections, mask_deg: float,
+               sample: float) -> Optional[po.Solution]:
+        """One measurement update. meas: {PRN: (satellite time, smoothed)}.
+
+        Returns None if too many measurements fail the innovation test
+        (filter diverged) – the caller then restarts it.
+        """
+        par = self.par
+        iono = corr.iono_params or nav.EXAMPLE_IONO_UTC
+        x = self.x
+        lla = po.ecef_to_lla(x[:3])
+        rows, z, pred, r, kind = [], [], [], [], []
+        az_el, rejected = {}, {}
+        for prn, (tsv, smoothed) in meas.items():
+            g = po.sat_model(ephs[prn], tsv, x[:3], corr, iono, lla)
+            az_el[prn] = (g.az, g.el)
+            if g.el < mask_deg:
+                rejected[prn] = f"elevation {g.el:.1f}° below mask"
+                continue
+            h = np.zeros(8)
+            h[:3] = -g.u
+            h[6] = 1.0
+            rows.append(h)
+            z.append(C * (t_rx - tsv))
+            pred.append(g.model + x[6])
+            r.append((par.sigma_smoothed if smoothed else par.sigma_code) ** 2)
+            kind.append(("code", prn))
+            if prn in rates:
+                zr, u, vsat = _rate_row(ephs[prn], g, rates[prn], corr)
+                h = np.zeros(8)
+                h[3:6] = -u
+                h[7] = 1.0
+                rows.append(h)
+                z.append(zr)
+                pred.append(float(-u @ x[3:6] + x[7]))
+                r.append(par.sigma_rate ** 2)
+                kind.append(("rate", prn))
+        if not rows:
+            return None
+        hm = np.array(rows)
+        nu = np.array(z) - np.array(pred)
+        rm = np.array(r)
+        s_diag = np.einsum("ij,jk,ik->i", hm, self.p, hm) + rm
+        ok = np.abs(nu) <= par.gate * np.sqrt(s_diag)
+        n_code = sum(1 for k in kind if k[0] == "code")
+        bad_code = [k[1] for k, o in zip(kind, ok) if k[0] == "code" and not o]
+        if n_code and len(bad_code) > n_code / 2:
+            return None
+        for prn in bad_code:
+            rejected[prn] = f"innovation {nu[kind.index(('code', prn))]:+.0f} m"
+        # a satellite whose code is rejected contributes nothing
+        keep = np.array([o and k[1] not in rejected for k, o in zip(kind, ok)])
+        if not keep.any():
+            return None
+        hm, nu, rm = hm[keep], nu[keep], rm[keep]
+        kind = [k for k, o in zip(kind, keep) if o]
+        s_mat = hm @ self.p @ hm.T + np.diag(rm)
+        k_gain = self.p @ hm.T @ np.linalg.inv(s_mat)
+        dx = k_gain @ nu
+        self.x = x + dx
+        i_kh = np.eye(8) - k_gain @ hm
+        self.p = i_kh @ self.p @ i_kh.T + k_gain @ np.diag(rm) @ k_gain.T
+        self.s = sample
+        post = nu - hm @ dx
+        residuals = {k[1]: float(v) for k, v in zip(kind, post) if k[0] == "code"}
+        code_rows = np.array([[*h[:3], 1.0] for h, k in zip(hm, kind) if k[0] == "code"])
+        sats = sorted(residuals)
+        dop = po._dop(code_rows, self.x[:3]) if len(sats) >= 4 else \
+            {k: float("inf") for k in ("gdop", "pdop", "hdop", "vdop", "tdop")}
+        return po.Solution(t_rx=t_rx, sample=sample, ecef=self.x[:3].copy(),
+                           clock_m=float(self.x[6]), sats=sats, residuals=residuals,
+                           az_el={p: az_el[p] for p in az_el}, dop=dop, rejected=rejected,
+                           velocity=self.x[3:6].copy(), drift_mps=float(self.x[7]), kind="ekf")
+
+    @property
+    def sigma_position(self) -> float:
+        """1σ position uncertainty [m] (root of the trace)."""
+        return float(np.sqrt(np.trace(self.p[:3, :3])))
+
+
+# ---------------------------------------------------------------------------
+# Estimator: one call per epoch
+# ---------------------------------------------------------------------------
+class Estimator:
+    """Position, velocity and clock per epoch – single epoch or Kalman filter.
+
+    epoch() returns (solution, snapshot): the solution according to the
+    parameters and the plain single-epoch solution of the raw code (for the
+    guard and for comparison).
+    """
+
+    def __init__(self, fs: float, par: Optional[EstimatorParams] = None,
+                 interval: float = 1.0):
+        self.fs = fs
+        self.par = par or EstimatorParams()
+        self.interval = interval
+        self.hatch = HatchSmoother(fs, int(round(self.par.hatch_s / interval)),
+                                   self.par.slip_m, self.par.carrier_offset_hz)
+        self.ekf = Ekf(self.par)
+        self.initialized = False
+        self.diverged = 0
+        self.restarts = 0
+
+    def reset(self) -> None:
+        self.initialized = False
+        self.diverged = 0
+
+    def epoch(self, channels: Sequence[po.Channel], s: float, t_rx: float,
+              corr: Optional[po.Corrections] = None, mask_deg: float = 5.0
+              ) -> Tuple[Optional[po.Solution], Optional[po.Solution]]:
+        par = self.par
+        corr = corr or po.Corrections()
+        ephs = {k.prn: k.eph for k in channels}
+        raw: Dict[int, float] = {}
+        rates: Dict[int, float] = {}
+        smooth: Dict[int, Tuple[float, bool]] = {}
+        max_gap = 3.0 * self.interval * self.fs
+        for k in channels:
+            t = k.t_sv(s)
+            if t is None:
+                self.hatch.state.pop(k.prn, None)
+                continue
+            raw[k.prn] = t
+            if par.velocity:
+                f = k.doppler(s, self.fs, par.doppler_half_s)
+                if f is not None:
+                    rates[k.prn] = f - par.carrier_offset_hz
+            if par.smoothing:
+                p, n = self.hatch.update(k.prn, s, C * (t_rx - t), k.phase(s), max_gap)
+                smooth[k.prn] = (t_rx - p / C, n > 1)
+            else:
+                smooth[k.prn] = (t, False)
+
+        snapshot = po.solve(list(raw.items()), ephs, t_rx, corr, mask_deg, sample=s) \
+            if len(raw) >= 4 else None
+        if snapshot is not None and rates:
+            v = solve_velocity(snapshot, ephs, raw, rates, corr, par.max_rate_residual)
+            if v is not None:
+                snapshot.velocity, snapshot.drift_mps = v[0], v[1]
+
+        if par.solver == "ls":
+            if not par.smoothing:
+                return snapshot, snapshot
+            sol = po.solve([(p, t) for p, (t, _) in smooth.items()], ephs, t_rx, corr,
+                           mask_deg, sample=s) if len(smooth) >= 4 else None
+            if sol is not None:
+                sol.smoothed = any(m for _, m in smooth.values())
+                if rates:
+                    v = solve_velocity(sol, ephs, raw, rates, corr, par.max_rate_residual)
+                    if v is not None:
+                        sol.velocity, sol.drift_mps = v[0], v[1]
+            return sol, snapshot
+        if par.solver != "ekf":
+            raise ValueError(f"unknown solver '{par.solver}' (ls, ekf)")
+
+        # ---- Kalman filter
+        if self.initialized and (s - self.ekf.s) / self.fs > 30.0:
+            self.reset()                                  # long outage: start again
+        if not self.initialized:
+            if snapshot is None:
+                return None, None
+            self.ekf.init(snapshot, snapshot.velocity, snapshot.drift_mps)
+            self.initialized = True
+            self.restarts += 1
+            sol = po.Solution(**{**snapshot.__dict__, "kind": "ekf"})
+            return sol, snapshot
+        self.ekf.predict((s - self.ekf.s) / self.fs)
+        sol = self.ekf.update(smooth, rates, ephs, t_rx, corr, mask_deg, s)
+        if sol is not None and snapshot is not None:
+            far = np.linalg.norm(sol.ecef - snapshot.ecef) > par.reinit_m
+            self.diverged = self.diverged + 1 if far else 0
+        if sol is None or self.diverged >= 3:
+            self.reset()
+            if snapshot is None:
+                return None, None
+            self.ekf.init(snapshot, snapshot.velocity, snapshot.drift_mps)
+            self.initialized = True
+            self.restarts += 1
+            sol = po.Solution(**{**snapshot.__dict__, "kind": "ekf"})
+        sol.smoothed = any(m for _, m in smooth.values())
+        return sol, snapshot

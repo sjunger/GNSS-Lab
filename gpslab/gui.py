@@ -40,6 +40,7 @@ from .acquisition import AcqParams, acquire, correlate, refine, samples_per_ms, 
 from .constants import F_CHIP, F_L1
 from . import navigation as nav
 from . import hackrf
+from . import estimation as es
 from . import live
 from . import position as po
 from .tracking import MODE_PLL, TrackParams, load, save, starts_from_acq, track_all
@@ -1169,6 +1170,15 @@ class NavTab(QtWidgets.QWidget):
 
 # ---------------------------------------------------------------- tab: position
 
+def _velocity_html(v) -> str:
+    if not v:
+        return ""
+    d = v.get("doppler_drift_ppm")
+    return (f"Velocity E/N/U {v['east']:+.2f}/{v['north']:+.2f}/{v['up']:+.2f} m/s · speed "
+            f"<b>{v['speed_mean']:.2f} m/s</b> (max {v['speed_max']:.2f})"
+            + (f"<br>Clock drift from Doppler {d:+.3f} ppm" if d is not None else ""))
+
+
 class PosTab(QtWidgets.QWidget):
     def __init__(self, main):
         super().__init__()
@@ -1186,7 +1196,17 @@ class PosTab(QtWidgets.QWidget):
         self.iono.setChecked(True)
         self.tropo = QtWidgets.QCheckBox("Troposphere")
         self.tropo.setChecked(True)
+        self.solver = QtWidgets.QComboBox()
+        self.solver.addItems(["Kalman filter", "Per epoch"])
+        self.solver.setCurrentIndex(int(settings.value("position/solver", 0)))
+        self.smoothing = QtWidgets.QCheckBox("Carrier smoothing")
+        self.smoothing.setChecked(settings.value("position/smoothing", "true") in ("true", True))
+        self.smoothing.setToolTip("Hatch filter: smooth the noisy code pseudoranges with the "
+                                  "precise carrier phase (window 100 s)")
         for name, w, tip in (("Epoch interval", self.interval, "one solution per interval"),
+                             ("Solver", self.solver,
+                              "Kalman filter: position, velocity and clock over all epochs "
+                              "(stage 6C)\nPer epoch: every epoch solved on its own (stage 4)"),
                              ("Elevation mask", self.mask, "reject lower satellites"),
                              ("Reference locator", self.reference,
                               "known location for the plausibility check (empty = none)")):
@@ -1200,11 +1220,12 @@ class PosTab(QtWidgets.QWidget):
         v = QtWidgets.QVBoxLayout()
         v.addWidget(self.iono)
         v.addWidget(self.tropo)
+        v.addWidget(self.smoothing)
         head.addLayout(v)
         head.addWidget(_note(
             "Pseudoranges from tracking (code periods) and navigation data (transmit time), "
             "corrections for satellite clock, Earth rotation, ionosphere and troposphere, "
-            "least-squares solution. Needs ≥ 4 satellites with a complete ephemeris; missing "
+            "least-squares solution or Kalman filter; velocity from the Doppler. Needs ≥ 4 satellites with a complete ephemeris; missing "
             "steps run automatically first."), 1)
         bt = QtWidgets.QVBoxLayout()
         self.button = QtWidgets.QPushButton("Determine position")
@@ -1279,8 +1300,11 @@ class PosTab(QtWidgets.QWidget):
         corr = po.Corrections(ionosphere=self.iono.isChecked(),
                               troposphere=self.tropo.isChecked(), iono_params=iono)
         self.fs = tt.tracks[0].fs
+        e = self.main.input(quiet=True)
+        est = es.Estimator(self.fs, self.estimator_params(F_L1 - e["fc"] if e else 0.0),
+                           self.interval.value())
         self.solutions = po.positions(chans, self.fs, self.interval.value(), corr,
-                                      self.mask.value())
+                                      self.mask.value(), estimator=est)
         ref = self.reference.text().strip() or None
         self.main.settings.setValue("position/reference", self.reference.text().strip())
         if ref:
@@ -1295,6 +1319,13 @@ class PosTab(QtWidgets.QWidget):
         self.notes = notes
         self.source = tt.source
         self.show_result()
+
+    def estimator_params(self, offset_hz: float = 0.0) -> "es.EstimatorParams":
+        self.main.settings.setValue("position/solver", self.solver.currentIndex())
+        self.main.settings.setValue("position/smoothing", self.smoothing.isChecked())
+        return es.EstimatorParams(solver="ekf" if self.solver.currentIndex() == 0 else "ls",
+                                  smoothing=self.smoothing.isChecked(),
+                                  carrier_offset_hz=offset_hz)
 
     def show_result(self):
         z = self.summ
@@ -1317,6 +1348,9 @@ class PosTab(QtWidgets.QWidget):
             f"Time: {z['gps_time']} = <b>{z['utc']}</b>",
             f"Receiver clock drift {z['clock_drift_ppm']:+.3f} ppm"
             if z.get("clock_drift_ppm") is not None else "",
+            _velocity_html(z.get("velocity")),
+            f"Solver: {'Kalman filter' if z.get('solver') == 'ekf' else 'per epoch'}"
+            + (", carrier-smoothed" if z.get("smoothed") else ""),
         ]
         if z.get("checks"):
             lines.append("<br><b>Plausibility:</b>")
@@ -1518,7 +1552,9 @@ class LiveTab(QtWidgets.QWidget):
                              ionosphere=m.pos_tab.iono.isChecked(),
                              troposphere=m.pos_tab.tropo.isChecked(),
                              wait_for_search=kind == 2,
-                             guard=self.guard_on.isChecked())
+                             guard=self.guard_on.isChecked(),
+                             estimator=m.pos_tab.estimator_params(
+                                 F_L1 - e["fc"] if kind and e else 0.0))
         self.worker = LiveWorker(live.LiveReceiver(source, lp), self)
         self.worker.state.connect(self.show_state)
         self.worker.finished.connect(self._finished)
@@ -1603,6 +1639,9 @@ class LiveTab(QtWidgets.QWidget):
                 f"{s['height']:.0f} m &nbsp; <b>{s['time_utc']} UTC</b></span>",
                 f"{len(s['satellites'])} satellites ({', '.join(map(str, s['satellites']))}) · "
                 f"PDOP {d['pdop']:.1f} · HDOP {d['hdop']:.1f} · residuals {s['rms']:.1f} m",
+                f"Speed <b>{s['speed']:.1f} m/s</b> ({3.6 * s['speed']:.0f} km/h)"
+                + (f" · clock drift {s['drift_ppm']:+.3f} ppm" if s.get("drift_ppm") is not None
+                   else "") if s.get("speed") is not None else "",
                 f"First position after {z['first_fix_s']:.1f} s",
             ]
             if zz:

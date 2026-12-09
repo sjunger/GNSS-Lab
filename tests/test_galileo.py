@@ -221,3 +221,54 @@ def test_inav_decoding_end_to_end(tmp_path):
     assert e is not None and e["iodnav"] == ref["iodnav"]
     for key in ("sqrt_a", "e", "m0", "omega0", "i0", "af0"):
         assert e[key] == pytest.approx(ref[key], rel=1e-6, abs=1e-9)
+
+
+# --------------------------------------------------------------------------- step 4: position
+
+def _mixed_measurements(isb_m, t_rx=345700.0, clock_m=12345.0):
+    """Exact satellite times for visible GPS and Galileo example satellites."""
+    from gpslab import inav, navigation as nav, position as po
+    rx = po.lla_to_ecef(51.2277, 6.7927, 100.0)
+    ephs, meas = {}, []
+    cands = [(p, nav.example_ephemeris(p, 345600.0, 2448)) for p in range(1, 33)] + \
+            [(po.GAL_ID + p, inav.example_ephemeris(p, 345600.0, 1424)) for p in range(1, 37)]
+    for sid, eph in cands:
+        tsv, _az, el = po.signal_time(eph, rx, t_rx)
+        if el < 10:
+            continue
+        if po.is_galileo(sid):
+            tsv -= isb_m / po.C                     # Galileo signals arrive later by the bias
+        ephs[sid] = eph
+        meas.append((sid, tsv - clock_m / po.C))
+    return rx, ephs, meas, t_rx
+
+
+@pytest.mark.parametrize("isb_m", [0.0, 25.0])
+def test_mixed_solution_estimates_bias(isb_m):
+    from gpslab import position as po
+    rx, ephs, meas, t_rx = _mixed_measurements(isb_m)
+    n_gal = sum(po.is_galileo(p) for p, _ in meas)
+    assert n_gal >= 2 and len(meas) - n_gal >= 2 and len(meas) >= 6
+    sol = po.solve(meas, ephs, t_rx, po.Corrections())
+    assert sol is not None and sol.isb_m == pytest.approx(isb_m, abs=0.05)
+    assert np.linalg.norm(sol.ecef - rx) < 0.1 and sol.clock_m == pytest.approx(12345.0, abs=0.1)
+    # without estimating it, the bias spoils the fit
+    fixed = po.solve(meas, ephs, t_rx, po.Corrections(isb="fixed"))
+    assert fixed.isb_m is None
+    assert (fixed.rms > 2.0) == (isb_m > 0)
+
+
+def test_galileo_only_solution():
+    from gpslab import position as po
+    rx, ephs, meas, t_rx = _mixed_measurements(0.0)
+    gal = [m for m in meas if po.is_galileo(m[0])]
+    if len(gal) < 4:
+        pytest.skip("fewer than four example Galileo satellites visible")
+    sol = po.solve(gal, ephs, t_rx, po.Corrections())
+    assert sol.isb_m is None and np.linalg.norm(sol.ecef - rx) < 0.1
+
+
+def test_sat_labels():
+    from gpslab import position as po
+    assert po.sat_label(po.sat_id("galileo", 5)) == "E05"
+    assert po.sat_label(po.sat_id("gps", 5)) == "G05"

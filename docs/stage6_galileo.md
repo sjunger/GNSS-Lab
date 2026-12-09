@@ -12,7 +12,7 @@ Stage 6B is built in steps. Each step is tested on its own:
 | 1 | Codes, BOC replica, acquisition, synthetic signals | done |
 | 2 | Tracking (BOC-aware DLL, pilot PLL, secondary code) | done |
 | 3 | I/NAV message (Viterbi, deinterleaving, CRC, ephemerides, GST) | done |
-| 4 | Common GPS + Galileo position (system time offset) | next |
+| 4 | Common GPS + Galileo position (system time offset) | done |
 | 5 | Live operation and GUI | later |
 | 6 | Optional: OSNMA (authenticated navigation data) in the guard | later |
 
@@ -240,4 +240,61 @@ recognises them but does not use them.
 
 ```bash
 gpslab nav recording.bin --system galileo --json galileo_nav.json
+```
+
+## Common GPS + Galileo position (step 4)
+
+**One time scale.** Galileo satellites send GST, GPS satellites GPS time.
+Word 10 carries the difference GGTO = GST − GPS (A0G + A1G·Δt, a few ns).
+`channels_from` subtracts it from every Galileo satellite time. After that,
+all pseudoranges count in GPS time, and the orbit and clock models are the
+same for both systems (only μ differs, see step 3). GPS L1 and Galileo E1
+share the carrier frequency 1575.42 MHz, so the Doppler velocity needs no
+change.
+
+**Satellite ids.** E11 and GPS PRN 11 are different satellites. Galileo
+gets the id 100 + PRN internally and appears as `E11`, GPS as `G11`.
+
+**Inter-system bias.** The receiver itself delays the two signals
+differently. BOC(1,1) has its energy at ±1 MHz, C/A in the middle, so the
+HackRF filters and the BOC DLL shift the two code measurements against
+each other. The solver can estimate this bias as a fifth unknown: the
+Galileo rows of the design matrix get a 1 in a fifth column.
+
+| `--isb` | Unknowns | When |
+|---|---|---|
+| `auto` (default) | x, y, z, clock, bias, if at least 2 GPS + 2 Galileo and 6 in all | otherwise like `fixed` |
+| `estimate` | always with the bias | needs 5 satellites |
+| `fixed` | x, y, z, clock; only the broadcast GGTO is applied | |
+
+The Kalman filter has no bias state. It uses the running mean of the
+single-epoch estimates, because the bias is a hardware constant.
+
+### Real recording (60 s, 9 December 2026)
+
+5 GPS and 4 Galileo satellites were tracked. In 60 s only 3 GPS satellites
+delivered a complete ephemeris, against all 4 Galileo satellites.
+
+| `gpslab pos --system …` | Satellites | PDOP | HDOP | Spread E/N/U (LS) | RMS |
+|---|---|---|---|---|---|
+| `gps` | G03, G08, G14 | – | – | no position (3 satellites) | – |
+| `galileo` | E11, E16, E25, E36 | 7.1 | 5.5 | 8.1 / 5.6 / 7.8 m | 0.0 m (no redundancy) |
+| `both` | 3 GPS + 4 Galileo | 4.4 | 3.2 | 13.4 / 6.7 / 10.9 m | 1.2 m |
+| `both --isb fixed` | 3 GPS + 4 Galileo | 4.0 | 2.9 | 9.2 / 5.4 / 9.1 m | 5.1 m |
+
+- Galileo alone gives a position where GPS alone could not.
+- Both systems together roughly halve the DOP values. The receiver also
+  gains redundancy: residuals become visible, and outliers can be detected.
+- The estimated bias is +11 m (about 37 ns, spread 4 m). With the bias
+  fixed at 0, the residuals grow from 1.2 m to 5.1 m, so the bias is real.
+  The spread is still smaller in that case, because an extra unknown on
+  only 7 satellites amplifies noise. Over longer recordings with more
+  satellites, `auto` is the better choice.
+- All seven satellites show the same Doppler offset (−529.5 ± 0.1 Hz =
+  crystal +0.336 ppm). Orbits and frequency of both systems are therefore
+  consistent.
+
+```bash
+gpslab track recording.bin --system both --npz tracks.npz
+gpslab pos recording.bin --tracks tracks.npz --system both
 ```

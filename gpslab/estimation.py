@@ -346,6 +346,8 @@ class Estimator:
         self.diverged = 0
         self.restarts = 0
         self.last_full: Optional[float] = None    # sample of the last epoch with ≥ 4 satellites
+        self.isb: Optional[float] = None          # GPS–Galileo bias [m], averaged over snapshots
+        self._isb_n = 0
 
     def reset(self) -> None:
         self.initialized = False
@@ -384,6 +386,16 @@ class Estimator:
 
         snapshot = po.solve(list(raw.items()), ephs, t_rx, corr, mask_deg, sample=s) \
             if len(raw) >= 4 else None
+        if snapshot is not None and snapshot.isb_m is not None:
+            # the inter-system bias is a hardware constant: running mean (last 100 epochs)
+            self._isb_n = min(self._isb_n + 1, 100)
+            self.isb = snapshot.isb_m if self.isb is None else \
+                self.isb + (snapshot.isb_m - self.isb) / self._isb_n
+        if self.isb is not None and corr.isb != "fixed":
+            # the filter has no bias state: it uses the averaged estimate
+            corr_f = po.replace(corr, isb="fixed", isb_m=self.isb)
+        else:
+            corr_f = corr
         if snapshot is not None and rates:
             v = solve_velocity(snapshot, ephs, raw, rates, corr, par.max_rate_residual)
             if v is not None:
@@ -421,7 +433,9 @@ class Estimator:
         elif len(smooth) < par.bridge_sats or not self.can_bridge(s):
             return None, snapshot
         self.ekf.predict((s - self.ekf.s) / self.fs)
-        sol = self.ekf.update(smooth, rates, ephs, t_rx, corr, mask_deg, s)
+        sol = self.ekf.update(smooth, rates, ephs, t_rx, corr_f, mask_deg, s)
+        if sol is not None:
+            sol.isb_m = self.isb
         if sol is not None and snapshot is not None:
             far = np.linalg.norm(sol.ecef - snapshot.ecef) > par.reinit_m
             self.diverged = self.diverged + 1 if far else 0

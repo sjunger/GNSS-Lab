@@ -36,7 +36,7 @@ all satellites are on one side of the sky, the DOP becomes large.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -200,6 +200,29 @@ def troposphere(el: float, height: float = 0.0) -> float:
 # ---------------------------------------------------------------------------
 # Measurements from tracking + navigation data
 # ---------------------------------------------------------------------------
+GAL_ID = 100          # satellite id of Galileo En = GAL_ID + n (GPS: id = PRN)
+
+
+def sat_id(system: str, prn: int) -> int:
+    return GAL_ID + prn if system == "galileo" else prn
+
+
+def sat_label(i: int) -> str:
+    """Readable name of a satellite id: 'E11' or 'G05'."""
+    return f"E{i - GAL_ID:02d}" if i > GAL_ID else f"G{i:02d}"
+
+
+def is_galileo(i: int) -> bool:
+    return i > GAL_ID
+
+
+def ggto_s(ggto: Optional[dict], tow: float) -> float:
+    """GST − GPS time [s] from the broadcast GGTO (word 10); 0 if unknown."""
+    if not ggto:
+        return 0.0
+    return ggto["a0g"] + ggto["a1g"] * nav._time_diff(tow, ggto["t0g"])
+
+
 @dataclass
 class Channel:
     """Everything needed for the pseudorange of one satellite."""
@@ -212,6 +235,11 @@ class Channel:
     f_carrier: Optional[np.ndarray] = None   # measured carrier frequency [Hz] per code period
     carrier_phase: Optional[np.ndarray] = None   # accumulated carrier NCO phase [cycles]
     cn0: Optional[np.ndarray] = None             # C/N0 estimate [dB-Hz] per code period
+    period_s: float = 0.001                      # code period (Galileo E1: 4 ms)
+
+    @property
+    def system(self) -> str:
+        return "galileo" if is_galileo(self.prn) else "gps"
 
     def cn0_at(self, s: float) -> Optional[float]:
         """C/N0 [dB-Hz] at sample s (None if unknown)."""
@@ -227,7 +255,7 @@ class Channel:
         if k < 0 or k >= len(self.sample) - 1 or not (self.valid[k] and self.valid[k + 1]):
             return None
         frac = (s - self.sample[k]) / (self.sample[k + 1] - self.sample[k])
-        return self.tow_mark + 0.001 * (k - self.k_mark + frac)
+        return self.tow_mark + self.period_s * (k - self.k_mark + frac)
 
     def phase(self, s: float) -> Optional[float]:
         """Accumulated carrier phase [cycles] at sample s (None outside / invalid)."""
@@ -254,28 +282,38 @@ class Channel:
         if self.f_carrier is None:
             return None
         i = int(np.searchsorted(self.sample, s))
-        n = max(1, int(half_s * 1000))
+        n = max(1, int(half_s / self.period_s))
         if not n <= i < len(self.sample) - n or not self.valid[i - n:i + n].all():
             return None
         return float(np.mean(self.f_carrier[i - n:i + n]))
 
 
-def channels_from(tracks: Sequence, nav_channels: Sequence[nav.NavChannel],
+def channels_from(tracks: Sequence, nav_channels: Sequence,
                   settle_s: float = 0.5) -> Tuple[List[Channel], List[str]]:
-    """Joins tracks with time mark and ephemeris. Returns (channels, notes)."""
+    """Joins tracks with time mark and ephemeris. Returns (channels, notes).
+
+    GPS and Galileo may be mixed (stage 6B). Galileo satellites get the id
+    GAL_ID + PRN; their satellite time (GST) is moved to GPS time with the
+    broadcast GGTO, so that all channels count in one time scale.
+    """
     out, notes = [], []
-    nk = {k.prn: k for k in nav_channels}
+    nk = {(getattr(k, "system", "gps"), k.prn): k for k in nav_channels}
+    ggto = next((k.ggto for k in nav_channels if getattr(k, "ggto", None)), None)
+    if any(getattr(k, "system", "gps") == "galileo" for k in nav_channels) and ggto is None:
+        notes.append("no GPS–Galileo time offset received (word 10) – GGTO set to 0")
     for tr in tracks:
-        k = nk.get(tr.prn)
+        system = getattr(tr, "system", "gps")
+        k = nk.get((system, tr.prn))
         if k is None:
             continue
+        sid = sat_id(system, tr.prn)
         tm = k.time_mark()
         if k.ephemeris is None or tm is None:
-            notes.append(f"PRN {tr.prn}: " + ("no time mark" if tm is None
-                                              else "no complete ephemeris"))
+            notes.append(f"{sat_label(sid)}: " + ("no time mark" if tm is None
+                                                   else "no complete ephemeris"))
             continue
         if k.ephemeris.get("health", 0) != 0:
-            notes.append(f"PRN {tr.prn}: satellite flagged unhealthy – not used")
+            notes.append(f"{sat_label(sid)}: satellite flagged unhealthy – not used")
             continue
         d = tr.data
         smp = d["sample"].astype(np.float64)
@@ -283,8 +321,13 @@ def channels_from(tracks: Sequence, nav_channels: Sequence[nav.NavChannel],
         cn0 = d.get("cn0")
         if cn0 is not None:
             ok &= ~np.isnan(cn0) | (smp < (settle_s + 0.3) * tr.fs)
-        out.append(Channel(tr.prn, k.ephemeris, smp, ok, tm["period"], tm["tow_s"],
-                           d.get("f_carrier"), d.get("carrier_phase"), d.get("cn0")))
+        tow = tm["tow_s"]
+        period_s = 0.001
+        if system == "galileo":
+            tow -= ggto_s(ggto, tow)
+            period_s = 0.004
+        out.append(Channel(sid, k.ephemeris, smp, ok, tm["period"], tow,
+                           d.get("f_carrier"), d.get("carrier_phase"), d.get("cn0"), period_s))
     return out, notes
 
 
@@ -307,6 +350,7 @@ class Solution:
     drift_mps: Optional[float] = None       # receiver clock drift × c [m/s] (stage 6C)
     kind: str = "ls"                        # "ls" single epoch, "ekf" Kalman filter
     smoothed: bool = False                  # carrier-smoothed pseudoranges used
+    isb_m: Optional[float] = None           # estimated GPS–Galileo inter-system bias × c [m]
 
     @property
     def velocity_enu(self) -> Optional[np.ndarray]:
@@ -341,6 +385,9 @@ class Corrections:
     sagnac: bool = True
     clock: bool = True
     iono_params: Optional[dict] = None        # None -> default values
+    isb: str = "auto"         # GPS–Galileo bias: "estimate", "auto" (estimate with ≥ 2
+                              # satellites of each system and ≥ 6 in all), "fixed" (use isb_m)
+    isb_m: float = 0.0        # bias added to Galileo pseudoranges when not estimated [m]
 
 
 @dataclass
@@ -380,18 +427,28 @@ def sat_model(eph: dict, tsv: float, x: np.ndarray, corr: "Corrections", iono: d
             delay += troposphere(el, lla[2])
         if corr.ionosphere:
             delay += C * klobuchar(iono, lla[0], lla[1], az, el, (t_tx + travel) % 86400)
+    if eph.get("system") == "galileo":
+        delay += corr.isb_m
     return SatModel(sat, d / r, r, r - C * dtsv + delay, dtsv, t_tx, travel, az, el)
 
 
 def _least_squares(meas: List[Tuple[int, float]], ephs: Dict[int, dict], t_rx: float,
-                   corr: Corrections, max_iter: int = 15):
-    """Gauss-Newton solution. Returns (x, b, H, residuals, az_el, iterations)."""
+                   corr: Corrections, max_iter: int = 15, est_isb: bool = False):
+    """Gauss-Newton solution. Returns (x, b, isb, H, residuals, az_el, iterations).
+
+    Unknowns: position, receiver clock b and – with est_isb – the bias of the
+    Galileo pseudoranges against GPS (fifth column, 1 for Galileo rows).
+    """
     x = np.zeros(3)
     b = 0.0
+    isb = 0.0
+    if est_isb:
+        corr = replace(corr, isb_m=0.0)
     iono = corr.iono_params or nav.EXAMPLE_IONO_UTC
     n = len(meas)
+    cols = 5 if est_isb else 4
     for it in range(1, max_iter + 1):
-        h = np.zeros((n, 4))
+        h = np.zeros((n, cols))
         dz = np.zeros(n)
         az_el = {}
         near = np.linalg.norm(x) > 6.0e6
@@ -402,17 +459,33 @@ def _least_squares(meas: List[Tuple[int, float]], ephs: Dict[int, dict], t_rx: f
             g = sat_model(ephs[prn], tsv, x, corr, iono, (lat, lon, height) if near else None)
             if near:
                 az_el[prn] = (g.az, g.el)
-            dz[j] = C * (t_rx - tsv) - (g.model + b)
+            gal = est_isb and is_galileo(prn)
+            dz[j] = C * (t_rx - tsv) - (g.model + b + (isb if gal else 0.0))
             h[j, :3] = -g.u
             h[j, 3] = 1.0
+            if gal:
+                h[j, 4] = 1.0
         dx, *_ = np.linalg.lstsq(h, dz, rcond=None)
         x = x + dx[:3]
         b += dx[3]
+        if est_isb:
+            isb += dx[4]
         if np.linalg.norm(dx) < 1e-4 and near:
             break
     # residuals after the last step
     res = dz - h @ dx
-    return x, b, h, {p: float(v) for (p, _), v in zip(meas, res)}, az_el, it
+    return x, b, (isb if est_isb else None), h, \
+        {p: float(v) for (p, _), v in zip(meas, res)}, az_el, it
+
+
+def _estimate_isb(meas: List[Tuple[int, float]], corr: Corrections) -> bool:
+    n_gal = sum(is_galileo(p) for p, _ in meas)
+    n_gps = len(meas) - n_gal
+    if corr.isb == "estimate":
+        return n_gal >= 1 and n_gps >= 1
+    if corr.isb == "auto":
+        return n_gal >= 2 and n_gps >= 2 and len(meas) >= 6
+    return False
 
 
 def _dop(h: np.ndarray, x: np.ndarray) -> Dict[str, float]:
@@ -440,25 +513,27 @@ def solve(meas: List[Tuple[int, float]], ephs: Dict[int, dict], t_rx: float,
     rejected: Dict[int, str] = {}
     meas = list(meas)
     for _ in range(len(meas)):
-        if len(meas) < 4:
+        est = _estimate_isb(meas, corr)
+        need = 5 if est else 4
+        if len(meas) < need:
             return None
-        x, b, h, res, az_el, it = _least_squares(meas, ephs, t_rx, corr)
+        x, b, isb, h, res, az_el, it = _least_squares(meas, ephs, t_rx, corr, est_isb=est)
         if np.linalg.norm(x) < 6.0e6 or np.linalg.norm(x) > 7.0e6:
             return None                                  # not on Earth
         low = [p for p, _ in meas if az_el.get(p, (0, 90))[1] < mask_deg]
-        if low and len(meas) - len(low) >= 4:
+        if low and len(meas) - len(low) >= need:
             for p in low:
                 rejected[p] = f"elevation {az_el[p][1]:.1f}° below mask"
             meas = [m for m in meas if m[0] not in low]
             continue
         worst = max(res, key=lambda p: abs(res[p]))
-        if abs(res[worst]) > max_residual and len(meas) > 4:
+        if abs(res[worst]) > max_residual and len(meas) > need:
             rejected[worst] = f"residual {res[worst]:+.0f} m"
             meas = [m for m in meas if m[0] != worst]
             continue
         return Solution(t_rx=t_rx, sample=sample, ecef=x, clock_m=b, sats=[p for p, _ in meas],
                         residuals=res, az_el=az_el, dop=_dop(h, x), rejected=rejected,
-                        iterations=it)
+                        iterations=it, isb_m=isb)
     return None
 
 

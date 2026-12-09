@@ -430,6 +430,15 @@ def _track_table(tracks):
 
 
 def _compute_tracks(args):
+    if getattr(args, "system", "gps") == "both":
+        if args.acq:
+            sys.exit("--system both runs its own acquisitions – leave out --acq.")
+        tracks = []
+        for system in ("gps", "galileo"):
+            print(f"=== {'GPS' if system == 'gps' else 'Galileo'} ===")
+            t, par = _compute_tracks(argparse.Namespace(**{**vars(args), "system": system}))
+            tracks += t
+        return tracks, par
     from .tracking import TrackParams, starts_from_acq, track_all
     _check_file(args.file)
     acq = _acq_for_tracking(args)
@@ -572,11 +581,14 @@ def _tracks_and_nav(args):
         source = args.file
     if args.prn:
         tracks = [tr for tr in tracks if tr.prn in args.prn]
+    want = getattr(args, "system", "gps")
+    if args.tracks and want != "both":
+        tracks = [tr for tr in tracks if tr.system == want]
     t0 = time.time()
-    if tracks and tracks[0].system == "galileo":
-        from . import inav
-        return tracks, inav.decode(tracks), source, time.time() - t0
-    channels = decode(tracks, reference_from_file(source))
+    from . import inav
+    gps = [tr for tr in tracks if tr.system != "galileo"]
+    gal = [tr for tr in tracks if tr.system == "galileo"]
+    channels = decode(gps, reference_from_file(source)) + inav.decode(gal)
     return tracks, channels, source, time.time() - t0
 
 
@@ -625,9 +637,14 @@ def cmd_nav(args):
     from .navigation import result_dict
     tracks, channels, source, dt = _tracks_and_nav(args)
     print(f"Navigation message decoded ({dt:.2f} s):\n")
-    if tracks and tracks[0].system == "galileo":
-        _inav_report(channels, source, args)
-        return
+    gal = [k for k in channels if getattr(k, "system", "gps") == "galileo"]
+    channels = [k for k in channels if getattr(k, "system", "gps") != "galileo"]
+    if gal:
+        _inav_report(gal, source, args if not channels else
+                     argparse.Namespace(**{**vars(args), "json": None}))
+        if not channels:
+            return
+        print()
     _nav_table(channels)
     _nav_details(channels)
     if not args.no_truth:
@@ -650,18 +667,16 @@ def cmd_nav(args):
 
 def cmd_pos(args):
     from . import position as po
-    if args.system != "gps":
-        sys.exit("Galileo positions follow in stage 6B, step 4.")
     tracks, navc, source, _dt = _tracks_and_nav(args)
     chans, notes = po.channels_from(tracks, navc)
-    iono = next((k.iono_utc for k in navc if k.iono_utc), None)
+    iono = next((k.iono_utc for k in navc if getattr(k, "iono_utc", None)), None)
     if not args.no_iono and iono is None:
         notes.append("no ionosphere parameters received (subframe 4, page 18) – "
                      "Klobuchar with default values")
     corr = po.Corrections(ionosphere=not args.no_iono, troposphere=not args.no_tropo,
-                          iono_params=iono)
+                          iono_params=iono, isb=args.isb)
     print(f"Satellites with time mark and ephemeris: "
-          f"{', '.join(str(k.prn) for k in chans) or 'none'}")
+          f"{', '.join(po.sat_label(k.prn) for k in chans) or 'none'}")
     for h in notes:
         print("  note: " + h)
     if len(chans) < 4:
@@ -673,20 +688,26 @@ def cmd_pos(args):
     sols = po.positions(chans, fs, args.interval, corr, args.mask, estimator=est)
     if not sols:
         sys.exit("No solution found.")
-    week = next((k.week for k in navc if k.week is not None), None)
+    week = next((k.week for k in navc if k.week is not None
+                 and getattr(k, "system", "gps") == "gps"), None)
+    if week is None:
+        from .inav import GST_WEEK_OFFSET
+        week = next((k.week + GST_WEEK_OFFSET for k in navc if k.week is not None), None)
     leap = iono["dt_ls"] if iono else None
     z = po.summary(sols, args.reference, week, leap, chans)
     print(f"{len(sols)} epochs solved at {args.interval:g} s intervals ({time.time() - t0:.2f} s), "
           f"solver {_solver_text(args)}\n")
+    mixed = any(po.is_galileo(k.prn) for k in chans) and any(not po.is_galileo(k.prn)
+                                                             for k in chans)
     print("   t [s]  sats  lat [°]      lon [°]     height [m]  PDOP  HDOP  RMS [m]  clock [km]"
-          "  speed [m/s]")
+          "  speed [m/s]" + ("  G+E bias [m]" if mixed else ""))
     step = max(1, len(sols) // 12)
     for l in sols[::step]:
         la, lo, h = l.lla
         v = f"{l.speed:11.2f}" if l.speed is not None else "          –"
         print(f"  {(l.sample / fs):6.1f}  {len(l.sats):4d}  {la:10.6f}  {lo:10.6f}  {h:10.1f}  "
               f"{l.dop['pdop']:4.1f}  {l.dop['hdop']:4.1f}  {l.rms:7.1f}  {l.clock_m / 1000:9.2f}"
-              f"  {v}")
+              f"  {v}" + (f"  {l.isb_m:+12.1f}" if mixed and l.isb_m is not None else ""))
     sp = z["spread_m"]
     print(f"""
 Position (mean over {z['epochs']} epochs):
@@ -699,16 +720,21 @@ VDOP {z['dop']['vdop']:.1f}  TDOP {z['dop']['tdop']:.1f}
   receiver clock: error {z['clock_error_ms']:+.3f} ms (arbitrary start), drift {z['clock_drift_ppm']:+.3f} ppm""")
     if z.get("velocity"):
         print(_velocity_text(z["velocity"], "  "))
+    isb = [l.isb_m for l in sols if l.isb_m is not None]
+    if isb:
+        print(f"  GPS–Galileo bias (receiver, after GGTO): {np.mean(isb):+.1f} m "
+              f"= {np.mean(isb) / 0.299792458:+.1f} ns, spread {np.std(isb):.1f} m")
     mid = sols[len(sols) // 2]
-    print("\n  PRN  azimuth  elevation  residual [m]")
+    print("\n  sat  azimuth  elevation  residual [m]")
     for p in sorted(mid.az_el):
         az, el = mid.az_el[p]
         r = mid.residuals.get(p)
-        print(f"  {p:3d}  {az:6.0f}°  {el:8.1f}°  " + (f"{r:+11.1f}" if r is not None else "   rejected"))
+        print(f"  {po.sat_label(p)}  {az:6.0f}°  {el:8.1f}°  "
+              + (f"{r:+11.1f}" if r is not None else "   rejected"))
     if z.get("doppler"):
         print("\nDoppler check (orbit ↔ carrier):")
         for p, w in sorted(z["doppler"]["satellites"].items()):
-            print(f"  PRN {p:2d}: orbit {w['orbit_hz']:+8.1f} Hz, measured {w['measured_hz']:+8.1f} Hz, "
+            print(f"  {po.sat_label(int(p))}: orbit {w['orbit_hz']:+8.1f} Hz, measured {w['measured_hz']:+8.1f} Hz, "
                   f"difference {w['difference_hz']:+7.1f} Hz")
     if "checks" in z:
         print(f"\nPlausibility (reference {args.reference}):")
@@ -952,8 +978,8 @@ def cmd_record(args):
 # --------------------------------------------------------------------------- main
 
 def _tracking_options(p):
-    p.add_argument("--system", choices=("gps", "galileo"), default="gps",
-                   help="gps (C/A) or galileo (E1, stage 6B) – default gps")
+    p.add_argument("--system", choices=("gps", "galileo", "both"), default="gps",
+                   help="gps (C/A), galileo (E1, stage 6B) or both – default gps")
     p.add_argument("--acq", metavar="JSON",
                    help="start values from 'gpslab acq --json'; otherwise a search runs first")
     p.add_argument("--prn", type=_prn_list, default=None,
@@ -1165,6 +1191,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_nav)
 
     p = sub.add_parser("pos", help="stage 4: determine the position")
+    p.add_argument("--isb", choices=("auto", "estimate", "fixed"), default="auto",
+                   help="GPS–Galileo receiver bias: auto = estimate with ≥ 2 satellites of "
+                        "each system and ≥ 6 in all, estimate = always, fixed = 0 (only GGTO)")
     _common_input(p)
     p.add_argument("--tracks", metavar="NPZ",
                    help="saved tracks from 'gpslab track --npz' (otherwise tracking runs)")

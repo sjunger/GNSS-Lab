@@ -426,7 +426,7 @@ def example_ephemeris(prn: int, toe: float, week_gst: int) -> dict:
     """Plausible Galileo orbit and clock (radius ≈ 29 600 km, inclination 56°)."""
     r = np.random.default_rng(5000 + prn)
     plane = prn % 3
-    return {
+    e = {
         "iodnav": int(r.integers(0, 1024)), "toe": toe, "toc": toe,
         "m0": float(r.uniform(-PI, PI)), "e": float(r.uniform(1e-4, 6e-4)),
         "sqrt_a": float(r.uniform(5440.55, 5440.65)),
@@ -442,6 +442,8 @@ def example_ephemeris(prn: int, toe: float, week_gst: int) -> dict:
         "bgd_e1e5a": float(r.uniform(-5e-9, 5e-9)), "wn": week_gst, "mu": MU_GALILEO,
         "system": "galileo", "health": 0,
     }
+    e["tgd"] = e["bgd_e1e5b"]                          # as the decoder sets it
+    return e
 
 
 EXAMPLE_IONO = {"ai0": 50.0, "ai1": 0.2, "ai2": 0.002, "region": 0}

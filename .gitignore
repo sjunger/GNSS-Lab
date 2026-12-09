@@ -19,3 +19,4 @@ ergebnisse/
 
 # macOS
 .DS_Store
+!gpslab/ressourcen/*.png

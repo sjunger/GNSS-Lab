@@ -15,25 +15,51 @@ synthetischen Daten automatisch getestet (inspiriert vom 40C3-Vortrag
 |---|---|---|---|
 | – | Aufnahme prüfen (Pegel, Clipping, Spektrum) | fertig | `gpslab info` |
 | – | Synthetischer Signalgenerator | fertig | `gpslab synth` |
+| – | Oberfläche (Qt) für alle bisherigen Stufen | fertig | `gpslab-gui` / Desktop-Symbol |
 | 1 | Acquisition (Satellitensuche) | fertig | `gpslab acq` → [Doku](docs/stufe1_acquisition.md) |
-| 2 | Tracking (DLL, FLL/PLL) | geplant | |
+| 2 | Tracking (DLL, FLL/PLL, Bitsync) | fertig | `gpslab track` → [Doku](docs/stufe2_tracking.md) |
 | 3 | Navigationsnachricht | geplant | |
 | 4 | Positionsbestimmung | geplant | |
 | 5 | Live-Betrieb und Oberfläche | geplant | |
 | 6 | Erweiterungen (Jamming/Spoofing, Galileo, …) | später | |
 
-## Installation (macOS)
+## Installation
 
-```bash
-cd GPS-Lab
-python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"     # numpy, matplotlib, scipy, pytest
-```
+Voraussetzung ist **Python 3.9 oder neuer**. Alles Weitere erledigt das
+Installationsskript: Es legt eine virtuelle Umgebung `.venv` im Projektordner an,
+installiert die Pakete (NumPy, SciPy, matplotlib, PySide6, pyqtgraph) und
+erstellt ein Symbol **GPS-Lab** auf dem Schreibtisch.
 
-Pflicht ist nur **NumPy**. matplotlib wird für Grafiken gebraucht, SciPy macht
-die FFT mehrkernig (schneller, aber optional). Danach steht der Befehl
-`gpslab` zur Verfügung (`.venv/bin/gpslab` bzw. nach `source .venv/bin/activate`
-einfach `gpslab`). Alternativ: `python -m gpslab …`.
+| System | Python besorgen | Installieren | Starten |
+|---|---|---|---|
+| macOS | `brew install python` oder python.org | `./installieren.sh` | Symbol *GPS-Lab* (Schreibtisch, Programme) oder `./start.sh` |
+| Linux | z. B. `sudo apt install python3 python3-venv` | `./installieren.sh` | Symbol *GPS-Lab* (Schreibtisch, Anwendungsmenü) oder `./start.sh` |
+| Windows | python.org (Haken „Add python.exe to PATH“) | `installieren.bat` (Doppelklick) | Symbol *GPS-Lab* (Desktop, Startmenü) oder `start.bat` |
+
+Optionen von `installieren.sh`: `--ohne-gui` (nur Kommandozeile, ohne Qt),
+`--kein-desktop` (kein Symbol auf dem Schreibtisch). Symbole entfernen:
+`.venv/bin/python -m gpslab.desktop --entfernen`.
+
+Linux-Hinweis: Meldet Qt einen Fehler zum Plattform-Plugin „xcb“, fehlen
+Systembibliotheken, unter Debian/Ubuntu z. B. `sudo apt install libxcb-cursor0
+libxkbcommon-x11-0`.
+
+Manuell (Entwicklung): `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
+
+## Oberfläche und Kommandozeile
+
+Die **Oberfläche** führt in drei Reitern durch die Stufen:
+
+1. **Aufnahme:** Pegel und Spektrum.
+2. **Satellitensuche:** Balkendiagramm, Tabelle und Korrelationsfläche.
+3. **Tracking:** Bits, C/N0, Doppler, Lock sowie eine Detailansicht je Kanal.
+
+Über *Datei → Testsignal erzeugen* lässt sich ohne Hardware eine
+synthetische Aufnahme erstellen. Einstellungen und die zuletzt geöffnete Datei
+merkt sich das Programm.
+
+Die **Kommandozeile** bietet dieselben Funktionen und eignet sich für Skripte:
+`gpslab info | synth | acq | track | trackplot` (jeweils mit `--help`).
 
 ## Aufnahme mit dem HackRF
 
@@ -53,6 +79,7 @@ klein – daher ist der Standard-Doppler-Suchbereich ±10 kHz; ohne TCXO
 gpslab info ~/gps_l1.bin --plot          # Pegel und Spektrum prüfen
 gpslab acq  ~/gps_l1.bin --plot          # Satelliten suchen
 gpslab acq  ~/gps_l1.bin --nachsuche 400 --json ergebnisse/acq.json
+gpslab track ~/gps_l1.bin --acq ergebnisse/acq.json --plot   # Satelliten verfolgen
 
 # Ohne Hardware: synthetische Aufnahme erzeugen und auswerten
 gpslab synth test.bin --dauer 1 --seed 1
@@ -68,8 +95,14 @@ gpslab/
   iq.py            IQ-Dateien lesen/schreiben (int8, uint8, int16, float32), Pegelstatistik
   signalgen.py     synthetischer Signalgenerator (Doppler, Code-Doppler, C/N0, ppm, Nav-Bits)
   acquisition.py   Stufe 1: PCPS-Acquisition, Versatzschätzung, Plausibilität
-  plots.py         Grafiken (matplotlib, optional)
+  tracking.py      Stufe 2: DLL, FLL/PLL, Bitsync, C/N0, Lock, Falsch-Lock-Detektor
+  plots.py         Grafiken für die Kommandozeile (matplotlib)
   cli.py           Kommandozeile `gpslab`
+  gui.py           Oberfläche (PySide6 + pyqtgraph)
+  desktop.py       Desktop-Symbole für macOS, Linux, Windows
+  ressourcen/      App-Icon (PNG, ICO, ICNS)
+installieren.sh / installieren.bat, start.sh / start.bat
+werkzeuge/         Hilfsskripte (z. B. Icon erzeugen)
 tests/             pytest-Tests (synthetische Daten)
 docs/              Dokumentation je Stufe
 referenz/          ursprüngliches Skript gps_acq.py (Ausgangspunkt)
@@ -78,11 +111,13 @@ referenz/          ursprüngliches Skript gps_acq.py (Ausgangspunkt)
 ## Tests
 
 ```bash
-.venv/bin/pytest          # ca. 20 s
+.venv/bin/pytest          # ca. 30 s, inkl. Oberflächen-Rauchtest (offscreen)
 ```
 
 Geprüft werden u. a. die ersten 10 Chips aller 32 PRNs gegen IS-GPS-200, die
 Auto-/Kreuzkorrelationseigenschaften der Gold-Codes, Pegel/C/N0/Navigationsbits
 des Generators sowie Erkennung, Genauigkeit und Fehlalarmfreiheit der
 Acquisition (mit und ohne TCXO, schwache Signale, Code-Doppler, andere
-Abtastraten).
+Abtastraten). Für das Tracking werden Code- und Trägerfehler, Bitgrenze,
+fehlerfreie Navigationsbits und C/N0 gegen die Sollwerte des Generators
+geprüft (45 bis 31 dB-Hz).

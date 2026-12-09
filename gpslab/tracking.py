@@ -41,6 +41,7 @@ import json
 import os
 import time
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import asdict, dataclass, field
 from typing import Dict, List, Optional, Sequence
 
@@ -416,8 +417,19 @@ def verfolge_alle(path: str, starts: Sequence[KanalStart], par: TrackParameter,
                 fortschritt(sp)
             spuren.append(sp)
         return spuren
-    with ProcessPoolExecutor(max_workers=prozesse) as ex:
-        for sp in ex.map(_verfolge_args, [(path, s, par) for s in starts]):
+    try:
+        with ProcessPoolExecutor(max_workers=prozesse) as ex:
+            for sp in ex.map(_verfolge_args, [(path, s, par) for s in starts]):
+                if fortschritt:
+                    fortschritt(sp)
+                spuren.append(sp)
+    except (BrokenProcessPool, OSError):
+        # Hilfsprozesse nicht verfügbar (z. B. eingeschränkte Umgebung): seriell weiter
+        erledigt = {sp.prn for sp in spuren}
+        for s in starts:
+            if s.prn in erledigt:
+                continue
+            sp = verfolge(path, s, par)
             if fortschritt:
                 fortschritt(sp)
             spuren.append(sp)

@@ -14,13 +14,20 @@ dependencies = ["numpy>=1.22"]
 [project.optional-dependencies]
 plot = ["matplotlib>=3.5"]
 schnell = ["scipy>=1.8"]
-dev = ["pytest>=7", "matplotlib>=3.5", "scipy>=1.8"]
+gui = ["PySide6>=6.5", "pyqtgraph>=0.13", "matplotlib>=3.5", "scipy>=1.8"]
+dev = ["pytest>=7", "matplotlib>=3.5", "scipy>=1.8", "PySide6>=6.5", "pyqtgraph>=0.13"]
 
 [project.scripts]
 gpslab = "gpslab.cli:main"
 
+[project.gui-scripts]
+gpslab-gui = "gpslab.gui:main"
+
 [tool.setuptools.packages.find]
 include = ["gpslab*"]
+
+[tool.setuptools.package-data]
+gpslab = ["ressourcen/*.png", "ressourcen/*.ico", "ressourcen/*.icns"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

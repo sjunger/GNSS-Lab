@@ -201,3 +201,40 @@ def tracking_kanal(sp, datei: Optional[str] = None, anzeigen: bool = True):
         a.grid(alpha=0.3)
     fig.tight_layout()
     _ausgeben(plt, fig, datei, anzeigen)
+
+
+SUBFRAME_FARBEN = {1: "#4c9be8", 2: "#59c07a", 3: "#e8b04c", 4: "#b07ad8", 5: "#9aa4ad"}
+
+
+def navigation(kanaele, fs: float, datei: Optional[str] = None, anzeigen: bool = True):
+    """Bitstrom je Kanal mit erkannten Subframes und Paritätsfehlern."""
+    plt = _plt(anzeigen)
+    from .navigation import BITS_PRO_WORT
+    fig, ax = plt.subplots(figsize=(14, 1.6 + 1.2 * max(1, len(kanaele))))
+    for i, k in enumerate(kanaele):
+        st = k.strom
+        if len(st) == 0:
+            continue
+        t = st.sample / fs
+        norm = np.percentile(np.abs(st.weich), 90) or 1.0
+        y = np.clip(st.weich / norm, -1.5, 1.5) * 0.3 + i
+        for sf in k.subframes:
+            ende = min(sf.bit + BITS_PRO_WORT * len(sf.paritaet), len(st)) - 1
+            ax.fill_between([t[sf.bit], t[ende]], i - 0.45, i + 0.45,
+                            color=SUBFRAME_FARBEN[sf.id], alpha=0.25, lw=0)
+            ax.text(t[sf.bit], i + 0.47, f"SF {sf.id}  TOW {sf.tow_s:.0f}", fontsize=7,
+                    va="bottom")
+            for w, ok in enumerate(sf.paritaet):
+                if not ok:
+                    a = sf.bit + w * BITS_PRO_WORT
+                    b = min(a + BITS_PRO_WORT, len(st)) - 1
+                    ax.fill_between([t[a], t[b]], i - 0.45, i + 0.45, color="red", alpha=0.35, lw=0)
+        ax.plot(t, y, ".", ms=2, color="black")
+    ax.set_yticks(range(len(kanaele)))
+    ax.set_yticklabels([f"PRN {k.prn}" for k in kanaele])
+    ax.set_ylim(-0.7, len(kanaele) - 0.2)
+    ax.set_xlabel("Zeit [s]")
+    ax.set_title("Navigationsbits (Punkte) und erkannte Subframes (Farbe = Nummer, rot = Paritätsfehler)")
+    ax.grid(alpha=0.3, axis="x")
+    fig.tight_layout()
+    _ausgeben(plt, fig, datei, anzeigen)

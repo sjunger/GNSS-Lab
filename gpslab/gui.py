@@ -6,6 +6,7 @@ Die Oberfläche bedient dieselben Funktionen wie die Kommandozeile:
   Reiter "Aufnahme"         – Pegel, Clipping, Spektrum (gpslab info)
   Reiter "Satellitensuche"  – Stufe 1, Acquisition (gpslab acq)
   Reiter "Tracking"         – Stufe 2, Tracking (gpslab track)
+  Reiter "Navigation"       – Stufe 3, Navigationsnachricht (gpslab nav)
 Rechenintensive Schritte laufen in einem Hintergrund-Thread.
 """
 
@@ -30,6 +31,7 @@ from . import __version__
 from . import iq as iqm
 from .acquisition import AcqParameter, acquire, korrelation, nachsuche, samples_pro_ms
 from .konstanten import F_CHIP, F_L1
+from . import navigation as nav
 from .tracking import (MODUS_PLL, TrackParameter, lade, speichere, starts_aus_acq,
                        verfolge_alle)
 
@@ -412,6 +414,7 @@ class TrackReiter(QtWidgets.QWidget):
         self.haupt = haupt
         self.spuren = []
         self.par = None
+        self.quelle = ""
         lay = QtWidgets.QVBoxLayout(self)
         form = QtWidgets.QHBoxLayout()
         self.dauer = _zahlfeld(0, 0, 36000, 1, 1, "s")
@@ -491,10 +494,11 @@ class TrackReiter(QtWidgets.QWidget):
                               dauer=self.dauer.value() or None, koh_ms=int(self.koh.currentText()),
                               bn_pll=self.bn_pll.value(), bn_dll=self.bn_dll.value())
 
-    def start(self):
+    def start(self, danach=None):
         e = self.haupt.eingabe()
         if not e:
             return
+        self._danach = danach
         par = self.parameter(e)
         acq = self.haupt.acq_dict
         acq_reiter = self.haupt.acq_reiter
@@ -534,7 +538,11 @@ class TrackReiter(QtWidgets.QWidget):
         spuren, erg_acq = r
         if erg_acq is not None:
             self.haupt.acq_reiter.zeige(erg_acq)
+        self.quelle = (self.haupt.eingabe(stumm=True) or {}).get("datei", "")
         self.zeige(spuren)
+        danach, self._danach = getattr(self, "_danach", None), None
+        if danach:
+            danach()
 
     def zeige(self, spuren):
         self.spuren = spuren
@@ -640,7 +648,187 @@ class TrackReiter(QtWidgets.QWidget):
         if pfad:
             spuren, meta = lade(pfad)
             self.haupt.log(f"Spuren geladen: {pfad} (Quelle {meta.get('quelle')})")
+            self.quelle = meta.get("quelle") or ""
             self.zeige(spuren)
+
+
+# ---------------------------------------------------------------- Reiter: Navigation
+
+class NavReiter(QtWidgets.QWidget):
+    SPALTEN = ["PRN", "Status", "Bits", "Subframes", "Wörter ok", "Woche", "erste Sendezeit"]
+
+    def __init__(self, haupt):
+        super().__init__()
+        self.haupt = haupt
+        self.kanaele = []
+        self.quelle = ""
+        lay = QtWidgets.QVBoxLayout(self)
+        kopf = QtWidgets.QHBoxLayout()
+        kopf.addWidget(_hinweis(
+            "Fasst je 20 Codeperioden zu einem Navigationsbit zusammen, sucht die Präambel "
+            "10001011, prüft die Parität jedes Worts und liest Sendezeit (TOW), Woche, "
+            "Uhrkorrektur und Ephemeriden. Eine vollständige Ephemeride (Subframe 1–3) "
+            "braucht 18 s am Stück – Aufnahmen ab etwa 40 s verwenden. Ohne Tracking-"
+            "Ergebnis wird zuerst verfolgt."), 1)
+        self.knopf = QtWidgets.QPushButton("Navigationsnachricht dekodieren")
+        self.knopf.clicked.connect(self.start)
+        self.speichern = QtWidgets.QPushButton("Ergebnis speichern …")
+        self.speichern.setEnabled(False)
+        self.speichern.clicked.connect(self.speichere)
+        kn = QtWidgets.QVBoxLayout()
+        kn.addWidget(self.knopf)
+        kn.addWidget(self.speichern)
+        kopf.addLayout(kn)
+        lay.addLayout(kopf)
+
+        self.tab = _tabelle(self.SPALTEN)
+        self.tab.setMaximumHeight(170)
+        self.tab.itemSelectionChanged.connect(self.zeige_kanal)
+        lay.addWidget(self.tab)
+
+        split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        self.p_bits = _plot("Navigationsbits und erkannte Subframes "
+                            "(Farbe = Subframe 1–5, rot = Paritätsfehler)", "Zeit [s]")
+        split.addWidget(self.p_bits)
+        self.baum = QtWidgets.QTreeWidget()
+        self.baum.setHeaderLabels(["Feld", "Wert", "Einheit"])
+        self.baum.header().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        split.addWidget(self.baum)
+        split.setSizes([460, 200])
+        lay.addWidget(split, 1)
+
+    def start(self):
+        tr = self.haupt.track_reiter
+        if not tr.spuren:
+            self.haupt.log("Noch kein Tracking für diese Datei – verfolge zuerst …")
+            tr.start(danach=self.dekodiere)
+        else:
+            self.dekodiere()
+
+    def dekodiere(self):
+        tr = self.haupt.track_reiter
+        if not tr.spuren:
+            return
+        self.quelle = tr.quelle
+        self.kanaele = nav.dekodiere(tr.spuren, nav.referenz_aus_datei(self.quelle))
+        self.fs = tr.spuren[0].fs
+        for k in self.kanaele:
+            self.haupt.log(f"  PRN {k.prn:2d}: {len(k.subframes)} Subframes, "
+                           f"{k.woerter - k.paritaetsfehler}/{k.woerter} Wörter ok – {k.hinweis}")
+        self.zeige()
+
+    def zeige(self):
+        self.speichern.setEnabled(bool(self.kanaele))
+        self.tab.setRowCount(0)
+        for k in self.kanaele:
+            r = self.tab.rowCount()
+            self.tab.insertRow(r)
+            zm = k.zeitmarke()
+            werte = [k.prn, k.hinweis, len(k.strom),
+                     " ".join(str(sf.id) + ("" if sf.ok else "*") for sf in k.subframes) or "–",
+                     f"{k.woerter - k.paritaetsfehler}/{k.woerter}" if k.woerter else "–",
+                     "–" if k.woche is None else k.woche,
+                     nav.gps_zeit_text(k.woche, zm["tow_s"]) if zm else "–"]
+            for c, w in enumerate(werte):
+                it = _zelle(w, QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter if c in (1, 3, 6)
+                            else QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+                farbe = "#dff3df" if k.ephemeride else ("#fff6cc" if k.subframes else "#fde9d6")
+                it.setBackground(QtGui.QColor(farbe))
+                self.tab.setItem(r, c, it)
+        self.zeichne()
+        if self.tab.rowCount():
+            self.tab.selectRow(0)
+
+    def zeichne(self):
+        p = self.p_bits
+        p.clear()
+        ticks = []
+        sf_farben = {1: "#4c9be8", 2: "#59c07a", 3: "#e8b04c", 4: "#b07ad8", 5: "#9aa4ad"}
+        for i, k in enumerate(self.kanaele):
+            ticks.append((i, f"PRN {k.prn}"))
+            st = k.strom
+            if len(st) == 0:
+                continue
+            t = st.sample / self.fs
+            dt = 0.02
+            for sf in k.subframes:
+                n = min(nav.BITS_PRO_WORT * len(sf.paritaet), len(st) - sf.bit)
+                farbe = QtGui.QColor(sf_farben[sf.id])
+                farbe.setAlpha(70)
+                p.addItem(pg.BarGraphItem(x0=[t[sf.bit]], width=[n * dt], y0=[i - 0.45],
+                                          height=[0.9], brush=farbe, pen=pg.mkPen(None)))
+                for w, ok in enumerate(sf.paritaet):
+                    if not ok:
+                        a = sf.bit + w * nav.BITS_PRO_WORT
+                        p.addItem(pg.BarGraphItem(x0=[t[a]], width=[nav.BITS_PRO_WORT * dt],
+                                                  y0=[i - 0.45], height=[0.9],
+                                                  brush=pg.mkBrush(230, 60, 60, 110),
+                                                  pen=pg.mkPen(None)))
+                txt = pg.TextItem(f"SF {sf.id} · TOW {sf.tow_s:.0f}", color="#333", anchor=(0, 0))
+                f = txt.textItem.font()
+                f.setPointSizeF(8)
+                txt.setFont(f)
+                txt.setPos(t[sf.bit], i + 0.45)
+                p.addItem(txt)
+            norm = np.percentile(np.abs(st.weich), 90) or 1.0
+            y = np.clip(st.weich / norm, -1.5, 1.5) * 0.22 + i - 0.05
+            p.plot(t, y, pen=None, symbol="o", symbolSize=3, symbolBrush="k", symbolPen=None)
+        p.getAxis("left").setTicks([ticks])
+        p.setYRange(-0.5, max(1, len(self.kanaele)) - 0.5, padding=0.02)
+
+    def zeige_kanal(self):
+        self.baum.clear()
+        if not self.kanaele or not self.tab.selectedItems():
+            return
+        prn = int(self.tab.item(self.tab.currentRow(), 0).text())
+        k = next(x for x in self.kanaele if x.prn == prn)
+        einheiten = {n: t[4] for tab in list(nav.FELDER_SF.values()) +
+                     [nav.FELDER_IONO_UTC, nav.FELDER_SEITE] for n, t in tab.items()}
+
+        def zeile(eltern, feld, wert="", einheit=""):
+            it = QtWidgets.QTreeWidgetItem([str(feld), str(wert), einheit])
+            it.setTextAlignment(1, QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+            (eltern.addChild(it) if eltern else self.baum.addTopLevelItem(it))
+            return it
+
+        def wert_text(v):
+            return str(v) if isinstance(v, int) else f"{v:.12g}"
+
+        zm = k.zeitmarke()
+        if zm:
+            z = zeile(None, "Zeitmarke", f"Bit {zm['bit']} bei Sample {zm['sample']:.1f}")
+            zeile(z, "gesendet (Sekunde der Woche)", f"{zm['tow_s']:.0f}", "s")
+            zeile(z, "GPS-Zeit", nav.gps_zeit_text(k.woche, zm["tow_s"]))
+            z.setExpanded(True)
+        if k.ephemeride:
+            e = k.ephemeride
+            z = zeile(None, "Ephemeride (vollständig)", f"IODE {e['iode']}")
+            for name, v in e.items():
+                zeile(z, name, wert_text(v) if v is not None else "–", einheiten.get(name, ""))
+            if zm:
+                zeile(z, "Uhrkorrektur Δt_SV bei der Zeitmarke",
+                      f"{nav.uhrkorrektur(e, zm['tow_s']) * 1e6:+.3f}", "µs")
+            z.setExpanded(True)
+        for sf in k.subframes:
+            par = "".join("✓" if x else "✗" for x in sf.paritaet)
+            z = zeile(None, f"Subframe {sf.id}", f"TOW {sf.tow_s:.0f} s · Parität {par}")
+            zeile(z, "erstes Bit", sf.bit)
+            zeile(z, "Polarität", "invertiert" if sf.invertiert else "normal")
+            for name, v in sf.felder.items():
+                zeile(z, name, wert_text(v), einheiten.get(name, ""))
+        if not k.subframes:
+            zeile(None, k.hinweis)
+
+    def speichere(self):
+        if not self.kanaele:
+            return
+        pfad, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Navigationsdaten speichern", str(self.haupt.vorschlag("nav.json")), "JSON (*.json)")
+        if pfad:
+            with open(pfad, "w", encoding="utf-8") as fh:
+                json.dump(nav.ergebnis_dict(self.kanaele, self.quelle), fh, indent=2,
+                          ensure_ascii=False)
+            self.haupt.log(f"Gespeichert: {pfad}")
 
 
 # ---------------------------------------------------------------- Testsignal-Dialog
@@ -658,12 +846,17 @@ class TestsignalDialog(QtWidgets.QDialog):
         self.cn0_max = _zahlfeld(46.0, 20, 60, 1, 1, "dB-Hz")
         self.ppm = _zahlfeld(1.5, -30, 30, 2, 0.5, "ppm")
         self.seed = _zahlfeld(1, 0, 10**6)
+        self.navnachricht = QtWidgets.QCheckBox("echte Navigationsnachricht (sonst Zufallsbits)")
+        self.navnachricht.setChecked(True)
+        self.navnachricht.setToolTip("Subframe 1 beginnt nach 2 s; für eine vollständige "
+                                     "Ephemeride mindestens 21 s Dauer wählen")
         lay.addRow("Dauer", self.dauer)
         lay.addRow("Satelliten", self.anzahl)
         lay.addRow("C/N0 von", self.cn0_min)
         lay.addRow("C/N0 bis", self.cn0_max)
         lay.addRow("Quarzversatz", self.ppm)
         lay.addRow("Zufallsstartwert", self.seed)
+        lay.addRow("", self.navnachricht)
         kn = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok |
                                         QtWidgets.QDialogButtonBox.Cancel)
         kn.accepted.connect(self.accept)
@@ -710,9 +903,11 @@ class Hauptfenster(QtWidgets.QMainWindow):
         self.aufnahme_reiter = AufnahmeReiter(self)
         self.acq_reiter = AcqReiter(self)
         self.track_reiter = TrackReiter(self)
+        self.nav_reiter = NavReiter(self)
         self.reiter.addTab(self.aufnahme_reiter, "1 · Aufnahme")
         self.reiter.addTab(self.acq_reiter, "2 · Satellitensuche")
         self.reiter.addTab(self.track_reiter, "3 · Tracking")
+        self.reiter.addTab(self.nav_reiter, "4 · Navigation")
 
         self.protokoll = QtWidgets.QPlainTextEdit()
         self.protokoll.setReadOnly(True)
@@ -843,7 +1038,8 @@ class Hauptfenster(QtWidgets.QMainWindow):
         from .signalgen import erzeuge_datei, zufalls_szenario
         fs = self.fs.value() * 1e6
         sz = zufalls_szenario(dlg.anzahl.value(), fs=fs, ppm=dlg.ppm.value(), seed=dlg.seed.value(),
-                              cn0_bereich=(dlg.cn0_min.value(), dlg.cn0_max.value()))
+                              cn0_bereich=(dlg.cn0_min.value(), dlg.cn0_max.value()),
+                              nav_tow_s=300628.0 if dlg.navnachricht.isChecked() else None)
         dauer = dlg.dauer.value()
 
         def arbeit(meldung):

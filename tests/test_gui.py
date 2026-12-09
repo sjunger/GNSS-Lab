@@ -36,7 +36,9 @@ def test_oberflaeche_alle_reiter(app, tmp_path):
         SatSignal(prn=4, doppler=1200, code_phase=100, cn0=44),
         SatSignal(prn=11, doppler=-2500, code_phase=700.5, cn0=42),
         SatSignal(prn=22, doppler=300, code_phase=20, cn0=40, bit_offset_ms=5)])
-    erzeuge_datei(datei, sz, 2.5)
+    for s in sz.sats:
+        s.nav_tow_s = 300628.6          # Subframe 1 beginnt nach 1,4 s
+    erzeuge_datei(datei, sz, 3.0)
     from PySide6 import QtCore
     einst = QtCore.QSettings(str(tmp_path / "test.ini"), QtCore.QSettings.IniFormat)
     w = Hauptfenster(einst)
@@ -60,5 +62,22 @@ def test_oberflaeche_alle_reiter(app, tmp_path):
     w.track_reiter.unterreiter.setCurrentIndex(1)
     w.track_reiter.tab.selectRow(2)
     app.processEvents()
+    w.nav_reiter.start()
+    _warte(app, w)
+    kan = w.nav_reiter.kanaele
+    assert [k.prn for k in kan] == [4, 11, 22]
+    for k in kan:
+        assert k.subframes and k.subframes[0].id == 1 and k.subframes[0].tow_s == 300630.0
+    w.nav_reiter.tab.selectRow(1)
+    app.processEvents()
+    assert w.nav_reiter.baum.topLevelItemCount() >= 2
     w.close()
     assert einst.value("datei") == datei
+    # Neues Fenster: Navigation direkt – Suche und Tracking laufen automatisch vorher
+    w2 = Hauptfenster(einst)
+    w2.acq_reiter.nachsuche.setValue(0)
+    w2.nav_reiter.start()
+    for _ in range(3):
+        _warte(app, w2)
+    assert [k.prn for k in w2.nav_reiter.kanaele] == [4, 11, 22]
+    w2.close()

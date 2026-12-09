@@ -18,7 +18,7 @@ synthetischen Daten automatisch getestet (inspiriert vom 40C3-Vortrag
 | – | Oberfläche (Qt) für alle bisherigen Stufen | fertig | `gpslab-gui` / Desktop-Symbol |
 | 1 | Acquisition (Satellitensuche) | fertig | `gpslab acq` → [Doku](docs/stufe1_acquisition.md) |
 | 2 | Tracking (DLL, FLL/PLL, Bitsync) | fertig | `gpslab track` → [Doku](docs/stufe2_tracking.md) |
-| 3 | Navigationsnachricht | geplant | |
+| 3 | Navigationsnachricht (Parität, TOW, Woche, Ephemeriden, Uhr) | fertig | `gpslab nav` → [Doku](docs/stufe3_navigation.md) |
 | 4 | Positionsbestimmung | geplant | |
 | 5 | Live-Betrieb und Oberfläche | geplant | |
 | 6 | Erweiterungen (Jamming/Spoofing, Galileo, …) | später | |
@@ -48,18 +48,19 @@ Manuell (Entwicklung): `python3 -m venv .venv && .venv/bin/pip install -e ".[dev
 
 ## Oberfläche und Kommandozeile
 
-Die **Oberfläche** führt in drei Reitern durch die Stufen:
+Die **Oberfläche** führt in vier Reitern durch die Stufen:
 
 1. **Aufnahme:** Pegel und Spektrum.
 2. **Satellitensuche:** Balkendiagramm, Tabelle und Korrelationsfläche.
 3. **Tracking:** Bits, C/N0, Doppler, Lock sowie eine Detailansicht je Kanal.
+4. **Navigation:** Subframes, Parität, GPS-Zeit, Ephemeriden und Uhrkorrektur.
 
 Über *Datei → Testsignal erzeugen* lässt sich ohne Hardware eine
 synthetische Aufnahme erstellen. Einstellungen und die zuletzt geöffnete Datei
 merkt sich das Programm.
 
 Die **Kommandozeile** bietet dieselben Funktionen und eignet sich für Skripte:
-`gpslab info | synth | acq | track | trackplot` (jeweils mit `--help`).
+`gpslab info | synth | acq | track | trackplot | nav` (jeweils mit `--help`).
 
 ## Aufnahme mit dem HackRF
 
@@ -68,7 +69,8 @@ hackrf_transfer -r gps_l1.bin -f 1575420000 -s 4000000 -a 0 -l 32 -g 30 -p 1 -n 
 ```
 
 `-p 1` schaltet die Bias-Tee-Speisung (3,3 V) für die aktive Antenne ein;
-`-n 40000000` entspricht 10 s bei 4 MS/s (80 MB). Antenne mit möglichst freier
+`-n 40000000` entspricht 10 s bei 4 MS/s (80 MB). Für Ephemeriden (Stufe 3/4)
+mindestens 40 s aufnehmen, besser 60 s: `-n 240000000` (480 MB). Antenne mit möglichst freier
 Sicht zum Himmel. Ein PortaPack-TCXO (±0,5…2 ppm) hält den Frequenzversatz
 klein – daher ist der Standard-Doppler-Suchbereich ±10 kHz; ohne TCXO
 (±20 ppm) `--doppler 40000` verwenden.
@@ -80,6 +82,7 @@ gpslab info ~/gps_l1.bin --plot          # Pegel und Spektrum prüfen
 gpslab acq  ~/gps_l1.bin --plot          # Satelliten suchen
 gpslab acq  ~/gps_l1.bin --nachsuche 400 --json ergebnisse/acq.json
 gpslab track ~/gps_l1.bin --acq ergebnisse/acq.json --plot   # Satelliten verfolgen
+gpslab nav ~/gps_l1.bin --json ergebnisse/nav.json            # Navigationsnachricht
 
 # Ohne Hardware: synthetische Aufnahme erzeugen und auswerten
 gpslab synth test.bin --dauer 1 --seed 1
@@ -93,9 +96,10 @@ gpslab/
   konstanten.py    GPS-Konstanten (IS-GPS-200)
   cacode.py        C/A-Code-Generator PRN 1–32
   iq.py            IQ-Dateien lesen/schreiben (int8, uint8, int16, float32), Pegelstatistik
-  signalgen.py     synthetischer Signalgenerator (Doppler, Code-Doppler, C/N0, ppm, Nav-Bits)
+  signalgen.py     synthetischer Signalgenerator (Doppler, Code-Doppler, C/N0, ppm, Navigationsnachricht)
   acquisition.py   Stufe 1: PCPS-Acquisition, Versatzschätzung, Plausibilität
   tracking.py      Stufe 2: DLL, FLL/PLL, Bitsync, C/N0, Lock, Falsch-Lock-Detektor
+  navigation.py    Stufe 3: Subframes, Parität, Ephemeriden, Uhrkorrektur, Kodierer
   plots.py         Grafiken für die Kommandozeile (matplotlib)
   cli.py           Kommandozeile `gpslab`
   gui.py           Oberfläche (PySide6 + pyqtgraph)
@@ -111,7 +115,7 @@ referenz/          ursprüngliches Skript gps_acq.py (Ausgangspunkt)
 ## Tests
 
 ```bash
-.venv/bin/pytest          # ca. 30 s, inkl. Oberflächen-Rauchtest (offscreen)
+.venv/bin/pytest          # ca. 40 s, inkl. Oberflächen-Rauchtest (offscreen)
 ```
 
 Geprüft werden u. a. die ersten 10 Chips aller 32 PRNs gegen IS-GPS-200, die
@@ -120,7 +124,9 @@ des Generators sowie Erkennung, Genauigkeit und Fehlalarmfreiheit der
 Acquisition (mit und ohne TCXO, schwache Signale, Code-Doppler, andere
 Abtastraten). Für das Tracking werden Code- und Trägerfehler, Bitgrenze,
 fehlerfreie Navigationsbits und C/N0 gegen die Sollwerte des Generators
-geprüft (45 bis 31 dB-Hz).
+geprüft (45 bis 31 dB-Hz). Die Navigationsnachricht wird mit einem echten
+Subframe als Prüfvektor, mit gestörten Bitströmen und Ende zu Ende geprüft,
+einschließlich der Zeitmarke gegen den Generator.
 
 ## Lizenz
 

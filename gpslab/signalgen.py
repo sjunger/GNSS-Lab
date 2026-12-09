@@ -6,7 +6,8 @@ HackRF One:
 
   * mehrere Satelliten mit eigenem Doppler, eigener Codephase und C/N0
   * Code-Doppler (Code wird mit dem Träger gestaucht/gestreckt, Faktor 1/1540)
-  * 50-bit/s-Navigationsbits (synchron zu den Codeperioden)
+  * 50-bit/s-Navigationsbits (synchron zu den Codeperioden) – zufällig oder
+    als echte Navigationsnachricht mit Parität, TOW und Beispiel-Ephemeriden
   * Quarzversatz des Empfängers in ppm – wirkt auf Mischfrequenz UND Abtastrate
   * weißes Gaußsches Rauschen, Pegel in dBFS, int8-Quantisierung, DC-Offset
 
@@ -45,7 +46,10 @@ class SatSignal:
     code_phase: float = 0.0        # Code-Verzögerung beim ersten Sample [Chips]
     cn0: float = 45.0              # Träger-Rausch-Leistungsdichte [dB-Hz]
     carrier_phase: float = 0.0     # Anfangsphase des Trägers [rad]
-    nav_bits: Optional[Sequence[int]] = None   # ±1-Folge; None = zufällig
+    nav_bits: Optional[Sequence[int]] = None   # ±1-Folge; None = Nachricht oder zufällig
+    nav_tow_s: Optional[float] = None          # Navigationsnachricht: Sendezeit (Sekunde der
+                                               # GPS-Woche) am Beginn von Bit 0; None = Zufallsbits
+    nav_woche: int = 2448                      # GPS-Woche der Navigationsnachricht
     bit_offset_ms: int = 0         # Wie viele ms das erste Bit schon läuft (0–19)
     seed: Optional[int] = None     # für zufällige Navigationsbits
 
@@ -91,6 +95,10 @@ class Generator:
         for s in sz.sats:
             if s.nav_bits is not None:
                 b = np.asarray(s.nav_bits, dtype=np.float32)
+            elif s.nav_tow_s is not None:
+                from .navigation import kodiere_nachricht
+                nb = kodiere_nachricht(s.prn, s.nav_tow_s, n_bits, s.nav_woche)
+                b = (1.0 - 2.0 * nb).astype(np.float32)      # Bit 0 -> +1, Bit 1 -> −1
             else:
                 r = np.random.default_rng(s.seed if s.seed is not None else
                                           (None if sz.seed is None else sz.seed * 100 + s.prn))
@@ -206,8 +214,13 @@ def szenario_als_dict(sz: Szenario, dauer: float, fmt: str) -> dict:
 
 def zufalls_szenario(anzahl: int = 8, fs: float = 4e6, ppm: float = 0.0,
                      cn0_bereich=(38.0, 50.0), seed: Optional[int] = None,
-                     pegel_dbfs: float = -31.5) -> Szenario:
-    """Zufällige, realistische Satellitenkonstellation (Doppler ±4,5 kHz)."""
+                     pegel_dbfs: float = -31.5, nav_tow_s: Optional[float] = None,
+                     nav_woche: int = 2448) -> Szenario:
+    """Zufällige, realistische Satellitenkonstellation (Doppler ±4,5 kHz).
+
+    nav_tow_s: Sendezeit für echte Navigationsnachrichten (alle Satelliten
+    gemeinsam); None = Zufallsbits.
+    """
     rng = np.random.default_rng(seed)
     prns = sorted(rng.choice(np.arange(1, 33), anzahl, replace=False).tolist())
     sats = [SatSignal(prn=int(p),
@@ -215,6 +228,7 @@ def zufalls_szenario(anzahl: int = 8, fs: float = 4e6, ppm: float = 0.0,
                       code_phase=float(rng.uniform(0, CODE_LEN)),
                       cn0=float(rng.uniform(*cn0_bereich)),
                       carrier_phase=float(rng.uniform(0, 2 * np.pi)),
-                      bit_offset_ms=int(rng.integers(0, CODES_PRO_BIT)))
+                      bit_offset_ms=int(rng.integers(0, CODES_PRO_BIT)),
+                      nav_tow_s=nav_tow_s, nav_woche=nav_woche)
             for p in prns]
     return Szenario(fs=fs, ppm=ppm, pegel_dbfs=pegel_dbfs, seed=seed, sats=sats)

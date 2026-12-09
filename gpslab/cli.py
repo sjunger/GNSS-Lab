@@ -130,9 +130,20 @@ def cmd_synth(args):
         sz = zufalls_szenario(args.anzahl, fs=args.fs, ppm=args.ppm, seed=args.seed,
                               cn0_bereich=(args.cn0_min, args.cn0_max), pegel_dbfs=args.pegel)
     sz.dc = complex(args.dc, args.dc)
+    for sat in sz.sats:
+        if args.zufallsbits:
+            sat.nav_tow_s = None
+        elif sat.nav_bits is None:
+            sat.nav_tow_s, sat.nav_woche = args.tow, args.woche
     print("Erzeuge synthetische GPS-Aufnahme (nur zur Auswertung – niemals aussenden!)")
     print(f"  {args.dauer:g} s, {args.fs/1e6:g} MS/s, {args.format}, Pegel {args.pegel:g} dBFS, "
           f"Quarzversatz {args.ppm:+g} ppm = {sz.versatz_hz():+.0f} Hz")
+    if args.zufallsbits:
+        print("  Navigationsbits: zufällig")
+    else:
+        from .navigation import gps_zeit_text
+        print(f"  Navigationsnachricht ab {gps_zeit_text(args.woche, args.tow)} "
+              f"(Woche {args.woche}, TOW {args.tow:g} s, Beispiel-Ephemeriden)")
     print("   PRN   Doppler[Hz]   gemessen[Hz]   Codephase[Chips]   C/N0[dB-Hz]")
     for s in sz.sats:
         print(f"   {s.prn:3d}   {s.doppler:+10.0f}   {sz.gemessener_doppler(s):+11.0f}   "
@@ -340,8 +351,8 @@ def _track_tabelle(spuren):
           "(plus Drift des Empfängeroszillators).")
 
 
-def cmd_track(args):
-    from .tracking import TrackParameter, speichere, starts_aus_acq, verfolge_alle
+def _spuren_berechnen(args):
+    from .tracking import TrackParameter, starts_aus_acq, verfolge_alle
     _pruefe_datei(args.datei)
     acq = _acq_fuer_tracking(args)
     starts = starts_aus_acq(acq, args.prn)
@@ -361,6 +372,12 @@ def cmd_track(args):
     spuren = verfolge_alle(args.datei, starts, par, prozesse=args.prozesse,
                            fortschritt=fortschritt)
     print(f"  gesamt {time.time() - t0:.1f} s\n")
+    return spuren, par
+
+
+def cmd_track(args):
+    from .tracking import speichere
+    spuren, par = _spuren_berechnen(args)
     _track_tabelle(spuren)
     if args.npz:
         speichere(args.npz, spuren, par, args.datei)
@@ -392,7 +409,132 @@ def cmd_trackplot(args):
     _track_grafik(args, spuren)
 
 
+# --------------------------------------------------------------------------- nav
+
+def _nav_tabelle(kanaele):
+    from .navigation import gps_zeit_text
+    print(" PRN   Bits  Subframes        Wörter ok  Woche  erste Sendezeit (Subframe-Beginn)  Status")
+    print(" ---  -----  ---------------  ---------  -----  ---------------------------------  ------")
+    for k in kanaele:
+        ids = " ".join(str(sf.id) + ("" if sf.ok else "*") for sf in k.subframes) or "–"
+        w = f"{k.woerter - k.paritaetsfehler}/{k.woerter}" if k.woerter else "–"
+        zm = k.zeitmarke()
+        zeit = gps_zeit_text(k.woche, zm["tow_s"]) if zm else "–"
+        woche = str(k.woche) if k.woche is not None else "–"
+        print(f" {k.prn:3d}  {len(k.strom):5d}  {ids:15s}  {w:>9s}  {woche:>5s}  {zeit:33s}  {k.hinweis}")
+    print("\n  * = Subframe unvollständig (Dateiende) oder mit Paritätsfehlern.")
+
+
+def _nav_details(kanaele):
+    from .navigation import FELDER_IONO_UTC, FELDER_SF, uhrkorrektur
+    einheiten = {n: t[4] for tab in list(FELDER_SF.values()) + [FELDER_IONO_UTC] for n, t in tab.items()}
+    for k in kanaele:
+        zm = k.zeitmarke()
+        if zm:
+            print(f"\nPRN {k.prn}: Bit {zm['bit']} (Sample {zm['sample']:.1f}) wurde zur GPS-Zeit "
+                  f"{zm['tow_s']:.0f} s der Woche gesendet.")
+        if k.ephemeride:
+            e = k.ephemeride
+            print(f"  Ephemeride (IODE {e['iode']}, t_oe {e['toe']:.0f} s, Gesundheit {e['gesundheit']}):")
+            for name, wert in e.items():
+                if name in einheiten:
+                    print(f"    {name:12s} {wert: .12g} {einheiten[name]}")
+            if zm:
+                print(f"  Uhrkorrektur Δt_SV bei der Zeitmarke: {uhrkorrektur(e, zm['tow_s']) * 1e6:+.3f} µs")
+        if k.iono_utc:
+            print("  Ionosphäre/UTC (Subframe 4, Seite 18): "
+                  + ", ".join(f"{n}={v:.4g}" for n, v in k.iono_utc.items()))
+
+
+def _nav_soll(args, kanaele):
+    """Vergleich mit dem Szenario einer synthetischen Datei."""
+    pfad = args.datei + ".json"
+    if not os.path.exists(pfad):
+        return
+    from .navigation import beispiel_ephemeride
+    with open(pfad, encoding="utf-8") as fh:
+        sz = json.load(fh)
+    print("\nVergleich mit den Sollwerten der synthetischen Datei:")
+    for k in kanaele:
+        sat = next((x for x in sz["satelliten"] if x["prn"] == k.prn), None)
+        if sat is None or sat.get("nav_tow_s") is None:
+            continue
+        zeilen = []
+        zm = k.zeitmarke()
+        if k.woche is not None:
+            zeilen.append("Woche " + ("ok" if k.woche == sat["nav_woche"] else f"FALSCH ({k.woche})"))
+        if zm:
+            # Sendezeit muss innerhalb der Datei liegen (Bit 0 = nav_tow_s)
+            t_rel = zm["tow_s"] - sat["nav_tow_s"]
+            zeilen.append("Sendezeit " + ("ok" if 0 <= t_rel <= sz["dauer_s"] + 0.1
+                                          else f"FALSCH ({t_rel:+.2f} s)"))
+        if k.ephemeride:
+            soll = beispiel_ephemeride(k.prn, k.ephemeride["toe"], sat["nav_woche"])
+            abw = [n for n in ("sqrt_a", "e", "i0", "omega0", "omega", "m0", "af0")
+                   if abs(k.ephemeride[n] - soll[n]) > 1e-6 * max(1.0, abs(soll[n]))]
+            zeilen.append("Ephemeride ok" if not abw else "Ephemeride abweichend: " + ", ".join(abw))
+        print(f"  PRN {k.prn:2d}: " + ("; ".join(zeilen) if zeilen else "nichts dekodiert"))
+
+
+def cmd_nav(args):
+    from .navigation import dekodiere, ergebnis_dict, referenz_aus_datei
+    if args.spur:
+        from .tracking import lade
+        _pruefe_datei(args.spur)
+        spuren, meta = lade(args.spur)
+        print(f"Spuren aus {args.spur} (Quelle {meta.get('quelle')})")
+        quelle = meta.get("quelle") or args.datei
+    else:
+        spuren, _par = _spuren_berechnen(args)
+        quelle = args.datei
+    if args.prn:
+        spuren = [sp for sp in spuren if sp.prn in args.prn]
+    t0 = time.time()
+    kanaele = dekodiere(spuren, referenz_aus_datei(quelle))
+    print(f"Navigationsnachricht dekodiert ({time.time() - t0:.2f} s):\n")
+    _nav_tabelle(kanaele)
+    _nav_details(kanaele)
+    if not args.ohne_soll:
+        _nav_soll(args, kanaele)
+    if not any(k.ephemeride for k in kanaele):
+        dauer = max((len(k.strom) for k in kanaele), default=0) / 50
+        print(f"\nHinweis: Keine vollständige Ephemeride in {dauer:.0f} s Bits. Subframe 1–3 dauern "
+              f"18 s am Stück, je nach Startpunkt braucht es bis zu 30 s – Aufnahmen ab etwa "
+              f"40 s verwenden.")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(ergebnis_dict(kanaele, quelle), fh, indent=2, ensure_ascii=False)
+        print(f"\nErgebnis gespeichert: {args.json}")
+    if args.plot or args.bild:
+        from . import plots
+        plots.navigation(kanaele, spuren[0].fs if spuren else args.fs, args.bild, args.plot)
+
+
 # --------------------------------------------------------------------------- main
+
+def _tracking_optionen(p):
+    p.add_argument("--acq", metavar="JSON",
+                   help="Startwerte aus 'gpslab acq --json'; sonst wird zuerst gesucht")
+    p.add_argument("--prn", type=_prn_liste, default=None,
+                   help="nur diese PRNs (Standard: alle gefundenen)")
+    p.add_argument("--dauer", type=float, default=None, help="verfolgte Dauer [s] (Standard: alles)")
+    p.add_argument("--koh-ms", type=int, default=10, choices=[1, 2, 4, 5, 10, 20],
+                   help="kohärente Integration im PLL-Betrieb [ms] (Standard 10)")
+    p.add_argument("--bn-pll", type=float, default=8.0, help="PLL-Bandbreite [Hz] (Standard 8)")
+    p.add_argument("--bn-fll", type=float, default=1.0,
+                   help="FLL-Stützung im PLL-Betrieb [Hz] (Standard 1, 0 = aus)")
+    p.add_argument("--bn-dll", type=float, default=0.5, help="DLL-Bandbreite [Hz] (Standard 0,5)")
+    p.add_argument("--korrelatorabstand", type=float, default=1.0,
+                   help="Abstand Early–Late [Chips] (Standard 1)")
+    p.add_argument("--prozesse", type=int, default=0,
+                   help="parallele Prozesse (Standard: ein Kern je Kanal)")
+    # nur für die eingebaute Acquisition (ohne --acq)
+    p.add_argument("--ms", type=int, default=20, help="Acquisition: ms (Standard 20)")
+    p.add_argument("--skip", type=float, default=100, help="Acquisition: Anfang überspringen [ms]")
+    p.add_argument("--doppler", type=_zahl, default=10000, help="Acquisition: Suchbereich ± [Hz]")
+    p.add_argument("--nachsuche", type=int, default=400, metavar="MS",
+                   help="Acquisition: Nachsuche mit MS ms (Standard 400, 0 = aus)")
+
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
@@ -425,6 +567,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--anzahl", type=int, default=8, help="Anzahl zufälliger Satelliten (Standard 8)")
     p.add_argument("--cn0-min", type=float, default=38.0, help="min. C/N0 zufällig [dB-Hz]")
     p.add_argument("--cn0-max", type=float, default=50.0, help="max. C/N0 zufällig [dB-Hz]")
+    p.add_argument("--tow", type=float, default=300628.0,
+                   help="Sendezeit am Dateianfang [s der GPS-Woche] (Standard 300628: "
+                        "Subframe 1 beginnt nach 2 s)")
+    p.add_argument("--woche", type=int, default=2448, help="GPS-Woche (Standard 2448)")
+    p.add_argument("--zufallsbits", action="store_true",
+                   help="Zufallsbits statt Navigationsnachricht")
     p.set_defaults(func=cmd_synth)
 
     p = sub.add_parser("acq", help="Stufe 1: Satellitensuche (Acquisition)")
@@ -464,31 +612,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("track", help="Stufe 2: Satelliten verfolgen (Tracking)")
     _gemeinsame_eingabe(p)
-    p.add_argument("--acq", metavar="JSON",
-                   help="Startwerte aus 'gpslab acq --json'; sonst wird zuerst gesucht")
-    p.add_argument("--prn", type=_prn_liste, default=None,
-                   help="nur diese PRNs verfolgen (Standard: alle gefundenen)")
-    p.add_argument("--dauer", type=float, default=None, help="verfolgte Dauer [s] (Standard: alles)")
-    p.add_argument("--koh-ms", type=int, default=10, choices=[1, 2, 4, 5, 10, 20],
-                   help="kohärente Integration im PLL-Betrieb [ms] (Standard 10)")
-    p.add_argument("--bn-pll", type=float, default=8.0, help="PLL-Bandbreite [Hz] (Standard 8)")
-    p.add_argument("--bn-fll", type=float, default=1.0,
-                   help="FLL-Stützung im PLL-Betrieb [Hz] (Standard 1, 0 = aus)")
-    p.add_argument("--bn-dll", type=float, default=0.5, help="DLL-Bandbreite [Hz] (Standard 0,5)")
-    p.add_argument("--korrelatorabstand", type=float, default=1.0,
-                   help="Abstand Early–Late [Chips] (Standard 1)")
-    p.add_argument("--prozesse", type=int, default=0,
-                   help="parallele Prozesse (Standard: ein Kern je Kanal)")
+    _tracking_optionen(p)
     p.add_argument("--npz", metavar="DATEI", help="Spuren speichern (Übergabe an Stufe 3)")
     p.add_argument("--plot", action="store_true", help="Grafiken anzeigen")
     p.add_argument("--bild", metavar="PNG", help="Grafik als Datei speichern")
     p.add_argument("--kanal", type=int, metavar="PRN", help="Detailansicht eines Kanals")
-    # nur für die eingebaute Acquisition (ohne --acq)
-    p.add_argument("--ms", type=int, default=20, help="Acquisition: ms (Standard 20)")
-    p.add_argument("--skip", type=float, default=100, help="Acquisition: Anfang überspringen [ms]")
-    p.add_argument("--doppler", type=_zahl, default=10000, help="Acquisition: Suchbereich ± [Hz]")
-    p.add_argument("--nachsuche", type=int, default=400, metavar="MS",
-                   help="Acquisition: Nachsuche mit MS ms (Standard 400, 0 = aus)")
     p.set_defaults(func=cmd_track)
 
     p = sub.add_parser("trackplot", help="gespeicherte Tracking-Spuren anzeigen")
@@ -497,6 +625,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--plot", action="store_true", help="Grafiken anzeigen (Standard ohne --bild)")
     p.add_argument("--bild", metavar="PNG", help="Grafik als Datei speichern")
     p.set_defaults(func=cmd_trackplot)
+
+    p = sub.add_parser("nav", help="Stufe 3: Navigationsnachricht dekodieren")
+    _gemeinsame_eingabe(p)
+    p.add_argument("--spur", metavar="NPZ",
+                   help="gespeicherte Spuren aus 'gpslab track --npz' (sonst wird verfolgt)")
+    _tracking_optionen(p)
+    p.add_argument("--json", metavar="DATEI", help="Ergebnis als JSON speichern (Übergabe an Stufe 4)")
+    p.add_argument("--plot", action="store_true", help="Bitstrom anzeigen")
+    p.add_argument("--bild", metavar="PNG", help="Grafik als Datei speichern")
+    p.add_argument("--ohne-soll", action="store_true",
+                   help="keinen Vergleich mit DATEI.json (synthetische Sollwerte)")
+    p.set_defaults(func=cmd_nav)
     return ap
 
 

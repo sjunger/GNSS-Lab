@@ -466,6 +466,8 @@ class LiveEmpfaenger:
         self.erste_position_s: Optional[float] = None
         self.hinweis = "Warte auf Daten …"
         self.woche: Optional[int] = None
+        self._iono_gesehen: set = set()
+        self._iono_quelle = "Speicher" if self.iono is not None else ""
         self.pegel_ref: Optional[float] = None       # Pegel zur Überwachung [dBFS]
         self._verlustzeiten: deque = deque(maxlen=32)
         self._meldung = meldung
@@ -662,13 +664,24 @@ class LiveEmpfaenger:
                     lk.eph, lk.eph_quelle = e, "Speicher"
                     self.melde(f"PRN {lk.prn}: Ephemeride aus dem Zwischenspeicher")
             for sf in sfs:
-                if sf.ok and sf.id == 4 and "dt_lsf" in sf.felder:
-                    iono = {k: v for k, v in sf.felder.items() if k in nv.FELDER_IONO_UTC}
-                    if iono != self.iono:
-                        self.iono = iono
-                        self.melde(f"Ionosphärenparameter empfangen (PRN {lk.prn})")
-                        if self.par.speicher:
-                            self.speicher.merke_iono(iono)
+                schluessel = (lk.prn, sf.tow_zaehler)
+                if not (sf.ok and sf.id == 4 and "dt_lsf" in sf.felder) \
+                        or schluessel in self._iono_gesehen:
+                    continue
+                self._iono_gesehen.add(schluessel)     # jeden Subframe nur einmal auswerten
+                iono = {k: v for k, v in sf.felder.items() if k in nv.FELDER_IONO_UTC}
+                klob = [k for k in iono if k[:4] in ("alph", "beta")] + ["dt_ls"]
+                neu = self.iono is None or self._iono_quelle != "empfangen"
+                anders = self.iono is not None and any(
+                    abs(iono[k] - self.iono.get(k, 0.0)) > 1e-12 * max(1.0, abs(iono[k]))
+                    for k in klob)
+                if neu or anders:
+                    self.melde(f"Ionosphärenparameter {'aktualisiert' if not neu else 'empfangen'}"
+                               f" (PRN {lk.prn}, GPS − UTC = {iono['dt_ls']:.0f} s)")
+                    self.iono = iono
+                    self._iono_quelle = "empfangen"
+                    if self.par.speicher:
+                        self.speicher.merke_iono(iono)
 
     def _woche(self) -> Optional[int]:
         """GPS-Woche: einmal bekannt, bleibt sie gemerkt (auch wenn alle Kanäle weg sind)."""

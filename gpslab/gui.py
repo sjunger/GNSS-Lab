@@ -1874,9 +1874,50 @@ class Hauptfenster(QtWidgets.QMainWindow):
         super().closeEvent(ev)
 
 
+def macos_programmname(name: str = "GPS-Lab") -> bool:
+    """Setzt unter macOS den Namen in der Menüleiste (sonst steht dort "Python").
+
+    Das Programm läuft im Python-Interpreter; macOS nimmt den Namen aus dessen
+    Programmpaket. Vor dem Start von Qt wird CFBundleName im Info-Verzeichnis
+    des Pakets ersetzt (über die Objective-C-Laufzeit, ohne Zusatzpaket).
+    """
+    if sys.platform != "darwin":
+        return False
+    try:
+        import ctypes
+        import ctypes.util
+        objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc"))
+        ctypes.cdll.LoadLibrary(ctypes.util.find_library("Foundation"))
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        senden = objc.objc_msgSend
+        senden.restype = ctypes.c_void_p
+
+        def nachricht(obj, sel, *args):
+            senden.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_void_p] * len(args)
+            return senden(obj, objc.sel_registerName(sel), *args)
+
+        def text(t):
+            senden.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p]
+            return senden(objc.objc_getClass(b"NSString"),
+                          objc.sel_registerName(b"stringWithUTF8String:"), t.encode())
+
+        paket = nachricht(objc.objc_getClass(b"NSBundle"), b"mainBundle")
+        for wahl in (b"localizedInfoDictionary", b"infoDictionary"):
+            info = nachricht(paket, wahl)
+            if info:
+                nachricht(info, b"setObject:forKey:", text(name), text("CFBundleName"))
+        return True
+    except (OSError, AttributeError, TypeError):
+        return False
+
+
 def main(argv=None):
     import multiprocessing
     multiprocessing.freeze_support()
+    macos_programmname("GPS-Lab")
     app = QtWidgets.QApplication(sys.argv if argv is None else argv)
     app.setApplicationName("GPS-Lab")
     app.setOrganizationName("j-lab")

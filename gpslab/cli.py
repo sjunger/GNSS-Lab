@@ -510,6 +510,29 @@ def cmd_nav(args):
         plots.navigation(kanaele, spuren[0].fs if spuren else args.fs, args.bild, args.plot)
 
 
+# --------------------------------------------------------------------------- aufnahme
+
+def cmd_aufnahme(args):
+    from . import hackrf
+    if os.path.exists(args.ausgabe) and not args.ueberschreiben:
+        sys.exit(f"{args.ausgabe} existiert schon (--ueberschreiben zum Ersetzen).")
+    par = hackrf.AufnahmeParameter(dauer=args.dauer, fs=args.fs, fc=args.fc, lna=args.lna,
+                                   vga=args.vga, verstaerker=args.verstaerker,
+                                   antennenspeisung=not args.ohne_antennenspeisung)
+    print(f"HackRF-Aufnahme (nur Empfang): {args.dauer:g} s, {args.fs/1e6:g} MS/s, "
+          f"{par.bytes/1e6:.0f} MB → {args.ausgabe}")
+    try:
+        rc = hackrf.nimm_auf(args.ausgabe, par)
+    except (FileNotFoundError, ValueError) as e:
+        sys.exit(str(e))
+    if rc != 0:
+        sys.exit(f"hackrf_transfer endete mit Fehler {rc} (HackRF angeschlossen? PortaPack im "
+                 f"HackRF-Modus?)")
+    n = os.path.getsize(args.ausgabe) // 2
+    print(f"\nFertig: {n} Samples = {n / args.fs:.2f} s. Nächster Schritt: "
+          f"gpslab info {args.ausgabe}")
+
+
 # --------------------------------------------------------------------------- main
 
 def _tracking_optionen(p):
@@ -550,6 +573,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--plot", action="store_true", help="Spektrum/Pegelverlauf anzeigen")
     p.add_argument("--bild", metavar="PNG", help="Grafik als Datei speichern")
     p.set_defaults(func=cmd_info)
+
+    p = sub.add_parser("aufnahme", help="mit dem HackRF aufnehmen (nur Empfang, hackrf_transfer -r)")
+    p.add_argument("ausgabe", help="Zieldatei (int8, wie hackrf_transfer)")
+    p.add_argument("--dauer", type=float, default=60.0, help="Dauer [s] (Standard 60)")
+    p.add_argument("--fs", type=_zahl, default=4e6, help="Abtastrate [Hz] (Standard 4e6)")
+    p.add_argument("--fc", type=_zahl, default=F_L1, help="Mittenfrequenz [Hz] (Standard L1)")
+    p.add_argument("--lna", type=int, default=32, help="LNA-Verstärkung 0–40 dB, 8-dB-Schritte (Standard 32)")
+    p.add_argument("--vga", type=int, default=30, help="VGA-Verstärkung 0–62 dB, 2-dB-Schritte (Standard 30)")
+    p.add_argument("--verstaerker", action="store_true", help="HF-Vorverstärker einschalten (+14 dB)")
+    p.add_argument("--ohne-antennenspeisung", action="store_true",
+                   help="Bias-Tee (3,3 V für aktive Antenne) ausschalten")
+    p.add_argument("--ueberschreiben", action="store_true", help="vorhandene Datei ersetzen")
+    p.set_defaults(func=cmd_aufnahme)
 
     p = sub.add_parser("synth", help="synthetische GPS-Aufnahme erzeugen (nur als Datei)")
     p.add_argument("ausgabe", help="Ausgabedatei (dazu wird AUSGABE.json mit Sollwerten geschrieben)")

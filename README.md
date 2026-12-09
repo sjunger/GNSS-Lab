@@ -13,6 +13,7 @@ synthetischen Daten automatisch getestet (inspiriert vom 40C3-Vortrag
 
 | Stufe | Inhalt | Status | Befehl |
 |---|---|---|---|
+| – | Aufnahme mit dem HackRF (nur Empfang) | fertig | `gpslab aufnahme` |
 | – | Aufnahme prüfen (Pegel, Clipping, Spektrum) | fertig | `gpslab info` |
 | – | Synthetischer Signalgenerator | fertig | `gpslab synth` |
 | – | Oberfläche (Qt) für alle bisherigen Stufen | fertig | `gpslab-gui` / Desktop-Symbol |
@@ -50,7 +51,7 @@ Manuell (Entwicklung): `python3 -m venv .venv && .venv/bin/pip install -e ".[dev
 
 Die **Oberfläche** führt in vier Reitern durch die Stufen:
 
-1. **Aufnahme:** Pegel und Spektrum.
+1. **Aufnahme:** mit dem HackRF aufnehmen (Start/Stopp, Live-Pegel), danach Pegel und Spektrum.
 2. **Satellitensuche:** Balkendiagramm, Tabelle und Korrelationsfläche.
 3. **Tracking:** Bits, C/N0, Doppler, Lock sowie eine Detailansicht je Kanal.
 4. **Navigation:** Subframes, Parität, GPS-Zeit, Ephemeriden und Uhrkorrektur.
@@ -60,20 +61,35 @@ synthetische Aufnahme erstellen. Einstellungen und die zuletzt geöffnete Datei
 merkt sich das Programm.
 
 Die **Kommandozeile** bietet dieselben Funktionen und eignet sich für Skripte:
-`gpslab info | synth | acq | track | trackplot | nav` (jeweils mit `--help`).
+`gpslab aufnahme | info | synth | acq | track | trackplot | nav` (jeweils mit `--help`).
 
 ## Aufnahme mit dem HackRF
 
+In der Oberfläche: Reiter **1 · Aufnahme**, Dauer und Verstärkung wählen,
+**Aufnahme starten**. Abtastrate und Mittenfrequenz kommen aus der Zeile oben.
+Während der Aufnahme zeigt GPS-Lab Fortschritt und Pegel. Danach wird die
+Datei übernommen und geprüft. Auf der Kommandozeile:
+
 ```bash
-hackrf_transfer -r gps_l1.bin -f 1575420000 -s 4000000 -a 0 -l 32 -g 30 -p 1 -n 40000000
+gpslab aufnahme gps_l1_60s.bin --dauer 60          # LNA 32 dB, VGA 30 dB, Antennenspeisung an
 ```
 
-`-p 1` schaltet die Bias-Tee-Speisung (3,3 V) für die aktive Antenne ein;
-`-n 40000000` entspricht 10 s bei 4 MS/s (80 MB). Für Ephemeriden (Stufe 3/4)
-mindestens 40 s aufnehmen, besser 60 s: `-n 240000000` (480 MB). Antenne mit möglichst freier
-Sicht zum Himmel. Ein PortaPack-TCXO (±0,5…2 ppm) hält den Frequenzversatz
-klein – daher ist der Standard-Doppler-Suchbereich ±10 kHz; ohne TCXO
-(±20 ppm) `--doppler 40000` verwenden.
+GPS-Lab ruft dafür `hackrf_transfer` auf (Paket `hackrf`, z. B. `brew install
+hackrf`), und zwar **ausschließlich mit `-r` (Empfang)**. Befehle mit einer
+Sendeoption (`-t`, `-c`, `-x`, `-R`) werden vor dem Start abgelehnt. Ein
+PortaPack muss im HackRF-Modus sein. Die Antennenspeisung (Bias-Tee, 3,3 V)
+versorgt eine aktive Antenne. Für Ephemeriden (Stufe 3/4) mindestens 40 s
+aufnehmen, besser 60 s (480 MB bei 4 MS/s).
+
+Entsprechender Befehl von Hand:
+
+```bash
+hackrf_transfer -r gps_l1.bin -f 1575420000 -s 4000000 -a 0 -l 32 -g 30 -p 1 -n 240000000
+```
+
+Antenne mit möglichst freier Sicht zum Himmel. Ein PortaPack-TCXO (±0,5…2 ppm)
+hält den Frequenzversatz klein – daher ist der Standard-Doppler-Suchbereich
+±10 kHz; ohne TCXO (±20 ppm) `--doppler 40000` verwenden.
 
 ## Schnellstart
 
@@ -101,6 +117,7 @@ gpslab/
   tracking.py      Stufe 2: DLL, FLL/PLL, Bitsync, C/N0, Lock, Falsch-Lock-Detektor
   navigation.py    Stufe 3: Subframes, Parität, Ephemeriden, Uhrkorrektur, Kodierer
   plots.py         Grafiken für die Kommandozeile (matplotlib)
+  hackrf.py        Aufnahme über hackrf_transfer (nur Empfang, Sendeoptionen gesperrt)
   cli.py           Kommandozeile `gpslab`
   gui.py           Oberfläche (PySide6 + pyqtgraph)
   desktop.py       Desktop-Symbole für macOS, Linux, Windows

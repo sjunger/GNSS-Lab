@@ -3,7 +3,8 @@
 Start:  gpslab-gui   bzw.   python -m gpslab.gui
 
 Die Oberfläche bedient dieselben Funktionen wie die Kommandozeile:
-  Reiter "Aufnahme"         – Pegel, Clipping, Spektrum (gpslab info)
+  Reiter "Aufnahme"         – mit dem HackRF aufnehmen (nur Empfang, gpslab aufnahme),
+                              Pegel, Clipping, Spektrum (gpslab info)
   Reiter "Satellitensuche"  – Stufe 1, Acquisition (gpslab acq)
   Reiter "Tracking"         – Stufe 2, Tracking (gpslab track)
   Reiter "Navigation"       – Stufe 3, Navigationsnachricht (gpslab nav)
@@ -32,6 +33,7 @@ from . import iq as iqm
 from .acquisition import AcqParameter, acquire, korrelation, nachsuche, samples_pro_ms
 from .konstanten import F_CHIP, F_L1
 from . import navigation as nav
+from . import hackrf
 from .tracking import (MODUS_PLL, TrackParameter, lade, speichere, starts_aus_acq,
                        verfolge_alle)
 
@@ -134,7 +136,9 @@ class AufnahmeReiter(QtWidgets.QWidget):
     def __init__(self, haupt):
         super().__init__()
         self.haupt = haupt
+        self.proc = None
         lay = QtWidgets.QVBoxLayout(self)
+        lay.addWidget(self._aufnahme_box())
         oben = QtWidgets.QHBoxLayout()
         self.knopf = QtWidgets.QPushButton("Aufnahme analysieren")
         self.knopf.clicked.connect(self.start)
@@ -153,6 +157,173 @@ class AufnahmeReiter(QtWidgets.QWidget):
         plots.addWidget(self.p_pegel)
         lay.addLayout(plots, 1)
 
+    # ---- Aufnahme mit dem HackRF (nur Empfang)
+    def _aufnahme_box(self):
+        einst = self.haupt.einst
+        box = QtWidgets.QGroupBox("Mit dem HackRF aufnehmen – nur Empfang (hackrf_transfer -r)")
+        h = QtWidgets.QHBoxLayout(box)
+        self.a_dauer = _zahlfeld(float(einst.value("aufnahme/dauer", 60)), 1, 3600, 0, 10, "s")
+        self.a_lna = QtWidgets.QComboBox()
+        self.a_lna.addItems([str(v) for v in hackrf.LNA_STUFEN])
+        self.a_lna.setCurrentText(str(einst.value("aufnahme/lna", 32)))
+        self.a_vga = QtWidgets.QComboBox()
+        self.a_vga.addItems([str(v) for v in hackrf.VGA_STUFEN])
+        self.a_vga.setCurrentText(str(einst.value("aufnahme/vga", 30)))
+        self.a_amp = QtWidgets.QCheckBox("Vorverstärker (+14 dB)")
+        self.a_amp.setChecked(str(einst.value("aufnahme/amp", "false")) == "true")
+        self.a_bias = QtWidgets.QCheckBox("Antennenspeisung 3,3 V")
+        self.a_bias.setChecked(str(einst.value("aufnahme/bias", "true")) == "true")
+        self.a_bias.setToolTip("Bias-Tee für eine aktive GPS-Antenne")
+        for name, w, tip in (("Dauer", self.a_dauer, "für Ephemeriden mindestens 40 s, besser 60 s"),
+                             ("LNA [dB]", self.a_lna, "ZF-Verstärkung, 0–40 dB"),
+                             ("VGA [dB]", self.a_vga, "Basisband-Verstärkung, 0–62 dB")):
+            v = QtWidgets.QVBoxLayout()
+            lbl = QtWidgets.QLabel(name)
+            lbl.setToolTip(tip)
+            w.setToolTip(tip)
+            v.addWidget(lbl)
+            v.addWidget(w)
+            h.addLayout(v)
+        v = QtWidgets.QVBoxLayout()
+        v.addWidget(self.a_amp)
+        v.addWidget(self.a_bias)
+        h.addLayout(v)
+        v = QtWidgets.QVBoxLayout()
+        self.a_status = QtWidgets.QLabel("Abtastrate und Mitte kommen aus der Zeile oben. "
+                                         "Ziel: −35 … −15 dBFS ohne Clipping.")
+        self.a_status.setWordWrap(True)
+        self.a_status.setStyleSheet("color: #555;")
+        self.a_fortschritt = QtWidgets.QProgressBar()
+        self.a_fortschritt.setRange(0, 1000)
+        self.a_fortschritt.setTextVisible(False)
+        v.addWidget(self.a_status)
+        v.addWidget(self.a_fortschritt)
+        h.addLayout(v, 1)
+        self.a_knopf = QtWidgets.QPushButton("Aufnahme starten …")
+        self.a_knopf.setMinimumWidth(170)
+        self.a_knopf.clicked.connect(self.aufnahme_knopf)
+        h.addWidget(self.a_knopf)
+        return box
+
+    def aufnahme_parameter(self):
+        return hackrf.AufnahmeParameter(
+            dauer=self.a_dauer.value(), fs=self.haupt.fs.value() * 1e6,
+            fc=self.haupt.fc.value() * 1e6, lna=int(self.a_lna.currentText()),
+            vga=int(self.a_vga.currentText()), verstaerker=self.a_amp.isChecked(),
+            antennenspeisung=self.a_bias.isChecked())
+
+    def aufnahme_knopf(self):
+        if self.proc is not None:
+            self.stoppe_aufnahme()
+            return
+        prog = hackrf.finde_programm()
+        if prog is None:
+            QtWidgets.QMessageBox.warning(self, "hackrf_transfer fehlt", hackrf.INSTALLATIONSHINWEIS)
+            return
+        par = self.aufnahme_parameter()
+        pfad, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Aufnahme speichern unter",
+            str(self.haupt.vorschlag(f"gps_l1_{int(par.dauer)}s.bin")), "IQ-Aufnahmen (*.bin)")
+        if pfad:
+            self.starte_aufnahme(pfad, par, prog)
+
+    def starte_aufnahme(self, pfad, par, prog):
+        try:
+            b = hackrf.befehl(pfad, par, prog)       # prüft: nur Empfang
+        except ValueError as e:
+            QtWidgets.QMessageBox.warning(self, "Aufnahme", str(e))
+            return
+        einst = self.haupt.einst
+        einst.setValue("aufnahme/dauer", par.dauer)
+        einst.setValue("aufnahme/lna", par.lna)
+        einst.setValue("aufnahme/vga", par.vga)
+        einst.setValue("aufnahme/amp", "true" if par.verstaerker else "false")
+        einst.setValue("aufnahme/bias", "true" if par.antennenspeisung else "false")
+        self.a_pfad, self.a_par = pfad, par
+        self.a_pegel_t, self.a_pegel = [], []
+        self.a_puffer = ""
+        self.a_abgebrochen = False
+        self.p_pegel.clear()
+        self.haupt.log("Aufnahme (nur Empfang): " + " ".join(b))
+        self.proc = QtCore.QProcess(self)
+        self.proc.setProcessChannelMode(QtCore.QProcess.MergedChannels)
+        self.proc.readyReadStandardOutput.connect(self._aufnahme_ausgabe)
+        self.proc.finished.connect(self._aufnahme_ende)
+        self.proc.errorOccurred.connect(self._aufnahme_fehler)
+        self.a_knopf.setText("Stopp")
+        self.a_fortschritt.setValue(0)
+        self.a_status.setText("Starte hackrf_transfer …")
+        self.proc.start(b[0], b[1:])
+
+    def stoppe_aufnahme(self):
+        if self.proc is not None and self.proc.state() != QtCore.QProcess.NotRunning:
+            self.a_abgebrochen = True
+            self.proc.terminate()
+            if not self.proc.waitForFinished(3000):
+                self.proc.kill()
+
+    def _aufnahme_ausgabe(self):
+        self.a_puffer += bytes(self.proc.readAllStandardOutput()).decode(errors="replace")
+        *zeilen, self.a_puffer = self.a_puffer.replace("\r", "\n").split("\n")
+        for z in zeilen:
+            z = z.strip()
+            if not z:
+                continue
+            w = hackrf.werte_aus_zeile(z)
+            if "dbfs" in w:
+                try:
+                    groesse = os.path.getsize(self.a_pfad)
+                except OSError:
+                    groesse = 0
+                t = groesse / 2 / self.a_par.fs
+                self.a_pegel_t.append(t)
+                self.a_pegel.append(w["dbfs"])
+                self.a_fortschritt.setValue(int(1000 * min(1.0, groesse / self.a_par.bytes)))
+                self.a_status.setText(f"Aufnahme läuft: {t:.0f} / {self.a_par.dauer:.0f} s · "
+                                      f"Pegel {w['dbfs']:.1f} dBFS")
+                self.p_pegel.clear()
+                self.p_pegel.plot(self.a_pegel_t, self.a_pegel, pen=pg.mkPen("#d62728", width=2),
+                                  symbol="o", symbolSize=5)
+            elif not z.startswith("call ") and "MB" not in z:
+                self.haupt.log("  " + z)
+
+    def _aufnahme_fehler(self, fehler):
+        if fehler == QtCore.QProcess.FailedToStart:
+            self.haupt.log("hackrf_transfer konnte nicht gestartet werden.")
+            self._aufraeumen()
+
+    def _aufnahme_ende(self, code, _status):
+        pfad = self.a_pfad
+        try:
+            n = os.path.getsize(pfad) // 2
+        except OSError:
+            n = 0
+        self._aufraeumen()
+        dauer = n / self.a_par.fs
+        if self.a_abgebrochen:
+            self.a_status.setText(f"Abgebrochen nach {dauer:.1f} s – {pfad}")
+        elif code != 0 or n == 0:
+            self.a_status.setText(f"hackrf_transfer meldet Fehler {code}. HackRF angeschlossen, "
+                                  "PortaPack im HackRF-Modus?")
+            self.haupt.log(f"Aufnahme fehlgeschlagen (Code {code}).")
+            return
+        else:
+            self.a_status.setText(f"Fertig: {dauer:.1f} s in {pfad}")
+            self.a_fortschritt.setValue(1000)
+        self.haupt.log(f"Aufnahme gespeichert: {pfad} ({dauer:.1f} s)")
+        if n:
+            self.haupt.format.setCurrentText("int8")
+            self.haupt.datei.setText(pfad)
+            self.haupt.datei_geaendert()
+            self.start()
+
+    def _aufraeumen(self):
+        if self.proc is not None:
+            self.proc.deleteLater()
+        self.proc = None
+        self.a_knopf.setText("Aufnahme starten …")
+
+    # ---- Analyse einer vorhandenen Aufnahme
     def start(self):
         e = self.haupt.eingabe()
         if not e:
@@ -1013,6 +1184,9 @@ class Hauptfenster(QtWidgets.QMainWindow):
     def datei_geaendert(self):
         self.acq_dict = None
         pfad = self.datei.text().strip()
+        tr = getattr(self, "track_reiter", None)
+        if tr is not None and tr.quelle and tr.quelle != os.path.expanduser(pfad):
+            tr.spuren, tr.quelle = [], ""        # Spuren gehören zur alten Datei
         if pfad and os.path.isfile(os.path.expanduser(pfad)):
             self.log(f"Aufnahme: {pfad}")
             meta = os.path.expanduser(pfad) + ".json"
@@ -1070,6 +1244,7 @@ class Hauptfenster(QtWidgets.QMainWindow):
             "(GPL-3.0), siehe Datei LICENSE.</p>")
 
     def closeEvent(self, ev):
+        self.aufnahme_reiter.stoppe_aufnahme()
         self.einst.setValue("datei", self.datei.text())
         self.einst.setValue("format", self.format.currentText())
         self.einst.setValue("fs_mhz", self.fs.value())

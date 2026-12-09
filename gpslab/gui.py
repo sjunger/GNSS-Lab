@@ -102,8 +102,112 @@ def _legende(plot):
                           pen=pg.mkPen("#bbb"))
 
 
+class Grafik(pg.PlotWidget):
+    """PlotWidget, das sich per Doppelklick in einem großen Fenster öffnet.
+
+    Die Grafik selbst wandert in das Fenster (alle Kurven, Zoom und
+    Aktualisierungen bleiben erhalten) und kehrt beim Schließen an ihren
+    Platz zurück. Im großen Fenster sind die Schriften größer.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._gross = None
+        self.setToolTip("Doppelklick: groß anzeigen · Mausrad: zoomen · "
+                        "Rechtsklick: Ansicht zurücksetzen/exportieren")
+        self.scene().sigMouseClicked.connect(self._klick)
+
+    def sizeHint(self):
+        # fest, damit die Aufteilung nach dem Vergrößern nicht von der Szenengröße abhängt
+        return QtCore.QSize(400, 250)
+
+    def _klick(self, ev):
+        if ev.double() and ev.button() == QtCore.Qt.LeftButton:
+            ev.accept()
+            if self._gross is None:
+                self.vergroessern()
+            else:
+                self._gross.close()
+
+    def _schriften(self, faktor: Optional[float]) -> None:
+        """Schriften um faktor vergrößern; None stellt die gesicherten wieder her."""
+        pi = self.getPlotItem()
+        if faktor is None:
+            for name, (tick, label, auto) in self._alt["achsen"].items():
+                ax = pi.getAxis(name)
+                ax.setStyle(tickFont=tick)
+                ax.label.setFont(label)
+                ax.setStyle(autoExpandTextSpace=auto)
+            pi.titleLabel.setText(pi.titleLabel.text, size=self._alt["titel"])
+            return
+        self._alt = {"achsen": {}, "titel": pi.titleLabel.opts.get("size", "10pt")}
+        for name in ("left", "bottom", "right", "top"):
+            ax = pi.getAxis(name)
+            self._alt["achsen"][name] = (ax.style.get("tickFont"), QtGui.QFont(ax.label.font()),
+                                         ax.style.get("autoExpandTextSpace", True))
+            f = QtGui.QFont(ax.style.get("tickFont") or self.font())
+            f.setPointSizeF(f.pointSizeF() * faktor)
+            ax.setStyle(tickFont=f)
+            lf = QtGui.QFont(ax.label.font())
+            lf.setPointSizeF(lf.pointSizeF() * faktor)
+            ax.label.setFont(lf)
+        pi.titleLabel.setText(pi.titleLabel.text, size=f"{10 * faktor:.0f}pt")
+
+    def vergroessern(self) -> None:
+        eltern = self.parentWidget()
+        platzhalter = QtWidgets.QLabel("vergrößert – Fenster schließen oder doppelklicken")
+        platzhalter.setAlignment(QtCore.Qt.AlignCenter)
+        if isinstance(eltern, QtWidgets.QSplitter):
+            index = eltern.indexOf(self)
+            eltern.replaceWidget(index, platzhalter)
+
+            def zurueck():
+                eltern.replaceWidget(eltern.indexOf(platzhalter), self)
+        elif eltern is not None and eltern.layout() is not None:
+            lay = eltern.layout()
+            lay.replaceWidget(self, platzhalter)
+
+            def zurueck():
+                lay.replaceWidget(platzhalter, self)
+        else:
+            return
+        dlg = QtWidgets.QDialog(self.window())
+        dlg.setWindowTitle("GPS-Lab – " + (self.getPlotItem().titleLabel.text or "Grafik"))
+        dlg.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+        v = QtWidgets.QVBoxLayout(dlg)
+        v.addWidget(self)
+        hinweis = QtWidgets.QLabel("Doppelklick oder Esc schließt · Mausrad zoomt · "
+                                   "Rechtsklick → „View All“ setzt zurück, „Export…“ speichert")
+        v.addWidget(hinweis)
+        self._schriften(1.5)
+        vb = self.getPlotItem().getViewBox()
+        kopplung = vb.linkedView(vb.XAxis)
+        if kopplung is not None:
+            self.setXLink(None)               # eigene Achse, solange vergrößert
+        self.show()
+
+        def geschlossen(*_):
+            self._schriften(None)
+            self.setParent(None)
+            zurueck()
+            platzhalter.deleteLater()
+            self.show()
+            self._gross = None
+            if kopplung is not None:
+                self.setXLink(kopplung)
+            else:
+                self.getPlotItem().autoRange()
+
+        dlg.finished.connect(geschlossen)
+        self._gross = dlg
+        bild = QtGui.QGuiApplication.primaryScreen().availableGeometry()
+        dlg.resize(int(bild.width() * 0.85), int(bild.height() * 0.85))
+        dlg.show()
+        QtCore.QTimer.singleShot(0, self.getPlotItem().autoRange)
+
+
 def _plot(titel, x="", y=""):
-    w = pg.PlotWidget()
+    w = Grafik()
     w.setTitle(titel, size="10pt")
     w.setLabel("bottom", x)
     w.setLabel("left", y)

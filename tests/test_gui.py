@@ -62,6 +62,15 @@ def test_oberflaeche_alle_reiter(app, tmp_path):
     w.track_reiter.unterreiter.setCurrentIndex(1)
     w.track_reiter.tab.selectRow(2)
     app.processEvents()
+    # Grafik vergrößern und zurück an ihren Platz
+    g = w.track_reiter.p_cn0
+    eltern = g.parentWidget()
+    g.vergroessern()
+    app.processEvents()
+    assert g._gross is not None and g.window() is g._gross
+    g._gross.close()
+    app.processEvents()
+    assert g._gross is None and g.parentWidget() is eltern
     w.nav_reiter.start()
     _warte(app, w)
     kan = w.nav_reiter.kanaele

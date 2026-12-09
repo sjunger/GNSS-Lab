@@ -591,6 +591,91 @@ VDOP {z['dop']['vdop']:.1f}  TDOP {z['dop']['tdop']:.1f}
         plots.position(ls, z, fs, args.referenz, args.bild, args.plot)
 
 
+# --------------------------------------------------------------------------- live
+
+def _live_zeile(z: dict) -> str:
+    kan = " ".join(f"{k['prn']}{'*' if k['benutzt'] else ''}"
+                   f"({k['cn0']:.0f})" if k["cn0"] is not None else f"{k['prn']}(–)"
+                   for k in z["kanaele"])
+    teile = [f"{z['laufzeit_s']:6.1f} s"]
+    if z["pegel_dbfs"] is not None:
+        teile.append(f"{z['pegel_dbfs']:.0f} dBFS")
+    if z["auslastung"] is not None:
+        teile.append(f"Last {100 * z['auslastung']:.0f} %")
+    if z["verworfen_s"]:
+        teile.append(f"verworfen {z['verworfen_s']:.1f} s")
+    teile.append(f"Kanäle {kan or '–'}")
+    l = z["loesung"]
+    if l:
+        teile.append(f"{l['breite']:.6f}° {l['laenge']:.6f}° {l['hoehe']:.0f} m "
+                     f"{l['locator']} PDOP {l['dop']['pdop']:.1f} {l['utc'][11:19]} UTC")
+    elif z["hinweis"]:
+        teile.append(z["hinweis"])
+    return " | ".join(teile)
+
+
+def cmd_live(args):
+    import threading
+    from . import hackrf, live
+    from . import position as po
+    speicher = None if args.ohne_speicher else (args.speicher or live.standard_speicherpfad())
+    if args.datei:
+        _pruefe_datei(args.datei)
+        quelle = live.DateiQuelle(args.datei, args.fs, args.format, tempo=args.tempo)
+        if not args.speicher:
+            speicher = None          # Wiedergabe: Kaltstart, Zwischenspeicher unberührt
+        print(f"Wiedergabe von {args.datei} "
+              f"({'so schnell wie möglich' if args.tempo <= 0 else f'{args.tempo:g}× Echtzeit'})")
+    else:
+        par = hackrf.AufnahmeParameter(dauer=None, fs=args.fs, fc=args.fc, lna=args.lna,
+                                       vga=args.vga, verstaerker=args.verstaerker,
+                                       antennenspeisung=not args.ohne_antennenspeisung)
+        try:
+            quelle = live.HackRFQuelle(par, mitschnitt=args.mitschnitt)
+        except (FileNotFoundError, ValueError) as e:
+            sys.exit(str(e))
+        print("HackRF live (nur Empfang): " + " ".join(quelle.befehl))
+        if args.mitschnitt:
+            print(f"Rohdaten werden mitgeschnitten: {args.mitschnitt}")
+    lp = live.LiveParameter(fs=args.fs, intervall=args.intervall, maske_grad=args.maske,
+                            ionosphaere=not args.ohne_iono, troposphaere=not args.ohne_tropo,
+                            referenz=args.referenz or None, speicher=speicher,
+                            warte_auf_suche=bool(args.datei) and args.tempo <= 0)
+    print("Ephemeriden-Zwischenspeicher: " + (speicher or "aus"))
+    print("Strg+C beendet.\n")
+    emp = live.LiveEmpfaenger(quelle, lp, meldung=lambda t: print("  " + t))
+    stopp = threading.Event()
+    try:
+        z = emp.lauf(stopp, lambda z: None if z.get("beendet") else print(_live_zeile(z)),
+                     takt=args.takt, dauer=args.dauer)
+    except KeyboardInterrupt:
+        stopp.set()
+        print("\nAbgebrochen.")
+        z = emp.zustand()
+    if z.get("fehler"):
+        print(f"\nFehler der Quelle: {z['fehler']}")
+    print(f"\nLaufzeit {z['laufzeit_s']:.1f} s, Rechenlast "
+          f"{100 * emp.rechenzeit / max(z['laufzeit_s'], 1e-9):.0f} % eines Kerns, "
+          f"verworfen {z['verworfen_s']:.1f} s")
+    zz = z["zusammenfassung"]
+    if not zz:
+        print("Keine Position bestimmt. " + (z["hinweis"] or ""))
+        return
+    st = zz["streuung_m"]
+    print(f"Erste Position nach {z['erste_position_s']:.1f} s, {len(emp.loesungen)} Lösungen")
+    print(f"Position (Mittel der letzten {zz['epochen']} Lösungen): {zz['breite']:.6f}° "
+          f"{zz['laenge']:.6f}° Höhe {zz['hoehe']:.1f} m  Locator {zz['locator']}")
+    print(f"  Streuung Ost {st['ost']:.1f} m, Nord {st['nord']:.1f} m, Höhe {st['oben']:.1f} m, "
+          f"PDOP {zz['dop']['pdop']:.1f}, Zeit {zz['utc']}")
+    for p in zz.get("pruefung", []):
+        print(f"  {'✓' if p['ok'] else '✗'} {p['text']}")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(po.ergebnis_dict(list(emp.loesungen), zz, args.datei or "HackRF live",
+                                       list(emp.meldungen)), fh, indent=2, ensure_ascii=False)
+        print(f"Ergebnis gespeichert: {args.json}")
+
+
 # --------------------------------------------------------------------------- aufnahme
 
 def cmd_aufnahme(args):
@@ -669,6 +754,31 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Bias-Tee (3,3 V für aktive Antenne) ausschalten")
     p.add_argument("--ueberschreiben", action="store_true", help="vorhandene Datei ersetzen")
     p.set_defaults(func=cmd_aufnahme)
+
+    p = sub.add_parser("live", help="Stufe 5: Live-Betrieb mit dem HackRF (oder Wiedergabe)")
+    p.add_argument("--datei", help="statt HackRF eine Aufnahme wiedergeben")
+    p.add_argument("--tempo", type=float, default=1.0,
+                   help="Wiedergabe: 1 = Echtzeit, 0 = so schnell wie möglich (Standard 1)")
+    p.add_argument("--format", default="int8", help="Sampleformat der Datei (Standard int8)")
+    p.add_argument("--fs", type=_zahl, default=4e6, help="Abtastrate [Hz] (Standard 4e6)")
+    p.add_argument("--fc", type=_zahl, default=F_L1, help="Mittenfrequenz [Hz] (Standard L1)")
+    p.add_argument("--lna", type=int, default=32, help="LNA-Verstärkung (Standard 32)")
+    p.add_argument("--vga", type=int, default=30, help="VGA-Verstärkung (Standard 30)")
+    p.add_argument("--verstaerker", action="store_true", help="HF-Vorverstärker einschalten")
+    p.add_argument("--ohne-antennenspeisung", action="store_true", help="Bias-Tee ausschalten")
+    p.add_argument("--mitschnitt", metavar="BIN", help="Rohdaten nebenbei in eine Datei schreiben")
+    p.add_argument("--dauer", type=float, default=None, help="nach so vielen Sekunden beenden")
+    p.add_argument("--intervall", type=float, default=1.0, help="Position alle … s (Standard 1)")
+    p.add_argument("--maske", type=float, default=5.0, help="Elevationsmaske [°] (Standard 5)")
+    p.add_argument("--ohne-iono", action="store_true", help="ohne Ionosphärenkorrektur")
+    p.add_argument("--ohne-tropo", action="store_true", help="ohne Troposphärenkorrektur")
+    p.add_argument("--referenz", default="JO31jf", help="Locator für die Prüfung ('' = keine)")
+    p.add_argument("--speicher", metavar="JSON",
+                   help="Ephemeriden-Zwischenspeicher (Standard: Cache-Ordner; bei Wiedergabe aus)")
+    p.add_argument("--ohne-speicher", action="store_true", help="Zwischenspeicher nicht verwenden")
+    p.add_argument("--takt", type=float, default=1.0, help="Statuszeile alle … s (Standard 1)")
+    p.add_argument("--json", metavar="DATEI", help="Lösungen am Ende als JSON speichern")
+    p.set_defaults(func=cmd_live)
 
     p = sub.add_parser("synth", help="synthetische GPS-Aufnahme erzeugen (nur als Datei)")
     p.add_argument("ausgabe", help="Ausgabedatei (dazu wird AUSGABE.json mit Sollwerten geschrieben)")

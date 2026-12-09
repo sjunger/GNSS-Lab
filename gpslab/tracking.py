@@ -111,6 +111,7 @@ class TrackSpur:
     bitgrenze: Optional[int] = None    # Index der ersten Codeperiode eines Bits (mod 20)
     pll_ab_s: Optional[float] = None   # Zeitpunkt des Wechsels in den PLL-Betrieb
     korrekturen: int = 0               # Eingriffe des Falsch-Lock-Detektors
+    k0: int = 0                        # Index der ersten gespeicherten Codeperiode (Live)
 
     def __len__(self):
         return len(self.daten["ip"])
@@ -202,202 +203,291 @@ def bitgrenze_aus_wechseln(hist: np.ndarray) -> Optional[int]:
     return int(np.argmax(hist))
 
 
-def verfolge(path: str, start: KanalStart, par: TrackParameter) -> TrackSpur:
-    """Verfolgt einen Satelliten durch die Aufnahme (ein Kanal).
+class DatenVerloren(Exception):
+    """Die angeforderten Samples sind nicht mehr im Puffer (Live: Rechner zu langsam)."""
 
-    Ablauf: FLL (Einschwingen) -> FLL + Bitgrenzensuche -> PLL mit kohärenter
-    Integration über koh_ms innerhalb eines Navigationsbits.
+
+class Kanalverfolger:
+    """Ein Kanal als Zustandsmaschine: verarbeitet Codeperioden, solange Daten da sind.
+
+    Für Dateien wird einmal bis zum Ende verarbeitet; im Live-Betrieb wird
+    `weiter(ende)` immer wieder mit dem neuen Pufferende aufgerufen. Die
+    Regelschleifen behalten dabei ihren Zustand. Mit `fenster_ms` werden nur
+    die letzten Codeperioden gespeichert (begrenzter Speicher bei
+    unbegrenzter Laufzeit); `k0` ist dann der Index der ältesten.
+
+    Ablauf je Kanal: FLL (Einschwingen) -> FLL + Bitgrenzensuche -> PLL mit
+    kohärenter Integration über koh_ms innerhalb eines Navigationsbits.
     """
-    t_rechen = time.time()
-    fs = par.fs
-    if 20 % par.koh_ms:
-        raise ValueError("koh_ms muss 20 teilen (1, 2, 4, 5, 10, 20)")
-    leser = _Leser(path, par.fmt, int(par.block_s * fs))
-    ende = leser.total
-    if par.dauer is not None:
-        ende = min(ende, int(start.code_start_sample + par.dauer * fs))
 
-    # Code mit Rand, damit Early/Late über die Periodengrenze greifen können
-    rand = 2
-    code_ext = ca_code(start.prn)[np.arange(-rand, CODE_LEN + rand) % CODE_LEN]
-    halb = par.korrelatorabstand / 2
+    def __init__(self, quelle, start: KanalStart, par: TrackParameter,
+                 kapazitaet: int = 0, fenster_ms: Optional[int] = None):
+        if 20 % par.koh_ms:
+            raise ValueError("koh_ms muss 20 teilen (1, 2, 4, 5, 10, 20)")
+        self.start, self.par, self.fenster_ms = start, par, fenster_ms
+        self.kap = max(kapazitaet, (fenster_ms or 0) + 10000, 1000)
+        self.daten = {k: np.full(self.kap, np.nan, dtype=np.float64
+                                 if k in ("sample", "traegerphase") else np.float32)
+                      for k in FELDER}
+        self.k0 = 0                    # Index der ältesten gespeicherten Codeperiode
+        self.k = 0                     # Anzahl verarbeiteter Codeperioden
+        self.status = "verfolgt"
+        self.aktiv = True
+        self.bitgrenze: Optional[int] = None
+        self.pll_ab: Optional[float] = None
+        self.korrekturen = 0
+        self.rechenzeit = 0.0
+        self._lauf = self._schleife(quelle)
+        next(self._lauf)
 
-    n_max = max(0, int((ende - start.code_start_sample) / fs * 1000) + 5)
-    out = {k: np.full(n_max, np.nan, dtype=np.float64 if k in ("sample", "traegerphase")
-                      else np.float32) for k in FELDER}
+    @property
+    def prn(self) -> int:
+        return self.start.prn
 
-    # NCO-Zustand
-    f_traeger = start.doppler                     # Träger-NCO [Hz]
-    vel = start.doppler                           # Integrator der Trägerschleife [Hz]
-    f_code = F_CHIP * (1 + f_traeger / F_L1)      # Code-NCO [Chips/s]
-    pos = int(np.ceil(start.code_start_sample))
-    rem_code = (pos - start.code_start_sample) * f_code / fs   # Chips seit Chip 0
-    rem_traeger = 0.0                             # Trägerphase [Zyklen, mod 1]
-    traeger_acc = 0.0                             # aufsummierte ganze Zyklen
-    idx_cache = np.arange(int(fs / 1000 * 1.1) + 10, dtype=np.float64)
-    a2 = np.sqrt(2.0)
-    w0p = par.bn_pll / 0.53
+    def weiter(self, ende: int) -> None:
+        """Verarbeitet alle Codeperioden, die vollständig vor Sample `ende` liegen."""
+        if not self.aktiv:
+            return
+        t = time.time()
+        try:
+            self._lauf.send(ende)
+        except StopIteration:
+            self.aktiv = False
+        self.rechenzeit += time.time() - t
 
-    # Betriebsart
-    modus = MODUS_FLL
-    hist = np.zeros(20)
-    bitgrenze = None
-    pll_ab = None
-    p_vorher = None                               # letzter 1-ms-Prompt (FLL-Phase)
-    acc_e = acc_p = acc_l = 0j                    # Akkumulatoren (PLL-Phase)
-    acc_d = 0j                                    # Σ P_k·conj(P_k−1) innerhalb der Blöcke
-    fl_ms = 0                                     # ms im Falsch-Lock-Fenster
-    acc_vorher = None
-    korrekturen = 0
-    n_acc = 0
-    koh = 1
-    t_start = start.code_start_sample / fs
-    schwach_ms = 0
-    status = "verfolgt"
-    k = 0
+    def beende(self, status: Optional[str] = None) -> None:
+        if self.aktiv:
+            self._lauf.close()
+            self.aktiv = False
+        if status:
+            self.status = status
 
-    while k < n_max:
-        step = f_code / fs
-        blk = int(np.ceil((CODE_LEN - rem_code) / step))
-        if pos + blk > ende:
-            break
-        x = leser.get(pos, blk)
-        idx = idx_cache[:blk]
-        # Träger abmischen
-        phase = rem_traeger + (f_traeger / fs) * idx
-        bb = x * np.exp(-2j * np.pi * phase).astype(np.complex64)
-        # Korrelatoren Early / Prompt / Late
-        ph = rem_code + step * idx + rand
-        e = complex(bb @ code_ext[(ph + halb).astype(np.int64)])
-        p = complex(bb @ code_ext[ph.astype(np.int64)])
-        l_ = complex(bb @ code_ext[(ph - halb).astype(np.int64)])
+    def _platz(self) -> None:
+        """Speicher voll: im Fenster-Betrieb Älteste verwerfen, sonst vergrößern."""
+        n = self.k - self.k0
+        if self.fenster_ms:
+            weg = n - self.fenster_ms
+            for key, arr in self.daten.items():
+                arr[:n - weg] = arr[weg:n]
+                arr[n - weg:] = np.nan
+            self.k0 += weg
+        else:
+            self.kap *= 2
+            for key, arr in self.daten.items():
+                neu = np.full(self.kap, np.nan, dtype=arr.dtype)
+                neu[:n] = arr[:n]
+                self.daten[key] = neu
 
-        t_ms = out["sample"][k] = pos - rem_code / step
-        t_lauf = t_ms / fs - t_start
-        out["ie"][k], out["qe"][k] = e.real, e.imag
-        out["ip"][k], out["qp"][k] = p.real, p.imag
-        out["il"][k], out["ql"][k] = l_.real, l_.imag
-        out["f_traeger"][k] = f_traeger
-        out["f_code"][k] = f_code
-        out["traegerphase"][k] = traeger_acc + rem_traeger
-        out["modus"][k] = modus
+    def spur(self, kopie: bool = True) -> TrackSpur:
+        """Bisheriges Ergebnis als TrackSpur (Indizes relativ zu k0)."""
+        n = self.k - self.k0
+        daten = {key: (arr[:n].copy() if kopie else arr[:n]) for key, arr in self.daten.items()}
+        bg = None if self.bitgrenze is None else (self.bitgrenze - self.k0) % 20
+        return TrackSpur(prn=self.prn, fs=self.par.fs, daten=daten, status=self.status,
+                         rechenzeit=self.rechenzeit, start=self.start,
+                         einschwingzeit=self.par.einschwingzeit,
+                         lock_schwelle=self.par.lock_schwelle, bitgrenze=bg,
+                         pll_ab_s=self.pll_ab, korrekturen=self.korrekturen, k0=self.k0)
 
-        # NCOs weiterschalten
-        T1 = blk / fs
-        dphi = f_traeger * T1
-        traeger_acc += np.floor(rem_traeger + dphi)
-        rem_traeger = (rem_traeger + dphi) % 1.0
-        rem_code = rem_code + blk * step - CODE_LEN
-        pos += blk
+    def _schleife(self, quelle):
+        par, start = self.par, self.start
+        fs = par.fs
+        ende = yield
 
-        if modus == MODUS_FLL:
-            # ---- FLL mit 1 ms, parallel Statistik der Bitwechsel ----
-            e_fll = 0.0
-            if p_vorher is not None:
-                kreuz = p_vorher.real * p.imag - p_vorher.imag * p.real
-                punkt = p_vorher.real * p.real + p_vorher.imag * p.imag
-                if punkt != 0:
-                    e_fll = np.arctan(kreuz / punkt) / (2 * np.pi * T1)       # [Hz]
-                if t_lauf >= par.einschwingzeit and punkt < 0:
-                    hist[k % 20] += 1
-            p_vorher = p
-            ae, al = abs(e), abs(l_)
-            e_dll = (ae - al) / (ae + al) * (2 - par.korrelatorabstand) / 2 if ae + al else 0.0
-            bn_fll = par.bn_fll_start if t_lauf < par.einschwingzeit else par.bn_fll_bitsuche
-            vel += T1 * (bn_fll / 0.25) * e_fll           # FLL 1. Ordnung: Bn = w0/4
-            f_traeger = vel
-            f_code = F_CHIP * (1 + vel / F_L1) + 4 * par.bn_dll_start * e_dll
-            out["e_fll"][k], out["e_dll"][k] = e_fll, e_dll
-            # Bitgrenze bestimmen, sobald genug Statistik vorliegt
-            if t_lauf >= par.einschwingzeit + par.bitsuche_ms / 1000:
-                bitgrenze = bitgrenze_aus_wechseln(hist)
-                if bitgrenze is None and t_lauf >= par.einschwingzeit + par.bitsuche_max_ms / 1000:
-                    status = f"verloren nach {t_lauf:.1f} s (keine Bitgrenze – kein Signal?)"
-                    k += 1
-                    break
-                if bitgrenze is not None:
-                    koh = par.koh_ms
-                    modus = MODUS_PLL
-                    pll_ab = t_lauf
+        # Code mit Rand, damit Early/Late über die Periodengrenze greifen können
+        rand = 2
+        code_ext = ca_code(start.prn)[np.arange(-rand, CODE_LEN + rand) % CODE_LEN]
+        halb = par.korrelatorabstand / 2
+        out = self.daten
+
+        # NCO-Zustand
+        f_traeger = start.doppler                     # Träger-NCO [Hz]
+        vel = start.doppler                           # Integrator der Trägerschleife [Hz]
+        f_code = F_CHIP * (1 + f_traeger / F_L1)      # Code-NCO [Chips/s]
+        pos = int(np.ceil(start.code_start_sample))
+        rem_code = (pos - start.code_start_sample) * f_code / fs   # Chips seit Chip 0
+        rem_traeger = 0.0                             # Trägerphase [Zyklen, mod 1]
+        traeger_acc = 0.0                             # aufsummierte ganze Zyklen
+        idx_cache = np.arange(int(fs / 1000 * 1.1) + 10, dtype=np.float64)
+        a2 = np.sqrt(2.0)
+        w0p = par.bn_pll / 0.53
+
+        # Betriebsart
+        modus = MODUS_FLL
+        hist = np.zeros(20)
+        bitgrenze = None
+        p_vorher = None                               # letzter 1-ms-Prompt (FLL-Phase)
+        acc_e = acc_p = acc_l = 0j                    # Akkumulatoren (PLL-Phase)
+        acc_d = 0j                                    # Σ P_k·conj(P_k−1) innerhalb der Blöcke
+        fl_ms = 0                                     # ms im Falsch-Lock-Fenster
+        acc_vorher = None
+        n_acc = 0
+        koh = 1
+        t_start = start.code_start_sample / fs
+        schwach_ms = 0
+        k = 0
+
+        while True:
+            step = f_code / fs
+            blk = int(np.ceil((CODE_LEN - rem_code) / step))
+            while pos + blk > ende:
+                ende = yield
+                if ende is None:
+                    return
+            try:
+                x = quelle.get(pos, blk)
+            except DatenVerloren:
+                self.status = "verloren (Daten übersprungen – Rechner zu langsam?)"
+                return
+            if k - self.k0 >= self.kap:
+                self._platz()
+            i = k - self.k0
+            idx = idx_cache[:blk]
+            # Träger abmischen
+            phase = rem_traeger + (f_traeger / fs) * idx
+            bb = x * np.exp(-2j * np.pi * phase).astype(np.complex64)
+            # Korrelatoren Early / Prompt / Late
+            ph = rem_code + step * idx + rand
+            e = complex(bb @ code_ext[(ph + halb).astype(np.int64)])
+            p = complex(bb @ code_ext[ph.astype(np.int64)])
+            l_ = complex(bb @ code_ext[(ph - halb).astype(np.int64)])
+
+            t_ms = out["sample"][i] = pos - rem_code / step
+            t_lauf = t_ms / fs - t_start
+            out["ie"][i], out["qe"][i] = e.real, e.imag
+            out["ip"][i], out["qp"][i] = p.real, p.imag
+            out["il"][i], out["ql"][i] = l_.real, l_.imag
+            out["f_traeger"][i] = f_traeger
+            out["f_code"][i] = f_code
+            out["traegerphase"][i] = traeger_acc + rem_traeger
+            out["modus"][i] = modus
+
+            # NCOs weiterschalten
+            T1 = blk / fs
+            dphi = f_traeger * T1
+            traeger_acc += np.floor(rem_traeger + dphi)
+            rem_traeger = (rem_traeger + dphi) % 1.0
+            rem_code = rem_code + blk * step - CODE_LEN
+            pos += blk
+
+            if modus == MODUS_FLL:
+                # ---- FLL mit 1 ms, parallel Statistik der Bitwechsel ----
+                e_fll = 0.0
+                if p_vorher is not None:
+                    kreuz = p_vorher.real * p.imag - p_vorher.imag * p.real
+                    punkt = p_vorher.real * p.real + p_vorher.imag * p.imag
+                    if punkt != 0:
+                        e_fll = np.arctan(kreuz / punkt) / (2 * np.pi * T1)       # [Hz]
+                    if t_lauf >= par.einschwingzeit and punkt < 0:
+                        hist[k % 20] += 1
+                p_vorher = p
+                ae, al = abs(e), abs(l_)
+                e_dll = (ae - al) / (ae + al) * (2 - par.korrelatorabstand) / 2 if ae + al else 0.0
+                bn_fll = par.bn_fll_start if t_lauf < par.einschwingzeit else par.bn_fll_bitsuche
+                vel += T1 * (bn_fll / 0.25) * e_fll           # FLL 1. Ordnung: Bn = w0/4
+                f_traeger = vel
+                f_code = F_CHIP * (1 + vel / F_L1) + 4 * par.bn_dll_start * e_dll
+                out["e_fll"][i], out["e_dll"][i] = e_fll, e_dll
+                # Bitgrenze bestimmen, sobald genug Statistik vorliegt
+                if t_lauf >= par.einschwingzeit + par.bitsuche_ms / 1000:
+                    bitgrenze = bitgrenze_aus_wechseln(hist)
+                    if bitgrenze is None and t_lauf >= par.einschwingzeit + par.bitsuche_max_ms / 1000:
+                        self.status = f"verloren nach {t_lauf:.1f} s (keine Bitgrenze – kein Signal?)"
+                        self.k = k + 1
+                        return
+                    if bitgrenze is not None:
+                        self.bitgrenze = bitgrenze
+                        koh = par.koh_ms
+                        modus = MODUS_PLL
+                        self.pll_ab = t_lauf
+                        acc_e = acc_p = acc_l = 0j
+                        n_acc = 0
+            else:
+                # ---- PLL: kohärent über koh ms, Blöcke an der Bitgrenze ausgerichtet ----
+                if (k - bitgrenze) % koh == 0:
                     acc_e = acc_p = acc_l = 0j
                     n_acc = 0
-        else:
-            # ---- PLL: kohärent über koh ms, Blöcke an der Bitgrenze ausgerichtet ----
-            if (k - bitgrenze) % koh == 0:
-                acc_e = acc_p = acc_l = 0j
-                n_acc = 0
-            elif n_acc > 0:
-                # Phasenfortschritt von ms zu ms innerhalb desselben Bits (kein Bitwechsel)
-                acc_d += p * p_vorher.conjugate()
-            p_vorher = p
-            acc_e += e
-            acc_p += p
-            acc_l += l_
-            n_acc += 1
-            if (k + 1 - bitgrenze) % koh == 0 and n_acc == koh:
-                T = koh * T1
-                e_pll = np.arctan(acc_p.imag / acc_p.real) / (2 * np.pi) if acc_p.real else 0.0
-                # FLL-Stützung aus aufeinanderfolgenden Blöcken (rauscharm, aber bei
-                # ±1/(2T) = ±50 Hz mehrdeutig – dagegen hilft der Falsch-Lock-Detektor)
-                e_fll = 0.0
-                if acc_vorher is not None:
-                    kreuz = acc_vorher.real * acc_p.imag - acc_vorher.imag * acc_p.real
-                    punkt = acc_vorher.real * acc_p.real + acc_vorher.imag * acc_p.imag
-                    if punkt != 0:
-                        e_fll = np.arctan(kreuz / punkt) / (2 * np.pi * T)
-                acc_vorher = acc_p
-                ae, al = abs(acc_e), abs(acc_l)
-                e_dll = (ae - al) / (ae + al) * (2 - par.korrelatorabstand) / 2 if ae + al else 0.0
-                # PLL 2. Ordnung mit FLL-Stützung, DLL 1. Ordnung trägergestützt
-                vel += T * (w0p * w0p * e_pll + (par.bn_fll / 0.25) * e_fll)
-                f_traeger = vel + a2 * w0p * e_pll
-                f_code = F_CHIP * (1 + vel / F_L1) + 4 * par.bn_dll * e_dll
-                # Falsch-Lock-Detektor: Phasenschritte von ms zu ms innerhalb der Bits
-                # über ~200 ms mitteln – eindeutig bis ±500 Hz. Rastet die PLL auf einem
-                # Nebenmaximum ein (typisch ±50 Hz bei 10 ms), springt die Frequenz zurück.
-                fl_ms += koh
-                if fl_ms >= par.falschlock_ms:
-                    if acc_d != 0:
-                        f_fehler = float(np.angle(acc_d)) / (2 * np.pi * T1)
-                        if abs(f_fehler) > par.falschlock_hz:
-                            vel += f_fehler
-                            f_traeger += f_fehler
-                            korrekturen += 1
-                    acc_d = 0j
-                    fl_ms = 0
-                sl = slice(k + 1 - koh, k + 1)
-                out["e_pll"][sl], out["e_fll"][sl], out["e_dll"][sl] = e_pll, e_fll, e_dll
+                elif n_acc > 0:
+                    # Phasenfortschritt von ms zu ms innerhalb desselben Bits (kein Bitwechsel)
+                    acc_d += p * p_vorher.conjugate()
+                p_vorher = p
+                acc_e += e
+                acc_p += p
+                acc_l += l_
+                n_acc += 1
+                if (k + 1 - bitgrenze) % koh == 0 and n_acc == koh:
+                    T = koh * T1
+                    e_pll = np.arctan(acc_p.imag / acc_p.real) / (2 * np.pi) if acc_p.real else 0.0
+                    # FLL-Stützung aus aufeinanderfolgenden Blöcken (rauscharm, aber bei
+                    # ±1/(2T) = ±50 Hz mehrdeutig – dagegen hilft der Falsch-Lock-Detektor)
+                    e_fll = 0.0
+                    if acc_vorher is not None:
+                        kreuz = acc_vorher.real * acc_p.imag - acc_vorher.imag * acc_p.real
+                        punkt = acc_vorher.real * acc_p.real + acc_vorher.imag * acc_p.imag
+                        if punkt != 0:
+                            e_fll = np.arctan(kreuz / punkt) / (2 * np.pi * T)
+                    acc_vorher = acc_p
+                    ae, al = abs(acc_e), abs(acc_l)
+                    e_dll = (ae - al) / (ae + al) * (2 - par.korrelatorabstand) / 2 if ae + al else 0.0
+                    # PLL 2. Ordnung mit FLL-Stützung, DLL 1. Ordnung trägergestützt
+                    vel += T * (w0p * w0p * e_pll + (par.bn_fll / 0.25) * e_fll)
+                    f_traeger = vel + a2 * w0p * e_pll
+                    f_code = F_CHIP * (1 + vel / F_L1) + 4 * par.bn_dll * e_dll
+                    # Falsch-Lock-Detektor: Phasenschritte von ms zu ms innerhalb der Bits
+                    # über ~200 ms mitteln – eindeutig bis ±500 Hz. Rastet die PLL auf einem
+                    # Nebenmaximum ein (typisch ±50 Hz bei 10 ms), springt die Frequenz zurück.
+                    fl_ms += koh
+                    if fl_ms >= par.falschlock_ms:
+                        if acc_d != 0:
+                            f_fehler = float(np.angle(acc_d)) / (2 * np.pi * T1)
+                            if abs(f_fehler) > par.falschlock_hz:
+                                vel += f_fehler
+                                f_traeger += f_fehler
+                                self.korrekturen += 1
+                        acc_d = 0j
+                        fl_ms = 0
+                    sl = slice(i + 1 - koh, i + 1)
+                    out["e_pll"][sl], out["e_fll"][sl], out["e_dll"][sl] = e_pll, e_fll, e_dll
 
-        # Lock-Indikator (aus kohärenten Summen im PLL-Betrieb) und C/N0
-        lf = par.lock_fenster_ms
-        if (k + 1) % lf == 0 and modus == MODUS_PLL and out["modus"][k + 1 - lf] == MODUS_PLL:
-            kk = koh if (koh > 1) else 1
-            seg_i = out["ip"][k + 1 - lf:k + 1].reshape(-1, kk).sum(axis=1)
-            seg_q = out["qp"][k + 1 - lf:k + 1].reshape(-1, kk).sum(axis=1)
-            a = np.abs(seg_i).sum()
-            b = np.abs(seg_q).sum()
-            out["lock"][k + 1 - lf:k + 1] = (a * a - b * b) / (a * a + b * b)
-        cf = par.cn0_fenster_ms
-        if (k + 1) % cf == 0:
-            seg = out["ip"][k + 1 - cf:k + 1] + 1j * out["qp"][k + 1 - cf:k + 1]
-            cn0 = _cn0_momente(seg, 1e-3)
-            out["cn0"][k + 1 - cf:k + 1] = cn0
-            lock_jetzt = out["lock"][k]
-            schwach = (not np.isfinite(cn0) or cn0 < par.verlust_cn0 or
-                       (modus == MODUS_PLL and np.isfinite(lock_jetzt)
-                        and lock_jetzt < par.verlust_lock))
-            schwach_ms = schwach_ms + cf if schwach else 0
-            if schwach_ms >= par.verlust_dauer * 1000 and t_lauf > par.einschwingzeit:
-                status = f"verloren nach {t_lauf:.1f} s"
-                k += 1
-                break
-        k += 1
+            # Lock-Indikator (aus kohärenten Summen im PLL-Betrieb) und C/N0
+            lf = par.lock_fenster_ms
+            if (k + 1) % lf == 0 and modus == MODUS_PLL and i + 1 >= lf \
+                    and out["modus"][i + 1 - lf] == MODUS_PLL:
+                kk = koh if (koh > 1) else 1
+                seg_i = out["ip"][i + 1 - lf:i + 1].reshape(-1, kk).sum(axis=1)
+                seg_q = out["qp"][i + 1 - lf:i + 1].reshape(-1, kk).sum(axis=1)
+                a = np.abs(seg_i).sum()
+                b = np.abs(seg_q).sum()
+                out["lock"][i + 1 - lf:i + 1] = (a * a - b * b) / (a * a + b * b)
+            cf = par.cn0_fenster_ms
+            if (k + 1) % cf == 0 and i + 1 >= cf:
+                seg = out["ip"][i + 1 - cf:i + 1] + 1j * out["qp"][i + 1 - cf:i + 1]
+                cn0 = _cn0_momente(seg, 1e-3)
+                out["cn0"][i + 1 - cf:i + 1] = cn0
+                lock_jetzt = out["lock"][i]
+                schwach = (not np.isfinite(cn0) or cn0 < par.verlust_cn0 or
+                           (modus == MODUS_PLL and np.isfinite(lock_jetzt)
+                            and lock_jetzt < par.verlust_lock))
+                schwach_ms = schwach_ms + cf if schwach else 0
+                if schwach_ms >= par.verlust_dauer * 1000 and t_lauf > par.einschwingzeit:
+                    self.status = f"verloren nach {t_lauf:.1f} s"
+                    self.k = k + 1
+                    return
+            k += 1
+            self.k = k
 
-    daten = {key: arr[:k] for key, arr in out.items()}
-    return TrackSpur(prn=start.prn, fs=fs, daten=daten, status=status,
-                     rechenzeit=time.time() - t_rechen, start=start,
-                     einschwingzeit=par.einschwingzeit, lock_schwelle=par.lock_schwelle,
-                     bitgrenze=bitgrenze, pll_ab_s=pll_ab, korrekturen=korrekturen)
+
+def verfolge(path: str, start: KanalStart, par: TrackParameter) -> TrackSpur:
+    """Verfolgt einen Satelliten durch die Aufnahme (ein Kanal)."""
+    leser = _Leser(path, par.fmt, int(par.block_s * par.fs))
+    ende = leser.total
+    if par.dauer is not None:
+        ende = min(ende, int(start.code_start_sample + par.dauer * par.fs))
+    n_max = max(0, int((ende - start.code_start_sample) / par.fs * 1000) + 5)
+    v = Kanalverfolger(leser, start, par, kapazitaet=n_max)
+    v.weiter(ende)
+    v.beende()
+    return v.spur(kopie=False)
 
 
 def _verfolge_args(args):

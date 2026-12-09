@@ -32,7 +32,7 @@ INSTALLATIONSHINWEIS = (
 @dataclass
 class AufnahmeParameter:
     """Einstellungen einer Aufnahme (Standard wie die bisherigen Aufnahmen)."""
-    dauer: float = 60.0               # [s]
+    dauer: Optional[float] = 60.0     # [s]; None = bis zum Abbruch (Live-Betrieb)
     fs: float = 4e6                   # Abtastrate [Hz]
     fc: float = F_L1                  # Mittenfrequenz [Hz]
     lna: int = 32                     # -l: LNA-Verstärkung (ZF) [dB]
@@ -42,7 +42,7 @@ class AufnahmeParameter:
 
     @property
     def samples(self) -> int:
-        return int(round(self.dauer * self.fs))
+        return 0 if self.dauer is None else int(round(self.dauer * self.fs))
 
     @property
     def bytes(self) -> int:
@@ -66,21 +66,26 @@ def pruefe_nur_empfang(befehl: List[str]) -> None:
 
 
 def befehl(pfad: str, par: AufnahmeParameter, programm: Optional[str] = None) -> List[str]:
-    """Kommandozeile für hackrf_transfer (nur Empfang)."""
+    """Kommandozeile für hackrf_transfer (nur Empfang).
+
+    pfad "-" schreibt die Samples auf die Standardausgabe (Live-Betrieb),
+    par.dauer None nimmt ohne Längenbegrenzung auf.
+    """
     if par.lna not in LNA_STUFEN:
         raise ValueError(f"LNA-Verstärkung {par.lna} dB ungültig (0–40 in 8-dB-Schritten)")
     if par.vga not in VGA_STUFEN:
         raise ValueError(f"VGA-Verstärkung {par.vga} dB ungültig (0–62 in 2-dB-Schritten)")
     if not 2e6 <= par.fs <= 20e6:
         raise ValueError("Abtastrate muss zwischen 2 und 20 MS/s liegen")
-    if par.dauer <= 0:
+    if par.dauer is not None and par.dauer <= 0:
         raise ValueError("Dauer muss positiv sein")
     b = [programm or PROGRAMM, "-r", pfad,
          "-f", str(int(round(par.fc))), "-s", str(int(round(par.fs))),
          "-a", "1" if par.verstaerker else "0",
          "-l", str(par.lna), "-g", str(par.vga),
-         "-p", "1" if par.antennenspeisung else "0",
-         "-n", str(par.samples)]
+         "-p", "1" if par.antennenspeisung else "0"]
+    if par.dauer is not None:
+        b += ["-n", str(par.samples)]
     pruefe_nur_empfang(b)
     return b
 

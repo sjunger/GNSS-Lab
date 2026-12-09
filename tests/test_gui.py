@@ -74,6 +74,21 @@ def test_oberflaeche_alle_reiter(app, tmp_path):
     w.pos_reiter.start()                 # 3 s reichen nicht für Ephemeriden
     app.processEvents()
     assert "Keine Position" in w.pos_reiter.text.text()
+    # Live-Reiter: Wiedergabe so schnell wie möglich
+    lr = w.live_reiter
+    lr.quelle.setCurrentIndex(2)
+    lr.starte()
+    t = time.time()
+    while lr.arbeiter is not None and time.time() - t < 60:
+        app.processEvents()
+        time.sleep(0.01)
+    for _ in range(10):
+        app.processEvents()
+    assert lr.arbeiter is None and lr.knopf.text() == "Start"
+    assert lr.tabelle.rowCount() == 3
+    assert [lr.tabelle.item(i, 0).text() for i in range(3)] == ["4", "11", "22"]
+    assert "beendet" in lr.status.text() and "Noch keine Position" in lr.text.text()
+    assert "Satellitensuche" in w.protokoll.toPlainText()
     w.close()
     assert einst.value("datei") == datei
     # Neues Fenster: Navigation direkt – Suche und Tracking laufen automatisch vorher

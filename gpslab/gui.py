@@ -9,6 +9,7 @@ Die Oberfläche bedient dieselben Funktionen wie die Kommandozeile:
   Reiter "Tracking"         – Stufe 2, Tracking (gpslab track)
   Reiter "Navigation"       – Stufe 3, Navigationsnachricht (gpslab nav)
   Reiter "Position"         – Stufe 4, Positionsbestimmung (gpslab pos)
+  Reiter "Live"             – Stufe 5, Live-Betrieb mit dem HackRF (gpslab live)
 Rechenintensive Schritte laufen in einem Hintergrund-Thread.
 """
 
@@ -17,6 +18,8 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -36,6 +39,7 @@ from .acquisition import (AcqParameter, acquire, korrelation, nachsuche, samples
 from .konstanten import F_CHIP, F_L1
 from . import navigation as nav
 from . import hackrf
+from . import live
 from . import position as po
 from .tracking import (MODUS_PLL, TrackParameter, lade, speichere, starts_aus_acq,
                        verfolge_alle)
@@ -124,6 +128,29 @@ def _zelle(text, ausrichtung=QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter):
     it = QtWidgets.QTableWidgetItem(str(text))
     it.setTextAlignment(ausrichtung)
     return it
+
+
+def _himmel(hp, sats: dict):
+    """Himmelsansicht: sats = {PRN: (Azimut, Elevation, Farbe)}; Mitte = Zenit."""
+    hp.clear()
+    w = np.linspace(0, 2 * np.pi, 181)
+    for r in (30, 60, 90):
+        hp.plot(r * np.sin(w), r * np.cos(w), pen=pg.mkPen("#bbb"))
+    for a in range(0, 360, 45):
+        hp.plot([0, 90 * np.sin(np.radians(a))], [0, 90 * np.cos(np.radians(a))],
+                pen=pg.mkPen("#ddd"))
+    for txt, x, y in (("N", 0, 98), ("O", 98, 0), ("S", 0, -98), ("W", -98, 0)):
+        t = pg.TextItem(txt, color="#555", anchor=(0.5, 0.5))
+        t.setPos(x, y)
+        hp.addItem(t)
+    for p, (az, el, farbe) in sats.items():
+        r = 90 - max(el, 0.0)
+        x, y = r * np.sin(np.radians(az)), r * np.cos(np.radians(az))
+        hp.plot([x], [y], pen=None, symbol="o", symbolSize=24, symbolBrush=farbe, symbolPen=None)
+        t = pg.TextItem(str(p), color="w", anchor=(0.5, 0.5))
+        t.setPos(x, y)
+        hp.addItem(t)
+    hp.setRange(xRange=(-105, 105), yRange=(-105, 105))
 
 
 def _hinweis(text):
@@ -1161,28 +1188,9 @@ class PosReiter(QtWidgets.QWidget):
         self.haupt.log(f"Position: {z['breite']:.6f}° {z['laenge']:.6f}° {z['locator']}, "
                        f"Höhe {z['hoehe']:.0f} m, PDOP {d['pdop']:.1f}")
         # Himmelsansicht
-        hp = self.p_himmel
-        w = np.linspace(0, 2 * np.pi, 181)
-        for r in (30, 60, 90):
-            hp.plot(r * np.sin(w), r * np.cos(w), pen=pg.mkPen("#bbb"))
-        for a in range(0, 360, 45):
-            hp.plot([0, 90 * np.sin(np.radians(a))], [0, 90 * np.cos(np.radians(a))],
-                    pen=pg.mkPen("#ddd"))
-        for txt, x, y in (("N", 0, 98), ("O", 98, 0), ("S", 0, -98), ("W", -98, 0)):
-            t = pg.TextItem(txt, color="#555", anchor=(0.5, 0.5))
-            t.setPos(x, y)
-            hp.addItem(t)
         mitte = self.loesungen[len(self.loesungen) // 2]
-        for p, (az, el) in mitte.az_el.items():
-            r = 90 - el
-            x, y = r * np.sin(np.radians(az)), r * np.cos(np.radians(az))
-            farbe = "#1f77b4" if p in mitte.sats else "#d62728"
-            hp.plot([x], [y], pen=None, symbol="o", symbolSize=24, symbolBrush=farbe,
-                    symbolPen=None)
-            t = pg.TextItem(str(p), color="w", anchor=(0.5, 0.5))
-            t.setPos(x, y)
-            hp.addItem(t)
-        hp.setRange(xRange=(-105, 105), yRange=(-105, 105))
+        _himmel(self.p_himmel, {p: (az, el, "#1f77b4" if p in mitte.sats else "#d62728")
+                                for p, (az, el) in mitte.az_el.items()})
         # Wolke
         mittel = np.array(z["ecef"])
         r = po.enu_matrix(z["breite"], z["laenge"])
@@ -1214,6 +1222,258 @@ class PosReiter(QtWidgets.QWidget):
                 json.dump(po.ergebnis_dict(self.loesungen, self.zus, self.quelle, self.hinweise),
                           fh, indent=2, ensure_ascii=False)
             self.haupt.log(f"Gespeichert: {pfad}")
+
+
+# ---------------------------------------------------------------- Reiter: Live
+
+class LiveArbeiter(QtCore.QThread):
+    """Führt den Live-Empfänger in einem eigenen Thread aus."""
+    zustand = QtCore.Signal(object)
+
+    def __init__(self, empfaenger, eltern=None):
+        super().__init__(eltern)
+        self.emp = empfaenger
+        self.stopp = threading.Event()
+
+    def run(self):
+        try:
+            self.emp.lauf(self.stopp, self.zustand.emit, takt=0.5)
+        except Exception as e:                       # pragma: no cover - Anzeige
+            self.zustand.emit({"beendet": True, "fehler": f"{type(e).__name__}: {e}"})
+
+
+class LiveReiter(QtWidgets.QWidget):
+    QUELLEN = ("HackRF (live)", "Aufnahme wiedergeben – Echtzeit",
+               "Aufnahme wiedergeben – so schnell wie möglich")
+    SPALTEN = ("PRN", "Zustand", "C/N0 [dB-Hz]", "Doppler [Hz]", "Lock", "Subframes",
+               "Ephemeride", "Azimut", "Elevation", "Residuum [m]")
+
+    def __init__(self, haupt):
+        super().__init__()
+        self.haupt = haupt
+        self.arbeiter = None
+        einst = haupt.einst
+        lay = QtWidgets.QVBoxLayout(self)
+        kopf = QtWidgets.QHBoxLayout()
+        self.quelle = QtWidgets.QComboBox()
+        self.quelle.addItems(self.QUELLEN)
+        self.quelle.setCurrentIndex(int(einst.value("live/quelle", 0)))
+        self.mitschnitt = QtWidgets.QCheckBox("Rohdaten mitschneiden")
+        self.mitschnitt.setToolTip("schreibt die IQ-Daten nebenbei in eine Datei "
+                                   "(8 MB/s bei 4 MS/s), Ordner wie die gewählte Aufnahme")
+        self.speicher = QtWidgets.QCheckBox("Ephemeriden-Zwischenspeicher")
+        self.speicher.setChecked(einst.value("live/speicher", "true") in ("true", True))
+        self.speicher.setToolTip("Bahndaten speichern und beim nächsten Start verwenden "
+                                 "(gültig 2 h) – erste Position nach wenigen Sekunden.\n"
+                                 "Bei der Wiedergabe von Aufnahmen nicht verwendet.\n"
+                                 + live.standard_speicherpfad())
+        self.knopf = QtWidgets.QPushButton("Start")
+        self.knopf.setMinimumWidth(110)
+        self.knopf.clicked.connect(self.knopf_gedrueckt)
+        kopf.addWidget(QtWidgets.QLabel("Quelle"))
+        kopf.addWidget(self.quelle)
+        kopf.addWidget(self.mitschnitt)
+        kopf.addWidget(self.speicher)
+        kopf.addWidget(_hinweis(
+            "Live-Betrieb: Suche, Tracking, Navigationsdaten und Position laufen fortlaufend. "
+            "HackRF-Verstärkung wie im Reiter „1 · Aufnahme“; nur Empfang. Ohne gespeicherte "
+            "Ephemeriden dauert die erste Position 30–40 s."), 1)
+        kopf.addWidget(self.knopf)
+        lay.addLayout(kopf)
+        self.status = QtWidgets.QLabel("–")
+        lay.addWidget(self.status)
+
+        split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        links = QtWidgets.QWidget()
+        ll = QtWidgets.QVBoxLayout(links)
+        ll.setContentsMargins(0, 0, 0, 0)
+        self.text = QtWidgets.QLabel("Bereit.")
+        self.text.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.text.setWordWrap(True)
+        self.text.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
+        ll.addWidget(self.text, 1)
+        self.tabelle = QtWidgets.QTableWidget(0, len(self.SPALTEN))
+        self.tabelle.setHorizontalHeaderLabels(self.SPALTEN)
+        self.tabelle.verticalHeader().hide()
+        self.tabelle.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.tabelle.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        ll.addWidget(self.tabelle, 1)
+        split.addWidget(links)
+        rechts = QtWidgets.QWidget()
+        g = QtWidgets.QVBoxLayout(rechts)
+        g.setContentsMargins(0, 0, 0, 0)
+        self.p_himmel = _plot("Himmelsansicht (blau benutzt, grau ohne Ephemeride, rot verworfen)")
+        self.p_himmel.setAspectLocked(True)
+        self.p_himmel.hideAxis("bottom")
+        self.p_himmel.hideAxis("left")
+        self.p_himmel.showGrid(False, False)
+        self.p_wolke = _plot("Positionen relativ zum gleitenden Mittel", "Ost [m]", "Nord [m]")
+        self.p_wolke.setAspectLocked(True)
+        g.addWidget(self.p_himmel, 1)
+        g.addWidget(self.p_wolke, 1)
+        split.addWidget(rechts)
+        split.setSizes([800, 500])
+        lay.addWidget(split, 1)
+        _himmel(self.p_himmel, {})
+
+    # ---- Start/Stopp
+    def knopf_gedrueckt(self):
+        if self.arbeiter is not None:
+            self.stoppe()
+        else:
+            self.starte()
+
+    def starte(self, programm=None):
+        h = self.haupt
+        art = self.quelle.currentIndex()
+        h.einst.setValue("live/quelle", art)
+        h.einst.setValue("live/speicher", self.speicher.isChecked())
+        speicher = live.standard_speicherpfad() if self.speicher.isChecked() else None
+        try:
+            if art == 0:
+                par = h.aufnahme_reiter.aufnahme_parameter()
+                mit = None
+                if self.mitschnitt.isChecked():
+                    mit = str(h.vorschlag(time.strftime("gps_live_%Y%m%d_%H%M%S.bin")))
+                quelle = live.HackRFQuelle(par, mitschnitt=mit, programm=programm)
+                h.log("Live mit HackRF (nur Empfang): " + " ".join(quelle.befehl))
+                if mit:
+                    h.log(f"  Mitschnitt: {mit}")
+            else:
+                e = h.eingabe()
+                if e is None:
+                    return
+                quelle = live.DateiQuelle(e["datei"], e["fs"], e["format"],
+                                          tempo=1.0 if art == 1 else 0.0)
+                speicher = None
+                h.log(f"Live-Wiedergabe: {e['datei']}")
+        except (FileNotFoundError, ValueError) as ex:
+            QtWidgets.QMessageBox.warning(self, "GPS-Lab", str(ex))
+            return
+        lp = live.LiveParameter(fs=quelle.fs, speicher=speicher,
+                                referenz=h.pos_reiter.referenz.text().strip() or None,
+                                maske_grad=h.pos_reiter.maske.value(),
+                                ionosphaere=h.pos_reiter.iono.isChecked(),
+                                troposphaere=h.pos_reiter.tropo.isChecked(),
+                                warte_auf_suche=art == 2)
+        self.arbeiter = LiveArbeiter(live.LiveEmpfaenger(quelle, lp), self)
+        self.arbeiter.zustand.connect(self.zeige)
+        self.arbeiter.finished.connect(self._beendet)
+        self.knopf.setText("Stopp")
+        self.quelle.setEnabled(False)
+        self.text.setText("Läuft – Satellitensuche …")
+        self.arbeiter.start()
+
+    def stoppe(self, warten=False):
+        if self.arbeiter is not None:
+            self.arbeiter.stopp.set()
+            if warten:
+                self.arbeiter.wait(8000)
+
+    def _beendet(self):
+        self.arbeiter = None
+        self.knopf.setText("Start")
+        self.quelle.setEnabled(True)
+
+    # ---- Anzeige
+    def zeige(self, z: dict):
+        h = self.haupt
+        for m in z.get("meldungen", []):
+            h.log("  " + m.strip())
+        if z.get("fehler"):
+            h.log("FEHLER: " + z["fehler"])
+        if "laufzeit_s" not in z:
+            self.status.setText(z.get("fehler") or "beendet")
+            return
+        teile = [f"{z['quelle']}: {z['laufzeit_s']:.0f} s"]
+        if z["pegel_dbfs"] is not None:
+            teile.append(f"Pegel {z['pegel_dbfs']:.1f} dBFS")
+        if z["auslastung"] is not None:
+            teile.append(f"Rechenlast {100 * z['auslastung']:.0f} % eines Kerns")
+        if z["verworfen_s"] or z["luecken_s"]:
+            teile.append(f"<span style='color:#c0392b'>verworfen {z['verworfen_s']:.1f} s</span>")
+        if z["suche_laeuft"]:
+            teile.append("Satellitensuche läuft")
+        if z.get("beendet"):
+            teile.append("<b>beendet</b>")
+        self.status.setText(" · ".join(teile))
+
+        # Kanaltabelle
+        kan = z["kanaele"]
+        self.tabelle.setRowCount(len(kan))
+        for i, k in enumerate(kan):
+            werte = (str(k["prn"]), k["zustand"],
+                     "–" if k["cn0"] is None else f"{k['cn0']:.1f}",
+                     "–" if k["doppler"] is None else f"{k['doppler']:+.0f}",
+                     "–" if k["lock"] is None else f"{k['lock']:.2f}",
+                     str(k["subframes"]), k["ephemeride"] or "–",
+                     "–" if k["az"] is None else f"{k['az']:.0f}°",
+                     "–" if k["el"] is None else f"{k['el']:.0f}°",
+                     "–" if k["residuum"] is None else f"{k['residuum']:+.1f}")
+            for j, w in enumerate(werte):
+                it = QtWidgets.QTableWidgetItem(w)
+                if j != 1:
+                    it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+                if k["benutzt"]:
+                    it.setForeground(QtGui.QColor("#1a7f37"))
+                self.tabelle.setItem(i, j, it)
+
+        # Position
+        l, zz = z["loesung"], z["zusammenfassung"]
+        if l is None:
+            zeilen = ["<span style='font-size:14pt'>Noch keine Position</span>",
+                      z["hinweis"] or ""]
+        else:
+            d = l["dop"]
+            zeilen = [
+                f"<span style='font-size:15pt'><b>{l['breite']:.6f}° N &nbsp; "
+                f"{l['laenge']:.6f}° O</b></span>",
+                f"<span style='font-size:13pt'>Locator <b>{l['locator']}</b> &nbsp; Höhe "
+                f"{l['hoehe']:.0f} m &nbsp; <b>{l['utc'][11:19]} UTC</b></span>",
+                f"{len(l['satelliten'])} Satelliten ({', '.join(map(str, l['satelliten']))}) · "
+                f"PDOP {d['pdop']:.1f} · HDOP {d['hdop']:.1f} · Residuen {l['rms']:.1f} m",
+                f"Erste Position nach {z['erste_position_s']:.1f} s",
+            ]
+            if zz:
+                st = zz["streuung_m"]
+                zeilen.append(f"Mittel der letzten {zz['epochen']} Lösungen: {zz['breite']:.6f}° "
+                              f"{zz['laenge']:.6f}° {zz['locator']} · Streuung O/N/H "
+                              f"{st['ost']:.1f}/{st['nord']:.1f}/{st['oben']:.1f} m")
+                if zz.get("uhrdrift_ppm") is not None:
+                    zeilen.append(f"Empfängeruhr-Drift {zz['uhrdrift_ppm']:+.3f} ppm")
+                for p in zz.get("pruefung", []):
+                    farbe = "#1a7f37" if p["ok"] else "#c0392b"
+                    zeilen.append(f"<span style='color:{farbe}'>{'✓' if p['ok'] else '✗'}</span> "
+                                  f"{p['text']}")
+        self.text.setText("<br>".join(x for x in zeilen if x))
+
+        # Himmelsansicht
+        sats = {}
+        for k in kan:
+            if k["az"] is None:
+                continue
+            verworfen = l is not None and k["prn"] in l["verworfen"]
+            farbe = "#d62728" if verworfen else ("#1f77b4" if k["benutzt"] else "#999999")
+            sats[k["prn"]] = (k["az"], k["el"], farbe)
+        _himmel(self.p_himmel, sats)
+
+        # Positionswolke relativ zum gleitenden Mittel
+        self.p_wolke.clear()
+        if zz and z["punkte"]:
+            pkt = np.array(z["punkte"])
+            r = po.enu_matrix(zz["breite"], zz["laenge"])
+            enu = (pkt[:, :3] - np.array(zz["ecef"])) @ r.T
+            t = pkt[:, 3]
+            farben = [pg.intColor(int(255 * (x - t[0]) / max(t[-1] - t[0], 1e-9)), 300,
+                                  maxValue=200) for x in t]
+            self.p_wolke.addItem(pg.ScatterPlotItem(enu[:, 0], enu[:, 1], size=6, brush=farben,
+                                                    pen=None))
+            self.p_wolke.plot([enu[-1, 0]], [enu[-1, 1]], pen=None, symbol="o", symbolSize=12,
+                              symbolBrush=None, symbolPen=pg.mkPen("k", width=2))
+            self.p_wolke.plot([0], [0], pen=None, symbol="+", symbolSize=18,
+                              symbolPen=pg.mkPen("r", width=2))
+            weite = max(30.0, 1.2 * float(np.abs(enu[-120:, :2]).max()))
+            self.p_wolke.setRange(xRange=(-weite, weite), yRange=(-weite, weite))
 
 
 # ---------------------------------------------------------------- Testsignal-Dialog
@@ -1290,11 +1550,13 @@ class Hauptfenster(QtWidgets.QMainWindow):
         self.track_reiter = TrackReiter(self)
         self.nav_reiter = NavReiter(self)
         self.pos_reiter = PosReiter(self)
+        self.live_reiter = LiveReiter(self)
         self.reiter.addTab(self.aufnahme_reiter, "1 · Aufnahme")
         self.reiter.addTab(self.acq_reiter, "2 · Satellitensuche")
         self.reiter.addTab(self.track_reiter, "3 · Tracking")
         self.reiter.addTab(self.nav_reiter, "4 · Navigation")
         self.reiter.addTab(self.pos_reiter, "5 · Position")
+        self.reiter.addTab(self.live_reiter, "6 · Live")
 
         self.protokoll = QtWidgets.QPlainTextEdit()
         self.protokoll.setReadOnly(True)
@@ -1461,6 +1723,7 @@ class Hauptfenster(QtWidgets.QMainWindow):
 
     def closeEvent(self, ev):
         self.aufnahme_reiter.stoppe_aufnahme()
+        self.live_reiter.stoppe(warten=True)
         self.einst.setValue("datei", self.datei.text())
         self.einst.setValue("format", self.format.currentText())
         self.einst.setValue("fs_mhz", self.fs.value())

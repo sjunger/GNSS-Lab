@@ -721,6 +721,8 @@ VDOP {z['dop']['vdop']:.1f}  TDOP {z['dop']['tdop']:.1f}
     if z.get("velocity"):
         print(_velocity_text(z["velocity"], "  "))
     isb = [l.isb_m for l in sols if l.isb_m is not None]
+    if est is not None and est.lo_hz is not None:
+        print(f"  local oscillator off by {est.lo_hz:+.1f} Hz (code−carrier drift, corrected)")
     if isb:
         print(f"  GPS–Galileo bias (receiver, after GGTO): {np.mean(isb):+.1f} m "
               f"= {np.mean(isb) / 0.299792458:+.1f} ns, spread {np.std(isb):.1f} m")
@@ -887,6 +889,9 @@ def cmd_live(args):
     last = rx.solutions[-1]
     print(f"  satellites: {', '.join(po.sat_label(i) for i in last.sats)}"
           + (f", GPS–Galileo bias {last.isb_m:+.1f} m" if last.isb_m is not None else ""))
+    if rx.estimator.lo_hz is not None:
+        print(f"  HackRF local oscillator off by {rx.estimator.lo_hz:+.1f} Hz "
+              f"(code−carrier drift, corrected)")
     if zz.get("velocity"):
         print(_velocity_text(zz["velocity"], "  "))
     for p in zz.get("checks", []):

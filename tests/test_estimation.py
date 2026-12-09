@@ -212,3 +212,24 @@ def test_ekf_bridges_three_satellites():
     assert est.can_bridge(5000.0 + 59e3) and not est.can_bridge(5000.0 + 61e3)
     sol, _ = est.epoch(chans[:2], 6000.0, clock(6000.0), corr)
     assert sol is None
+
+
+def test_oscillator_error_estimated(moving):
+    """HackRF LO off by 11 Hz: carrier phase drifts against the code for all
+    satellites alike. The estimator finds the offset; smoothing then no
+    longer runs away and restarts."""
+    from dataclasses import replace
+    _, sz, rx, chans, r = moving
+    lo = 11.0
+    bad = [replace(k, carrier_phase=k.carrier_phase + lo * k.sample / sz.fs,
+                   f_carrier=k.f_carrier + lo) for k in chans]
+    est = es.Estimator(sz.fs, es.EstimatorParams(solver="ls"))
+    sols = po.positions(bad, sz.fs, 1.0, estimator=est)
+    assert est.lo_hz == pytest.approx(lo, abs=1.5)
+    assert est.hatch.resets == 0
+    drift = np.array([l.drift_mps for l in sols if l.drift_mps is not None]) / C * 1e6
+    assert drift[5:].mean() == pytest.approx(0.5, abs=0.01)
+    # without the estimate the smoothed ranges run away by λ·11 Hz ≈ 2 m/s
+    off = es.Estimator(sz.fs, es.EstimatorParams(solver="ls", lo_estimate=False))
+    po.positions(bad, sz.fs, 1.0, estimator=off)
+    assert off.hatch.resets > 0

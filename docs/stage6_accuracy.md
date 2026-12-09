@@ -159,3 +159,38 @@ antenna. It averages over time and bridges gaps. Against strong, clean
 synthetic signals it gains little over smoothing alone: the smoothed
 pseudoranges are already correlated in time, and the filter cannot average
 that error away any further.
+
+## Local oscillator error of the HackRF (found in the stage 6B live test)
+
+The HackRF tunes 1575.42 MHz with a synthesiser that does not hit the
+frequency exactly. In the live test of 10 December 2026 its oscillator was
+off by about 11 Hz. Carrier phase and code are affected differently:
+
+- the **carrier phase** contains the oscillator error: +11 cycles per second;
+- the **code** is timed by the sample clock and does not contain it.
+
+For every satellite, GPS and Galileo alike, code and carrier therefore
+drift apart by λ · 11 Hz ≈ 2.1 m/s. The measured drift was +1.95…+2.27 m/s
+on all 8 satellites, independent of their Doppler shift. The Hatch filter
+followed the carrier, ran 20 m away from the code within 10–20 s and
+restarted, each satellite at its own time. The Kalman filter then rejected
+the sawtooth (120 of 173 epochs had a rejected satellite). The earlier
+Doppler check had already shown the symptom as a "deviation from clock
+drift" of 0.006–0.011 ppm, which is 10–17 Hz.
+
+**Fix.** At every epoch the estimator computes the code-minus-carrier rate
+of each satellite, (Δp/λ + Δφ)/Δt in Hz. It takes the median over all
+satellites and averages it over 30 epochs. Hatch smoothing and Doppler
+rates are corrected with the result (`EstimatorParams.lo_estimate`, on by
+default). Since the offset is the same for all satellites, it cannot hide a
+real error of a single satellite.
+
+Same capture, before and after:
+
+| | Live (without) | Replay (with estimate) |
+|---|---|---|
+| Rejected satellite measurements | 120 | 2 |
+| Clock drift Doppler / code | 0.338 / 0.346 ppm | 0.345 / 0.344 ppm |
+| Spread of the last 30 solutions E/N/U | 2.8 / 1.5 / 4.7 m | 0.3 / 0.5 / 0.6 m |
+| PDOP | 8.7 | 3.9 |
+| Estimated oscillator error | – | about +11 Hz |

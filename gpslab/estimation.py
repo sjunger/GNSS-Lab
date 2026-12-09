@@ -76,6 +76,13 @@ class EstimatorParams:
     max_rate_residual: float = 5.0    # velocity LS outlier limit [m/s]
     reinit_m: float = 150.0           # filter ↔ snapshot distance that counts as divergence
     carrier_offset_hz: float = 0.0    # F_L1 − centre frequency of the recording
+    # The HackRF synthesiser does not hit the tuned frequency exactly: its local
+    # oscillator is off by some Hz (about 11 Hz measured). The carrier phase sees
+    # this, the code (sample clock) does not – code and carrier drift apart for all
+    # satellites alike. The estimator measures it as the median code-minus-carrier
+    # rate and corrects smoothing and Doppler with it.
+    lo_estimate: bool = True
+    lo_tau: float = 30.0              # averaging time of the estimate [epochs]
 
     @property
     def accel(self) -> float:
@@ -346,12 +353,42 @@ class Estimator:
         self.diverged = 0
         self.restarts = 0
         self.last_full: Optional[float] = None    # sample of the last epoch with ≥ 4 satellites
+        self.lo_hz: Optional[float] = None         # estimated local-oscillator error [Hz]
+        self._lo_n = 0
+        self._prev: Dict[int, Tuple[float, float, float]] = {}   # prn: (sample, p, phase)
         self.isb: Optional[float] = None          # GPS–Galileo bias [m], averaged over snapshots
         self._isb_n = 0
 
     def reset(self) -> None:
         self.initialized = False
         self.diverged = 0
+
+    def _update_lo(self, channels: Sequence[po.Channel], s: float, t_rx: float,
+                   max_gap: float) -> None:
+        """Common code-minus-carrier rate of all satellites -> oscillator error."""
+        rates = []
+        now = {}
+        for k in channels:
+            t, ph = k.t_sv(s), k.phase(s)
+            if t is None or ph is None:
+                continue
+            p = C * (t_rx - t)
+            now[k.prn] = (s, p, ph)
+            old = self._prev.get(k.prn)
+            if old is None or not 0 < s - old[0] <= max_gap:
+                continue
+            dt = (s - old[0]) / self.fs
+            # code change minus carrier change, in cycles per second
+            rates.append(((p - old[1]) / LAMBDA + (ph - old[2])) / dt
+                         - self.par.carrier_offset_hz)
+        self._prev = now
+        if len(rates) < 3:
+            return
+        r = float(np.median(rates))
+        if self.lo_hz is not None and abs(r - self.lo_hz) > 200.0:
+            return                                      # cycle slip or code jump
+        self._lo_n = min(self._lo_n + 1, int(self.par.lo_tau))
+        self.lo_hz = r if self.lo_hz is None else self.lo_hz + (r - self.lo_hz) / self._lo_n
 
     def can_bridge(self, s: float) -> bool:
         """True if a running filter may continue with only bridge_sats satellites at s."""
@@ -368,6 +405,10 @@ class Estimator:
         rates: Dict[int, float] = {}
         smooth: Dict[int, Tuple[float, bool, Optional[float]]] = {}
         max_gap = 3.0 * self.interval * self.fs
+        if par.lo_estimate:
+            self._update_lo(channels, s, t_rx, max_gap)
+        offset = par.carrier_offset_hz + (self.lo_hz or 0.0)
+        self.hatch.offset = offset
         for k in channels:
             t = k.t_sv(s)
             if t is None:
@@ -377,7 +418,7 @@ class Estimator:
             if par.velocity:
                 f = k.doppler(s, self.fs, par.doppler_half_s)
                 if f is not None:
-                    rates[k.prn] = f - par.carrier_offset_hz
+                    rates[k.prn] = f - offset
             if par.smoothing:
                 p, n = self.hatch.update(k.prn, s, C * (t_rx - t), k.phase(s), max_gap)
                 smooth[k.prn] = (t_rx - p / C, n > 1, k.cn0_at(s))

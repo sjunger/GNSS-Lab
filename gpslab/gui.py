@@ -235,8 +235,13 @@ def _cell(text, alignment=QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter):
     return it
 
 
+def _sat_name(k: dict) -> str:
+    """Name of a live channel: GPS PRN as number, Galileo as E11."""
+    return k.get("name", str(k["prn"])) if k.get("system") == "galileo" else str(k["prn"])
+
+
 def _sky(hp, sats: dict):
-    """Sky view: sats = {PRN: (azimuth, elevation, colour)}; centre = zenith."""
+    """Sky view: sats = {name: (azimuth, elevation, colour)}; centre = zenith."""
     hp.clear()
     w = np.linspace(0, 2 * np.pi, 181)
     for r in (30, 60, 90):
@@ -1419,8 +1424,10 @@ class LiveWorker(QtCore.QThread):
 class LiveTab(QtWidgets.QWidget):
     SOURCES = ("HackRF (live)", "Replay recording – real time",
                "Replay recording – as fast as possible")
-    COLUMNS = ("PRN", "State", "C/N0 [dB-Hz]", "Doppler [Hz]", "Lock", "Subframes",
-               "Ephemeris", "Azimuth", "Elevation", "Residual [m]")
+    COLUMNS = ("Satellite", "State", "C/N0 [dB-Hz]", "Doppler [Hz]", "Lock",
+               "Subframes/pages", "Ephemeris", "Azimuth", "Elevation", "Residual [m]")
+    SYSTEMS = (("GPS", ("gps",)), ("Galileo", ("galileo",)),
+               ("GPS + Galileo", ("gps", "galileo")))
     G_COLUMNS = ("Check", "Kind", "Now", "Highest", "Finding")
 
     def __init__(self, main):
@@ -1447,6 +1454,13 @@ class LiveTab(QtWidgets.QWidget):
         self.button.clicked.connect(self.button_pressed)
         head.addWidget(QtWidgets.QLabel("Source"))
         head.addWidget(self.source)
+        self.systems = QtWidgets.QComboBox()
+        self.systems.addItems([n for n, _ in self.SYSTEMS])
+        self.systems.setCurrentIndex(int(settings.value("live/systems", 0)))
+        self.systems.setToolTip("satellite systems: GPS L1 C/A, Galileo E1 (stage 6B) or both – "
+                                "both give more satellites and a better geometry; the "
+                                "receiver's GPS–Galileo bias is estimated")
+        head.addWidget(self.systems)
         self.guard_on = QtWidgets.QCheckBox("Guard")
         self.guard_on.setChecked(settings.value("live/guard", "true") in ("true", True))
         self.guard_on.setToolTip("jamming and spoofing guard: level, spectrum, C/N0, "
@@ -1524,6 +1538,7 @@ class LiveTab(QtWidgets.QWidget):
         m.settings.setValue("live/source", kind)
         m.settings.setValue("live/cache", self.cache.isChecked())
         m.settings.setValue("live/guard", self.guard_on.isChecked())
+        m.settings.setValue("live/systems", self.systems.currentIndex())
         cache = live.default_cache_path() if self.cache.isChecked() else None
         try:
             if kind == 0:
@@ -1553,6 +1568,7 @@ class LiveTab(QtWidgets.QWidget):
                              troposphere=m.pos_tab.tropo.isChecked(),
                              wait_for_search=kind == 2,
                              guard=self.guard_on.isChecked(),
+                             systems=self.SYSTEMS[self.systems.currentIndex()][1],
                              estimator=m.pos_tab.estimator_params(
                                  F_L1 - e["fc"] if kind and e else 0.0))
         self.worker = LiveWorker(live.LiveReceiver(source, lp), self)
@@ -1560,6 +1576,7 @@ class LiveTab(QtWidgets.QWidget):
         self.worker.finished.connect(self._finished)
         self.button.setText("Stop")
         self.source.setEnabled(False)
+        self.systems.setEnabled(False)
         self.text.setText("Running – satellite search …")
         self.worker.start()
 
@@ -1573,6 +1590,7 @@ class LiveTab(QtWidgets.QWidget):
         self.worker = None
         self.button.setText("Start")
         self.source.setEnabled(True)
+        self.systems.setEnabled(True)
 
     # ---- display
     def show_state(self, z: dict):
@@ -1603,7 +1621,7 @@ class LiveTab(QtWidgets.QWidget):
         chans = z["channels"]
         self.table.setRowCount(len(chans))
         for i, k in enumerate(chans):
-            values = (str(k["prn"]), k["state"],
+            values = (_sat_name(k), k["state"],
                       "–" if k["cn0"] is None else f"{k['cn0']:.1f}",
                       "–" if k["doppler"] is None else f"{k['doppler']:+.0f}",
                       "–" if k["lock"] is None else f"{k['lock']:.2f}",
@@ -1637,8 +1655,11 @@ class LiveTab(QtWidgets.QWidget):
                 f"{s['lat']:.6f}° N &nbsp; {s['lon']:.6f}° E</b></span>",
                 f"<span style='font-size:13pt'>Locator <b>{s['locator']}</b> &nbsp; height "
                 f"{s['height']:.0f} m &nbsp; <b>{s['time_utc']} UTC</b></span>",
-                f"{len(s['satellites'])} satellites ({', '.join(map(str, s['satellites']))}) · "
-                f"PDOP {d['pdop']:.1f} · HDOP {d['hdop']:.1f} · residuals {s['rms']:.1f} m",
+                f"{len(s['satellites'])} satellites "
+                f"({', '.join(s.get('names') or map(str, s['satellites']))}) · "
+                f"PDOP {d['pdop']:.1f} · HDOP {d['hdop']:.1f} · residuals {s['rms']:.1f} m"
+                + (f" · GPS–Galileo bias {s['isb_m']:+.1f} m" if s.get("isb_m") is not None
+                   else ""),
                 f"Speed <b>{s['speed']:.1f} m/s</b> ({3.6 * s['speed']:.0f} km/h)"
                 + (f" · clock drift {s['drift_ppm']:+.3f} ppm" if s.get("drift_ppm") is not None
                    else "") if s.get("speed") is not None else "",
@@ -1664,7 +1685,7 @@ class LiveTab(QtWidgets.QWidget):
                 continue
             rejected = s is not None and k["prn"] in s["rejected"]
             color = "#d62728" if rejected else ("#1f77b4" if k["used"] else "#999999")
-            sats[k["prn"]] = (k["az"], k["el"], color)
+            sats[_sat_name(k)] = (k["az"], k["el"], color)
         _sky(self.p_sky, sats)
 
         # position cloud relative to the moving mean

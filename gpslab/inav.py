@@ -395,7 +395,7 @@ def _assemble(ch: InavChannel) -> None:
         e["tgd"] = w5.get("bgd_e1e5b", 0.0)          # single frequency E1: BGD(E1, E5b)
         e["health"] = int(w5.get("e1b_hs", 0)) | int(w5.get("e1b_dvs", 0))
         e["mu"] = MU_GALILEO
-        e["week"] = ch.week
+        e["week"] = None if ch.week is None else ch.week + GST_WEEK_OFFSET   # GPS-week count
         e["system"] = "galileo"
         ch.ephemeris = e
     have = sorted(t for t in (1, 2, 3, 4) if words.get(("iod", t)))

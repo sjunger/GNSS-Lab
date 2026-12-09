@@ -111,3 +111,36 @@ def test_gui_all_tabs(app, tmp_path):
         _wait(app, w2)
     assert [k.prn for k in w2.nav_tab.channels] == [4, 11, 22]
     w2.close()
+
+
+def test_gui_live_gps_and_galileo(app, tmp_path):
+    """Live replay with GPS + Galileo: Galileo channels appear with their E names."""
+    from PySide6 import QtCore
+    from gpslab.gui import MainWindow
+    path = str(tmp_path / "mix.bin")
+    sz = Scenario(fs=4e6, ppm=0.5, seed=4, sats=[
+        SatSignal(prn=4, doppler=1200, code_phase=100, cn0=44),
+        SatSignal(prn=19, system="galileo", doppler=-1700, code_phase=2100.5, cn0=45)])
+    generate_file(path, sz, 3.0)
+    settings = QtCore.QSettings(str(tmp_path / "test.ini"), QtCore.QSettings.IniFormat)
+    w = MainWindow(settings)
+    w.file.setText(path)
+    w.file_changed()
+    lt = w.live_tab
+    lt.source.setCurrentIndex(2)
+    lt.systems.setCurrentIndex(2)                  # GPS + Galileo
+    lt.start()
+    assert not lt.systems.isEnabled()
+    t = time.time()
+    while lt.worker is not None and time.time() - t < 120:
+        app.processEvents()
+        time.sleep(0.01)
+    for _ in range(10):
+        app.processEvents()
+    assert lt.worker is None and lt.systems.isEnabled()
+    names = sorted(lt.table.item(i, 0).text() for i in range(lt.table.rowCount()))
+    assert names == ["4", "E19"]
+    log = w.log_view.toPlainText()
+    assert "satellite search GPS" in log and "satellite search Galileo" in log
+    assert settings.value("live/systems") == 2
+    w.close()

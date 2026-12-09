@@ -298,3 +298,52 @@ delivered a complete ephemeris, against all 4 Galileo satellites.
 gpslab track recording.bin --system both --npz tracks.npz
 gpslab pos recording.bin --tracks tracks.npz --system both
 ```
+
+## Live operation and user interface
+
+`gpslab live --system both` and the selector *GPS / Galileo / GPS + Galileo*
+in the live tab of the GUI run both systems at the same time.
+
+- **Search.** The searches for the two systems take turns. The Galileo
+  search (4 ms blocks, 125 Hz steps) is about four times as expensive as the
+  GPS search: on 36 PRNs it takes 3 s for 40 ms and 15 s for 200 ms. Once
+  GPS channels are running, Galileo needs fewer satellites of its own, so
+  the staged search usually stops after the 40 ms stage. The regular
+  re-search with 200 ms finds the rest.
+- **Renewed start values.** A search runs on older signal than the one that
+  is current when it finishes. GPS start values are carried forward over the
+  search time. For Galileo this is not good enough: a Doppler error of 60 Hz
+  over 18 s shifts the code by 0.7 chip. The BOC DLL then locks onto a side
+  peak, which gave a pseudorange error of +50…+85 m in the first real-time
+  test. Galileo satellites found more than 1 s ago are therefore searched
+  again before tracking starts. This search covers one PRN, ±250 Hz and the
+  latest 200 ms of the ring buffer, and takes a fraction of a second. A
+  satellite that is not confirmed there is skipped until the next search.
+- **Navigation data.** Every 2 s the stored window (36 s) is decoded. Pages
+  are kept by absolute code period, about 80 s in all. The ephemeris comes
+  from words 1–4 with the same IODnav. The GGTO comes from word 10 and the
+  time mark from words 0/5/6.
+- **C/N0 and validity.** The Galileo channel estimates C/N0 over blocks of
+  400 ms and writes the value backwards. The newest periods therefore have
+  no value yet. The live position uses an epoch 0.25 s before the end and
+  accepts these periods. Without this, every second epoch lost all Galileo
+  satellites.
+- **Guard.** C/N0, losses, position and ephemeris checks include Galileo.
+  The plausibility check uses an orbit radius of 29 600 km instead of
+  26 560 km. The double-peak search stays GPS-only.
+- **Ephemeris cache.** Galileo ephemerides are stored under their id
+  100 + PRN, with the week counted like GPS weeks.
+
+Real-time replay of the 60 s recording (`--speed 1`):
+
+| | Time |
+|---|---|
+| GPS search done, 3 satellites | 4.8 s |
+| Galileo search done, E11, E16, E25 | 7.9 s |
+| Galileo ephemerides complete | 33.9 s |
+| GPS ephemerides (3 satellites) | 40.8 s |
+| First position, 6 satellites, PDOP 4.1 | 40.8 s |
+| E36 added by the re-search | 52.3 s |
+
+Compute load: 40–50 % of one core for 4 GPS and 4 Galileo channels. GPS
+alone would not have given a position in these 60 s.

@@ -191,6 +191,12 @@ indicator below 0.3. In live operation the limit is 4 s, for files 2 s.
   week is remembered, the time of day is shown correctly even without the
   week.
 
+## Galileo
+
+With `--system both` (GUI: selector next to the source) the live receiver
+uses Galileo E1 as well – see
+[stage 6B](stage6_galileo.md#live-operation-and-user-interface).
+
 ## Limits
 
 * Live operation has been tried with replayed recordings and with the

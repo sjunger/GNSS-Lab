@@ -798,8 +798,10 @@ def _velocity_text(v: dict, indent: str = "") -> str:
 
 
 def _live_line(z: dict) -> str:
-    chans = " ".join(f"{k['prn']}{'*' if k['used'] else ''}"
-                     f"({k['cn0']:.0f})" if k["cn0"] is not None else f"{k['prn']}(–)"
+    def _n(k):
+        return k["name"] if k.get("system") == "galileo" else str(k["prn"])
+    chans = " ".join(f"{_n(k)}{'*' if k['used'] else ''}"
+                     f"({k['cn0']:.0f})" if k["cn0"] is not None else f"{_n(k)}(–)"
                      for k in z["channels"])
     parts = [f"{z['runtime_s']:6.1f} s"]
     if z["level_dbfs"] is not None:
@@ -853,7 +855,8 @@ def cmd_live(args):
                          reference=args.reference or None, cache=cache,
                          wait_for_search=bool(args.file) and args.speed <= 0,
                          guard=not args.no_guard,
-                         estimator=_estimator_params(args, _centre_offset(args)))
+                         estimator=_estimator_params(args, _centre_offset(args)),
+                         systems=("gps", "galileo") if args.system == "both" else (args.system,))
     print("Ephemeris cache: " + (cache or "off"))
     print("Ctrl+C stops.\n")
     rx = live.LiveReceiver(source, lp, message=lambda t: print("  " + t))
@@ -881,6 +884,9 @@ def cmd_live(args):
           f"{zz['lon']:.6f}° height {zz['height']:.1f} m  locator {zz['locator']}")
     print(f"  spread east {sp['east']:.1f} m, north {sp['north']:.1f} m, up {sp['up']:.1f} m, "
           f"PDOP {zz['dop']['pdop']:.1f}, time {zz['utc']}")
+    last = rx.solutions[-1]
+    print(f"  satellites: {', '.join(po.sat_label(i) for i in last.sats)}"
+          + (f", GPS–Galileo bias {last.isb_m:+.1f} m" if last.isb_m is not None else ""))
     if zz.get("velocity"):
         print(_velocity_text(zz["velocity"], "  "))
     for p in zz.get("checks", []):
@@ -1054,6 +1060,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-iono", action="store_true", help="without ionosphere correction")
     p.add_argument("--no-tropo", action="store_true", help="without troposphere correction")
     p.add_argument("--reference", default="JO31jf", help="locator for the check ('' = none)")
+    p.add_argument("--system", choices=("gps", "galileo", "both"), default="gps",
+                   help="satellite systems (default gps; both = GPS + Galileo, stage 6B)")
     p.add_argument("--cache", metavar="JSON",
                    help="ephemeris cache (default: cache folder; off for replay)")
     p.add_argument("--no-cache", action="store_true", help="do not use the cache")

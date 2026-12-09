@@ -46,15 +46,23 @@ import numpy as np
 from . import estimation as es
 from . import guard as gd
 from . import hackrf
+from . import inav
 from . import navigation as nv
 from . import position as po
 from .acquisition import samples_per_ms
 from .constants import F_L1, PRNS
 from .iq import get_format
 from .tracking import MODE_PLL, ChannelStart, ChannelTracker, DataLost, TrackParams
+from .galtracking import GalileoTracker
+from . import galileo as gal
 
 C = po.C
 EPH_VALID_S = 7200.0                 # use an ephemeris ±2 h around t_oe
+
+
+def sat_text(i: int) -> str:
+    """Satellite name in messages: 'PRN 5' for GPS, 'E11' for Galileo."""
+    return po.sat_label(i) if po.is_galileo(i) else f"PRN {i}"
 
 
 # ---------------------------------------------------------------------------
@@ -375,20 +383,25 @@ class EphemerisCache:
 # Satellite search in the background
 # ---------------------------------------------------------------------------
 def search_job(iq: np.ndarray, start: int, fs: float, prns: Sequence[int],
-               stages: Sequence[int], min_sats: int) -> dict:
+               stages: Sequence[int], min_sats: int, system: str = "gps") -> dict:
     """Searches in iq (runs in its own process). Stages: integration times [ms].
 
-    The next stage only runs if fewer than min_sats were found.
+    The next stage only runs if fewer than min_sats were found. Galileo uses
+    whole 4 ms code periods (at least 40 ms).
     """
     from .acquisition import AcqParams, acquire
     n = samples_per_ms(fs)
     t0 = time.time()
     best = None
     for ms in stages:
+        if system == "galileo":
+            ms = max(40, ms // 4 * 4)
         if iq.size < ms * n:
             continue
-        res = acquire(iq, AcqParams(fs=fs, ms=ms, prns=list(prns)), start_sample=start)
-        found = [{"prn": k.prn, "doppler": float(k.doppler),
+        par = gal.acq_params(fs, ms=ms, prns=list(prns)) if system == "galileo" else \
+            AcqParams(fs=fs, ms=ms, prns=list(prns))
+        res = acquire(iq, par, start_sample=start)
+        found = [{"prn": k.prn, "system": system, "doppler": float(k.doppler),
                   "code_start": float(start + k.code_phase_samples),
                   "cn0": float(k.cn0_dbhz), "ms": ms} for k in res.channels if k.ok]
         if best is None or len(found) > len(best):
@@ -396,7 +409,7 @@ def search_job(iq: np.ndarray, start: int, fs: float, prns: Sequence[int],
         if len(best) >= min_sats:
             break
     return {"found": best or [], "compute_time": time.time() - t0,
-            "stages": list(stages), "prns": len(prns)}
+            "stages": list(stages), "prns": len(prns), "system": system}
 
 
 # ---------------------------------------------------------------------------
@@ -428,12 +441,16 @@ class LiveParams:
     estimator: es.EstimatorParams = field(default_factory=es.EstimatorParams)
     # live: give up a channel only after 4 s of weakness (bridges short shadowing)
     track: TrackParams = field(default_factory=lambda: TrackParams(loss_duration=4.0))
+    systems: Sequence[str] = ("gps",)  # "gps", "galileo" (stage 6B) – searched in turn
+    isb: str = "auto"                  # GPS–Galileo receiver bias (see position.Corrections)
 
 
 @dataclass
 class LiveChannel:
     tracker: ChannelTracker
     begin: int                                     # start sample
+    sid: int = 0                                   # satellite id (Galileo: 100 + PRN)
+    pages: Dict[int, inav.Page] = field(default_factory=dict)   # Galileo: by absolute period
     subframes: Dict[int, nv.Subframe] = field(default_factory=dict)   # by TOW count
     time_mark: Optional[tuple] = None              # (absolute code period, transmit time)
     eph: Optional[dict] = None
@@ -443,7 +460,16 @@ class LiveChannel:
 
     @property
     def prn(self) -> int:
-        return self.tracker.prn
+        """Satellite id (GPS: PRN, Galileo: 100 + PRN)."""
+        return self.sid or self.tracker.prn
+
+    @property
+    def galileo(self) -> bool:
+        return self.tracker.SYSTEM == "galileo"
+
+    @property
+    def periods_per_s(self) -> int:
+        return 250 if self.galileo else 1000
 
 
 def _clock_text(second_of_week: float) -> str:
@@ -498,9 +524,11 @@ class LiveReceiver:
         self._new: List[str] = []
         self.compute_time = 0.0
         self._last = deque(maxlen=50)       # (signal time, compute time) for the load
+        self.ggto: Optional[dict] = None    # GST − GPS (Galileo word 10)
+        self._next_system = 0               # searches alternate between the systems
         if self.cached:
-            self.report(f"ephemerides from the cache: PRN "
-                        f"{', '.join(map(str, sorted(self.cached)))}")
+            self.report(f"ephemerides from the cache: "
+                        f"{', '.join(po.sat_label(i) for i in sorted(self.cached))}")
 
     # ---- helpers -----------------------------------------------------------
     def report(self, text: str) -> None:
@@ -559,8 +587,9 @@ class LiveReceiver:
             v = lc.tracker
             n = v.k - v.k0
             cn0 = v.data["cn0"][:n]
-            recent = cn0[-int(v.par.loss_duration * 1000):]
-            before = cn0[-12000:-int(v.par.loss_duration * 1000)]
+            per_s = lc.periods_per_s
+            recent = cn0[-int(v.par.loss_duration * per_s):]
+            before = cn0[-12 * per_s:-int(v.par.loss_duration * per_s)]
             parts = []
             for name, x in (("last", recent), ("before", before)):
                 x = x[np.isfinite(x)]
@@ -570,7 +599,7 @@ class LiveReceiver:
             info = ("C/N0 " + ", ".join(parts) + " dB-Hz") if parts else ""
             if level is not None:
                 info += f"; level {level:.1f} dBFS"
-            self.report(f"PRN {prn}: {lc.tracker.status}" + (f" ({info})" if info else ""))
+            self.report(f"{sat_text(prn)}: {lc.tracker.status}" + (f" ({info})" if info else ""))
             if self.guard:
                 self.guard.loss(self.ring.end / self.fs, prn)
             # search for lost satellites again soon
@@ -607,11 +636,14 @@ class LiveReceiver:
             iq, start = self.ring.latest(ms * samples_per_ms(self.fs))
             chans = []
             for prn in cn0:
+                if po.is_galileo(prn):
+                    continue                             # peak search: GPS C/A only
                 v = self.channels[prn].tracker
                 n = v.k - v.k0
                 chans.append((prn, float(v.data["f_carrier"][n - 1]),
                               float(v.data["sample"][n - 1])))
-            self._peaks = self._executor().submit(gd.peak_job, iq, start, self.fs, chans, ms)
+            if chans:
+                self._peaks = self._executor().submit(gd.peak_job, iq, start, self.fs, chans, ms)
             self.next_peaks = self.ring.end + int(g.par.peaks_every_s * self.fs)
 
     def _check_peaks(self, wait: bool = False) -> None:
@@ -645,43 +677,89 @@ class LiveReceiver:
             self._adopt(res)
         if self.ring.end < self.next_search or self._peaks is not None:
             return
-        free = [p for p in PRNS if p not in self.channels]
+        systems = list(self.par.systems) or ["gps"]
+        system = systems[self._next_system % len(systems)]
+        all_prns = gal.PRNS if system == "galileo" else PRNS
+        free = [p for p in all_prns if po.sat_id(system, p) not in self.channels]
         if not free or len(self.channels) >= self.par.max_channels:
+            self._next_system += 1
             self.next_search = self.ring.end + int(self.par.research_every_s * self.fs)
             return
-        stages = tuple(self.par.first_search_ms) if self.searches == 0 else (self.par.research_ms,)
+        first = self.searches < len(systems)
+        stages = tuple(self.par.first_search_ms) if first else (self.par.research_ms,)
+        if system == "galileo":
+            stages = tuple(max(40, m // 4 * 4) for m in stages)
         n = max(stages) * samples_per_ms(self.fs)
         if self.ring.end - int(0.1 * self.fs) < n:
             return                                    # not enough signal yet
         iq, start = self.ring.latest(n)
+        # satellites of the other system count too: stop the staged search earlier
+        others = sum(1 for lc in self.channels.values()
+                     if (lc.tracker.SYSTEM == "galileo") != (system == "galileo"))
+        min_sats = max(2, self.par.min_sats - others) if others else self.par.min_sats
         self._search = self._executor().submit(search_job, iq, start, self.fs, free, stages,
-                                               self.par.min_sats)
+                                               min_sats, system)
         self.searches += 1
-        self.report(f"satellite search ({'/'.join(map(str, stages))} ms, {len(free)} PRNs) "
-                    f"running …")
+        self._next_system += 1
+        name = "Galileo" if system == "galileo" else "GPS"
+        label = f"{name} " if len(systems) > 1 else ""
+        self.report(f"satellite search {label}({'/'.join(map(str, stages))} ms, "
+                    f"{len(free)} PRNs) running …")
         gap = self.par.research_every_s if len(self.channels) >= self.par.min_sats else 5.0
+        if len(systems) > 1 and first:
+            gap = 0.5                                 # search the other system right away
         self.next_search = self.ring.end + int(gap * self.fs)
 
     def _adopt(self, res: dict) -> None:
         new = []
         target = max(self.ring.begin, self.ring.end - int(0.2 * self.fs))
         for f in res["found"]:
-            if f["prn"] in self.channels or len(self.channels) >= self.par.max_channels:
+            system = f.get("system", "gps")
+            sid = po.sat_id(system, f["prn"])
+            if sid in self.channels or len(self.channels) >= self.par.max_channels:
                 continue
+            if system == "galileo" and (self.ring.end - f["code_start"]) / self.fs > 1.0:
+                # the search took long: Doppler error × search time shifts the code by
+                # tenths of a chip – enough for the BOC DLL to lock onto a side peak.
+                # A short search of this one satellite in the current signal renews it.
+                f = self._refresh(f)
+                if f is None:
+                    continue
             # advance the start value by whole code periods into the present
-            period = self.fs / 1000.0 / (1 + f["doppler"] / F_L1)
+            per_s = 250 if system == "galileo" else 1000
+            period = self.fs / per_s / (1 + f["doppler"] / F_L1)
             m = max(0, int(np.ceil((target - f["code_start"]) / period)))
-            start = ChannelStart(f["prn"], f["doppler"], f["code_start"] + m * period)
-            v = ChannelTracker(self.ring, start, self.par.track,
-                               window_ms=int(self.par.window_s * 1000))
+            start = ChannelStart(f["prn"], f["doppler"], f["code_start"] + m * period,
+                                 system=system)
+            cls = GalileoTracker if system == "galileo" else ChannelTracker
+            v = cls(self.ring, start, self.par.track,
+                    window_ms=int(self.par.window_s * per_s))
             v.advance(self.ring.end)
-            lc = LiveChannel(tracker=v, begin=int(start.code_start_sample),
+            lc = LiveChannel(tracker=v, begin=int(start.code_start_sample), sid=sid,
                              next_nav=self.ring.end + int(self.par.nav_every_s * self.fs))
-            self.channels[f["prn"]] = lc
-            self.lost.pop(f["prn"], None)
-            new.append(f"{f['prn']} ({f['cn0']:.0f} dB-Hz)")
+            self.channels[sid] = lc
+            self.lost.pop(sid, None)
+            name = po.sat_label(sid) if system == "galileo" else str(f["prn"])
+            new.append(f"{name} ({f['cn0']:.0f} dB-Hz)")
         self.report(f"search done ({res['compute_time']:.1f} s): "
                     + (("new " + ", ".join(new)) if new else "no new satellites"))
+
+    def _refresh(self, f: dict) -> Optional[dict]:
+        """Re-acquire one Galileo satellite in the latest 200 ms (±250 Hz around f)."""
+        from .acquisition import acquire
+        ms = 200
+        iq, start = self.ring.latest(ms * samples_per_ms(self.fs))
+        par = gal.acq_params(self.fs, ms=ms, prns=[f["prn"]], doppler_center=f["doppler"],
+                             doppler_max=250.0, doppler_step=62.5)
+        try:
+            k = acquire(iq, par, start_sample=start).channels[0]
+        except (ValueError, IndexError):
+            return None
+        if not k.ok:
+            self.report(f"E{f['prn']:02d}: not confirmed in the current signal – skipped")
+            return None
+        return {**f, "doppler": float(k.doppler), "code_start": float(start + k.code_phase_samples),
+                "cn0": float(k.cn0_dbhz)}
 
     # ---- navigation data ---------------------------------------------------
     def _navigation(self) -> None:
@@ -689,6 +767,9 @@ class LiveReceiver:
             if self.ring.end < lc.next_nav or lc.tracker.bit_boundary is None:
                 continue
             lc.next_nav = self.ring.end + int(self.par.nav_every_s * self.fs)
+            if lc.galileo:
+                self._navigation_galileo(lc)
+                continue
             tr = lc.tracker.track(copy=False)
             nk = nv.decode_channel(tr, self.source.reference_time)
             for sf in nk.subframes:
@@ -749,6 +830,59 @@ class LiveReceiver:
                     if self.par.cache:
                         self.cache.remember_iono(iono)
 
+    def _navigation_galileo(self, lc: LiveChannel) -> None:
+        """I/NAV: decode the stored window, collect pages, assemble the ephemeris."""
+        tr = lc.tracker.track(copy=False)
+        ch = inav.decode_channel(tr)
+        for p in ch.pages:
+            k = p.period + tr.k0
+            old = lc.pages.get(k)
+            if old is None or (p.crc_ok and not old.crc_ok):
+                lc.pages[k] = inav.Page(k, p.sample, p.word_type, p.fields, p.crc_ok,
+                                        p.quality, p.osnma)
+        for key in sorted(lc.pages)[:-40]:                   # about 80 s
+            del lc.pages[key]
+        acc = inav.InavChannel(prn=lc.tracker.prn, symbols=0,
+                               pages=[lc.pages[k] for k in sorted(lc.pages)])
+        inav._assign_time(acc)
+        inav._assemble(acc)
+        if acc.ggto and acc.ggto != self.ggto:
+            first = self.ggto is None
+            self.ggto = acc.ggto
+            if first:
+                self.report(f"GPS–Galileo time offset received ({po.sat_label(lc.prn)}: "
+                            f"{acc.ggto['a0g'] * 1e9:+.1f} ns)")
+        tm = acc.time_mark()
+        if tm is not None:
+            if lc.time_mark is None:
+                self.report(f"{po.sat_label(lc.prn)}: time mark from word "
+                            f"{next(p.word_type for p in acc.pages if p.period == tm['period'])}"
+                            f" (GST {tm['tow_s']:.0f} s)")
+            lc.time_mark = (tm["period"], tm["tow_s"])          # GST
+        if acc.week is not None:
+            lc.week = acc.week + inav.GST_WEEK_OFFSET
+        eph = acc.ephemeris
+        if eph is not None:
+            eph["week"] = lc.week or self._week()
+            if lc.eph is None or lc.eph_source != "received" or \
+                    lc.eph.get("iodnav") != eph.get("iodnav"):
+                lc.eph, lc.eph_source = eph, "received"
+                self.report(f"{po.sat_label(lc.prn)}: ephemeris received "
+                            f"(IODnav {eph.get('iodnav')})")
+                if self.guard:
+                    old = self.cached.get(lc.prn)
+                    if old is not None and abs(nv._time_diff(eph["toe"], old["toe"])) > \
+                            EPH_VALID_S:
+                        old = None
+                    self.guard.ephemeris(self.ring.end / self.fs, lc.prn, eph, old)
+                if self.par.cache:
+                    self.cache.remember(lc.prn, eph)
+        elif lc.eph is None and lc.prn in self.cached and lc.time_mark is not None:
+            e = self.cached[lc.prn]
+            if abs(nv._time_diff(lc.time_mark[1], e["toe"])) <= EPH_VALID_S:
+                lc.eph, lc.eph_source = e, "cache"
+                self.report(f"{po.sat_label(lc.prn)}: ephemeris from the cache")
+
     def _week(self) -> Optional[int]:
         """GPS week: once known, it is remembered (even if all channels are gone)."""
         for lc in self.channels.values():
@@ -777,17 +911,25 @@ class LiveReceiver:
             d = tr.data
             if len(d["sample"]) < 300:
                 continue
-            ok = (d["mode"] == MODE_PLL) & np.isfinite(d["cn0"])
+            # C/N0 is filled in blocks (Galileo: every 400 ms, backwards): the newest
+            # periods may still be empty
+            fresh = d["sample"] > d["sample"][-1] - 0.5 * self.fs
+            ok = (d["mode"] == MODE_PLL) & (np.isfinite(d["cn0"]) | fresh)
+            tow, period_s = lc.time_mark[1], 0.001
+            if lc.galileo:
+                tow -= po.ggto_s(self.ggto, tow)                 # GST -> GPS time
+                period_s = 0.004
             chans.append(po.Channel(lc.prn, lc.eph, d["sample"], ok, lc.time_mark[0] - tr.k0,
-                                    lc.time_mark[1], d["f_carrier"], d["carrier_phase"],
-                                    d["cn0"]))
+                                    tow, d["f_carrier"], d["carrier_phase"], d["cn0"],
+                                    period_s))
         self.pos_channels = chans
         s = min(k.sample[-1] for k in chans) - 0.25 * self.fs if chans else 0.0
         need = self.par.estimator.bridge_sats if self.estimator.can_bridge(s) else 4
         if len(chans) < need:
             self.note = (f"{len(chans)} of 4 satellites ready"
-                         + (f" – waiting for navigation data from PRN "
-                            f"{', '.join(map(str, sorted(without)))}" if without else ""))
+                         + (f" – waiting for navigation data from "
+                            f"{', '.join(sat_text(i) for i in sorted(without))}"
+                            if without else ""))
             return
         meas = [(k.prn, t) for k in chans if (t := k.t_sv(s)) is not None]
         if len(meas) < need:
@@ -796,7 +938,8 @@ class LiveReceiver:
         if self.t0 is None:
             self.t0 = max(t for _, t in meas) + 0.070 - s / self.fs
         corr = po.Corrections(ionosphere=self.par.ionosphere,
-                              troposphere=self.par.troposphere, iono_params=self.iono)
+                              troposphere=self.par.troposphere, iono_params=self.iono,
+                              isb=self.par.isb)
         sol, snapshot = self.estimator.epoch(chans, s, self.t0 + s / self.fs, corr,
                                              self.par.mask_deg)
         if sol is None:
@@ -828,9 +971,15 @@ class LiveReceiver:
         lock = lock[np.isfinite(lock)]
         if v.bit_boundary is None:
             t = (self.ring.end - lc.begin) / self.fs
-            state = "settling" if t < v.par.settle_time else "bit search"
+            state = "settling" if t < v.par.settle_time else \
+                ("secondary code search" if lc.galileo else "bit search")
         elif lc.eph is not None and lc.time_mark is not None:
             state = "ready"
+        elif lc.galileo:
+            have = {p.word_type for p in lc.pages.values() if p.crc_ok}
+            missing = [w for w in (1, 2, 3, 4) if w not in have]
+            state = ("ephemeris (missing word " + ",".join(map(str, missing)) + ")") \
+                if lc.pages else "PLL, searching page sync"
         elif lc.time_mark is not None:
             missing = sorted({1, 2, 3} - {sf.id for sf in lc.subframes.values() if sf.ok})
             state = "ephemeris (missing SF " + ",".join(map(str, missing)) + ")" if missing \
@@ -841,11 +990,11 @@ class LiveReceiver:
         if az_el is None and lc.eph is not None and last is not None:
             az_el = po.azimuth_elevation(last.ecef, po.satellite_position(lc.eph, last.t_gps))
         return {
-            "prn": lc.prn, "state": state,
+            "prn": lc.prn, "name": po.sat_label(lc.prn), "system": v.SYSTEM, "state": state,
             "cn0": float(cn0[-1]) if cn0.size else None,
             "doppler": float(d["f_carrier"][n - 1]) if n else None,
             "lock": float(lock[-1]) if lock.size else None,
-            "subframes": len(lc.subframes),
+            "subframes": len(lc.pages) if lc.galileo else len(lc.subframes),
             "ephemeris": lc.eph_source if lc.eph is not None else "",
             "az": az_el[0] if az_el else None, "el": az_el[1] if az_el else None,
             "used": bool(last and lc.prn in last.sats),
@@ -899,6 +1048,8 @@ class LiveReceiver:
                 "velocity_enu": None if last.velocity is None
                 else [float(v) for v in last.velocity_enu],
                 "drift_ppm": None if last.drift_mps is None else last.drift_mps / C * 1e6,
+                "names": [po.sat_label(i) for i in last.sats],
+                "isb_m": last.isb_m,
             }
             limit = last.sample - self.par.average_s * self.fs
             selection = [l for l in self.solutions if l.sample >= limit]

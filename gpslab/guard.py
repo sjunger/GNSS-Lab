@@ -58,6 +58,7 @@ CHECKS = (
 )
 
 R_ORBIT_M = 26_560e3           # orbit radius of the GPS satellites
+R_ORBIT_GAL_M = 29_600e3       # orbit radius of the Galileo satellites
 
 # These spoofing checks also trigger when a jammer corrupts the measurements.
 # If they only become suspicious after a jamming onset, they count as its
@@ -370,12 +371,14 @@ class Guard:
         """Check a new ephemeris: physically plausible? does it match the stored one?"""
         from . import position as po
         r = float(np.linalg.norm(po.satellite_position(eph, eph["toe"])))
-        if abs(r - R_ORBIT_M) > 500e3:
-            self._set(t, "ephemeris", 2, f"PRN {prn}: orbit radius {r / 1e3:.0f} km – impossible")
+        name = po.sat_label(prn) if po.is_galileo(prn) else f"PRN {prn}"
+        nominal = R_ORBIT_GAL_M if eph.get("system") == "galileo" else R_ORBIT_M
+        if abs(r - nominal) > 500e3:
+            self._set(t, "ephemeris", 2, f"{name}: orbit radius {r / 1e3:.0f} km – impossible")
             return
         if compare is None:
             if not self.p["ephemeris"].level:
-                self._set(t, "ephemeris", 0, f"plausible (last PRN {prn})")
+                self._set(t, "ephemeris", 0, f"plausible (last {name})")
             return
         # compare the satellite position from both data sets at the reference time
         tm = eph["toe"]
@@ -383,8 +386,8 @@ class Guard:
                                  - po.satellite_position(compare, tm)))
         st = _level(d, self.par.orbit_m)
         self._set(t, "ephemeris", st,
-                  f"PRN {prn}: deviates {d:.0f} m from the cache" if st else
-                  f"PRN {prn} matches the cache ({d:.0f} m)")
+                  f"{name}: deviates {d:.0f} m from the cache" if st else
+                  f"{name} matches the cache ({d:.0f} m)")
 
     # ---- overall picture ---------------------------------------------------
     def traffic_light(self) -> dict:

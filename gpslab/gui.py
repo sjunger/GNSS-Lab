@@ -153,10 +153,40 @@ def _himmel(hp, sats: dict):
     hp.setRange(xRange=(-105, 105), yRange=(-105, 105))
 
 
+def _dunkel() -> bool:
+    """Läuft die Oberfläche im dunklen Erscheinungsbild?"""
+    app = QtWidgets.QApplication.instance()
+    if app is None:
+        return False
+    return app.palette().color(QtGui.QPalette.Window).lightness() < 128
+
+
+# Zeilenfarben je Zustand: (Hintergrund, Schrift) für hell und dunkel
+_ZEILEN = {
+    "ok":     (("#dff3df", "#000000"), ("#1e4a2a", "#e8f5ea")),
+    "teil":   (("#fff6cc", "#000000"), ("#4d4318", "#fbf3d0")),
+    "fehler": (("#fde9d6", "#000000"), ("#5a3020", "#fbe6dc")),
+}
+_TEXT = {"gruen": ("#1a7f37", "#5fd07a"), "rot": ("#c0392b", "#ff7b6e"),
+         "grau": ("#555555", "#a8a8a8")}
+
+
+def _farbe(name: str) -> str:
+    """Textfarbe (gruen, rot, grau), passend zum hellen oder dunklen Erscheinungsbild."""
+    return _TEXT[name][1 if _dunkel() else 0]
+
+
+def _markiere(it, zustand: str) -> None:
+    """Färbt eine Tabellenzelle (ok, teil, fehler) – lesbar in hell und dunkel."""
+    hg, vg = _ZEILEN[zustand][1 if _dunkel() else 0]
+    it.setBackground(QtGui.QColor(hg))
+    it.setForeground(QtGui.QColor(vg))
+
+
 def _hinweis(text):
     lbl = QtWidgets.QLabel(text)
     lbl.setWordWrap(True)
-    lbl.setStyleSheet("color: #555;")
+    lbl.setStyleSheet(f"color: {_farbe('grau')};")
     return lbl
 
 
@@ -222,7 +252,7 @@ class AufnahmeReiter(QtWidgets.QWidget):
         self.a_status = QtWidgets.QLabel("Abtastrate und Mitte kommen aus der Zeile oben. "
                                          "Ziel: −35 … −15 dBFS ohne Clipping.")
         self.a_status.setWordWrap(True)
-        self.a_status.setStyleSheet("color: #555;")
+        self.a_status.setStyleSheet(f"color: {_farbe('grau')};")
         self.a_fortschritt = QtWidgets.QProgressBar()
         self.a_fortschritt.setRange(0, 1000)
         self.a_fortschritt.setTextVisible(False)
@@ -553,9 +583,9 @@ class AcqReiter(QtWidgets.QWidget):
                 it = _zelle(w, QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter if c in (1, 8)
                             else QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
                 if k.ok:
-                    it.setBackground(QtGui.QColor("#dff3df"))
+                    _markiere(it, "ok")
                 elif k.gefunden:
-                    it.setBackground(QtGui.QColor("#fde9d6"))
+                    _markiere(it, "fehler")
                 self.tab.setItem(r, c, it)
         if self.tab.rowCount():
             self.tab.selectRow(0)
@@ -759,7 +789,7 @@ class TrackReiter(QtWidgets.QWidget):
                 it = _zelle(w, QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter if c == 1
                             else QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
                 ok = sp.status == "verfolgt" and z.get("lock_anteil", 0) > 0.8
-                it.setBackground(QtGui.QColor("#dff3df" if ok else "#fde9d6"))
+                _markiere(it, "ok" if ok else "fehler")
                 self.tab.setItem(r, c, it)
         for p in (self.p_bits, self.p_cn0, self.p_dopp, self.p_lock):
             p.clear()
@@ -928,8 +958,7 @@ class NavReiter(QtWidgets.QWidget):
             for c, w in enumerate(werte):
                 it = _zelle(w, QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter if c in (1, 3, 6)
                             else QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-                farbe = "#dff3df" if k.ephemeride else ("#fff6cc" if k.subframes else "#fde9d6")
-                it.setBackground(QtGui.QColor(farbe))
+                _markiere(it, "ok" if k.ephemeride else ("teil" if k.subframes else "fehler"))
                 self.tab.setItem(r, c, it)
         self.zeichne()
         if self.tab.rowCount():
@@ -1181,7 +1210,7 @@ class PosReiter(QtWidgets.QWidget):
         if z.get("pruefung"):
             zeilen.append("<br><b>Plausibilität:</b>")
             for p in z["pruefung"]:
-                farbe = "#1a7f37" if p["ok"] else "#c0392b"
+                farbe = _farbe("gruen") if p["ok"] else _farbe("rot")
                 zeilen.append(f"<span style='color:{farbe}'>{'✓' if p['ok'] else '✗'}</span> "
                               f"{p['text']}")
         self.text.setText("<br>".join(x for x in zeilen if x))
@@ -1391,7 +1420,8 @@ class LiveReiter(QtWidgets.QWidget):
         if z["auslastung"] is not None:
             teile.append(f"Rechenlast {100 * z['auslastung']:.0f} % eines Kerns")
         if z["verworfen_s"] or z["luecken_s"]:
-            teile.append(f"<span style='color:#c0392b'>verworfen {z['verworfen_s']:.1f} s</span>")
+            rot = _farbe("rot")
+            teile.append(f"<span style='color:{rot}'>verworfen {z['verworfen_s']:.1f} s</span>")
         if z["suche_laeuft"]:
             teile.append("Satellitensuche läuft")
         if z.get("beendet"):
@@ -1415,7 +1445,7 @@ class LiveReiter(QtWidgets.QWidget):
                 if j != 1:
                     it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
                 if k["benutzt"]:
-                    it.setForeground(QtGui.QColor("#1a7f37"))
+                    it.setForeground(QtGui.QColor(_farbe("gruen")))
                 self.tabelle.setItem(i, j, it)
 
         # Position
@@ -1442,7 +1472,7 @@ class LiveReiter(QtWidgets.QWidget):
                 if zz.get("uhrdrift_ppm") is not None:
                     zeilen.append(f"Empfängeruhr-Drift {zz['uhrdrift_ppm']:+.3f} ppm")
                 for p in zz.get("pruefung", []):
-                    farbe = "#1a7f37" if p["ok"] else "#c0392b"
+                    farbe = _farbe("gruen") if p["ok"] else _farbe("rot")
                     zeilen.append(f"<span style='color:{farbe}'>{'✓' if p['ok'] else '✗'}</span> "
                                   f"{p['text']}")
         self.text.setText("<br>".join(x for x in zeilen if x))

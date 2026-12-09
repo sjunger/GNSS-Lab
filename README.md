@@ -24,7 +24,8 @@ automatically with synthetic data (inspired by the 40C3 talk
 | 5 | Live operation (continuous processing, position every second, ephemeris cache) | done | `gpslab live` → [docs](docs/stage5_live.md) |
 | 6A | Guard against jamming and spoofing | done | `gpslab guard` → [docs](docs/stage6_guard.md) |
 | 6C | Accuracy: Doppler velocity, carrier smoothing, Kalman filter | done | `gpslab pos`/`live --solver` → [docs](docs/stage6_accuracy.md) |
-| 6B, 6D | further extensions (Galileo E1, EGNOS) | later | |
+| 6B | Galileo E1 – step 1: codes and acquisition (tracking, I/NAV, position follow) | in progress | `gpslab acq --system galileo` → [docs](docs/stage6_galileo.md) |
+| 6D | further extensions (EGNOS) | later | |
 
 ## Installation
 
@@ -135,12 +136,13 @@ gpslab/
   live.py          stage 5: ring buffer, sources, background search, cache, live receiver
   guard.py         stage 6A: checks against jamming and spoofing, search for double peaks
   estimation.py    stage 6C: Doppler velocity, Hatch carrier smoothing, Kalman filter
+  galileo.py       stage 6B: Galileo E1 codes, BOC(1,1) replica, secondary code
   plots.py         plots for the command line (matplotlib)
   hackrf.py        recording via hackrf_transfer (receive only, transmit options blocked)
   cli.py           command line `gpslab`
   gui.py           user interface (PySide6 + pyqtgraph)
   desktop.py       desktop icons for macOS, Linux, Windows
-  resources/       app icon (PNG, ICO, ICNS)
+  resources/       app icon (PNG, ICO, ICNS), Galileo E1 code tables
 install.sh / install.bat, start.sh / start.bat
 tools/             helper scripts (e.g. generate the icon)
 tests/             pytest tests (synthetic data)

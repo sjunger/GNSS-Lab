@@ -29,7 +29,7 @@ gpslab-gui = "gpslab.gui:main"
 include = ["gpslab*"]
 
 [tool.setuptools.package-data]
-gpslab = ["resources/*.png", "resources/*.ico", "resources/*.icns"]
+gpslab = ["resources/*.png", "resources/*.ico", "resources/*.icns", "resources/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

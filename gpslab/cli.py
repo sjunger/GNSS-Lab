@@ -168,10 +168,13 @@ def cmd_synth(args):
         sz = random_scenario(args.count, fs=args.fs, ppm=args.ppm, seed=args.seed,
                              cn0_range=(args.cn0_min, args.cn0_max), level_dbfs=args.level)
     sz.dc = complex(args.dc, args.dc)
+    if args.galileo:
+        from .signalgen import random_galileo
+        sz.sats += random_galileo(args.galileo, seed=args.seed)
     if not args.locator:
         sz.jammers = args.jammer or []
     for sat in sz.sats:
-        if args.locator:
+        if args.locator or sat.system != "gps":
             continue                          # navigation data already matches the orbit
         if args.random_bits:
             sat.nav_tow_s = None
@@ -188,7 +191,8 @@ def cmd_synth(args):
               f"(week {args.week}, TOW {args.tow:g} s, example ephemerides)")
     print("   PRN   Doppler[Hz]   measured[Hz]   codephase[chips]   C/N0[dB-Hz]")
     for s in sz.sats:
-        print(f"   {s.prn:3d}   {s.doppler:+10.0f}   {sz.measured_doppler(s):+11.0f}   "
+        name = f"E{s.prn:02d}" if s.system == "galileo" else f"{s.prn:3d}"
+        print(f"   {name}   {s.doppler:+10.0f}   {sz.measured_doppler(s):+11.0f}   "
               f"{s.code_phase:16.2f}   {s.cn0:11.1f}"
               + (f"   from {s.start_s:g} s (spoofer)" if s.start_s or args.spoofer and s.cn0 ==
                  args.spoofer["cn0"] else ""))
@@ -211,8 +215,8 @@ def _prn_list(text: str):
             prns.update(range(int(a), int(b) + 1))
         elif part.strip():
             prns.add(int(part))
-    if not prns or min(prns) < 1 or max(prns) > 32:
-        raise argparse.ArgumentTypeError("PRNs 1–32, e.g. 1-32 or 3,7,12")
+    if not prns or min(prns) < 1 or max(prns) > 50:
+        raise argparse.ArgumentTypeError("PRNs 1–32 (GPS) or 1–50 (Galileo), e.g. 3,7,12")
     return sorted(prns)
 
 
@@ -221,13 +225,22 @@ def cmd_acq(args):
     from .iq import read_iq, sample_count
 
     _check_file(args.file)
+    gal = args.system == "galileo"
+    if args.prn and not gal and max(args.prn) > 32:
+        sys.exit("GPS PRNs are 1–32")
+    if args.ms is None:
+        args.ms = 40 if gal else 20
+    if gal and args.ms % 4:
+        sys.exit("Galileo: --ms must be a multiple of 4 (one code period is 4 ms)")
+    if args.refine and gal and args.refine % 4:
+        sys.exit("Galileo: --refine must be a multiple of 4")
     par = AcqParams(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
-                    doppler_step=args.step,
+                    doppler_step=args.step or (125.0 if gal else 250.0),
                     doppler_center=args.center + _centre_offset(args),
                     threshold=args.threshold, z_threshold=args.significance,
                     max_sat_doppler=args.max_sat_doppler,
                     max_ppm=args.max_ppm, code_doppler=not args.no_code_doppler,
-                    prns=args.prn)
+                    prns=args.prn or list(range(1, 37 if gal else 33)), system=args.system)
     n = samples_per_ms(args.fs)
     ms_read = max(args.ms, args.refine or 0)
     start = int(round(args.skip * args.fs / 1000))
@@ -243,7 +256,8 @@ def cmd_acq(args):
     print(f"  {args.ms * n} samples, RMS {rms:.1f} LSB ({20*np.log10(max(rms,1e-12)/fsc):.1f} dBFS)")
 
     n_dop = len(par.dopplers())
-    print(f"Searching PRN {_prn_text(par.prns)}, Doppler {par.doppler_center:+.0f} Hz ±"
+    print(f"Searching {'Galileo E1 (data + pilot, 4 ms blocks) ' if gal else ''}"
+          f"PRN {_prn_text(par.prns)}, Doppler {par.doppler_center:+.0f} Hz ±"
           f"{par.doppler_max/1000:g} kHz in {par.doppler_step:g} Hz steps ({n_dop} bins), "
           f"{par.ms} ms non-coherent …")
     res = acquire(iq, par, start_sample=start)
@@ -272,7 +286,8 @@ def cmd_acq(args):
         from . import plots
         prn = args.surface or (max(res.channels, key=lambda k: k.significance).prn)
         # recompute the correlation surface only for the chosen satellite (saves memory)
-        raw = correlate(iq, par.fs, par.ms, par.dopplers(), [prn], par.code_doppler, [prn])
+        raw = correlate(iq, par.fs, par.ms, par.dopplers(), [prn], par.code_doppler, [prn],
+                        period_ms=par.period_ms, replicas=par.replicas())
         res.surfaces[prn] = raw["surfaces"][prn]
         res.doppler_profile[prn] = raw["profile"][0]
         plots.acquisition(res, prn, args.save, args.plot)
@@ -283,6 +298,10 @@ def _prn_text(prns):
     if prns == list(range(prns[0], prns[-1] + 1)) and len(prns) > 2:
         return f"{prns[0]}–{prns[-1]}"
     return ",".join(map(str, prns))
+
+
+def _sat_name(res, prn: int) -> str:
+    return f"E{prn:02d}" if res.params.system == "galileo" else f"{prn:3d}"
 
 
 def _table(res):
@@ -296,12 +315,13 @@ def _table(res):
         st = k.status + (" (refined)" if k.refined else "")
         if k.note:
             st += f" – {k.note}"
-        print(f" {k.prn:3d}  {k.ratio:9.2f}  {k.significance:7.1f}  {k.snr_db:7.1f}  {cn0}  "
+        print(f" {_sat_name(res, k.prn)}  {k.ratio:9.2f}  {k.significance:7.1f}  {k.snr_db:7.1f}  {cn0}  "
               f"{k.doppler:+13.0f} Hz  {sd}  {k.code_phase_chips:16.2f}  {st}")
     print()
     found = res.found()
     if found:
-        print(f"Found: {len(found)} satellites: {', '.join(str(k.prn) for k in found)}")
+        print(f"Found: {len(found)} satellites: "
+              f"{', '.join(_sat_name(res, k.prn).strip() for k in found)}")
         if res.offset_hz is not None:
             print(f"Common frequency offset (receiver oscillator): {res.offset_hz:+.0f} Hz "
                   f"≈ {res.offset_ppm:+.2f} ppm"
@@ -311,7 +331,9 @@ def _table(res):
               "exact only with the position solution.")
         print(f"  Found means: peak/side peak ≥ {res.params.threshold:g} or "
               f"significance ≥ {res.params.z_threshold:g} σ.")
-        print("  * C/N0 from the acquisition: rough estimate (rather 1–2 dB too low).")
+        print("  * C/N0 from the acquisition: rough estimate (rather 1–2 dB too low"
+              + ("; Galileo 2–3 dB: narrow BOC peak between samples)." if
+                 res.params.system == "galileo" else ")."))
     else:
         print("No satellites found above the threshold.")
         print("Tips: antenna with a clear view of the sky, bias tee on (-p 1)?, "
@@ -337,15 +359,19 @@ def _truth_comparison(args, res):
           + (f"{res.offset_hz:+.0f} Hz" if res.offset_hz is not None else "–"))
     print("   PRN   C/N0 true   found   ΔDoppler[Hz]   Δcodephase[chips]")
     true_prns = set()
+    system = res.params.system
+    code_len = 4092 if system == "galileo" else 1023
     for s in sats:
+        if s.get("system", "gps") != system:
+            continue
         true_prns.add(s["prn"])
         if s["prn"] not in [k.prn for k in res.channels]:
             continue
         k = res.channel(s["prn"])
         start_chips = res.start_sample * 1.023e6 / res.params.fs
         # advance the expected code phase to the start sample of the search window
-        cp_true = (s["code_phase"] - start_chips * (1 + s["measured_doppler"] / F_L1)) % 1023
-        dcp = (k.code_phase_chips - cp_true + 511.5) % 1023 - 511.5
+        cp_true = (s["code_phase"] - start_chips * (1 + s["measured_doppler"] / F_L1)) % code_len
+        dcp = (k.code_phase_chips - cp_true + code_len / 2) % code_len - code_len / 2
         print(f"   {s['prn']:3d}   {s['cn0']:9.1f}   {'yes' if k.ok else 'NO':>5}   "
               f"{k.doppler - s['measured_doppler']:+12.1f}   {dcp:+17.3f}")
     false = [k.prn for k in res.found() if k.prn not in true_prns]
@@ -983,6 +1009,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="satellite PRN[:DOPPLER[:CODEPHASE[:CN0]]], can be repeated; "
                         "without it a random constellation")
     p.add_argument("--count", type=int, default=8, help="number of random satellites (default 8)")
+    p.add_argument("--galileo", type=int, default=0, metavar="N",
+                   help="add N random Galileo E1 satellites (stage 6B; random data symbols)")
     p.add_argument("--cn0-min", type=float, default=38.0, help="min. random C/N0 [dB-Hz]")
     p.add_argument("--cn0-max", type=float, default=50.0, help="max. random C/N0 [dB-Hz]")
     p.add_argument("--tow", type=float, default=300628.0,
@@ -1004,13 +1032,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("acq", help="stage 1: satellite search (acquisition)")
     _common_input(p)
-    p.add_argument("--ms", type=int, default=20,
-                   help="number of 1 ms blocks, summed non-coherently (default 20)")
+    p.add_argument("--system", choices=("gps", "galileo"), default="gps",
+                   help="gps (C/A) or galileo (E1, stage 6B) – default gps")
+    p.add_argument("--ms", type=int, default=None,
+                   help="integration [ms], code periods summed non-coherently "
+                        "(default 20 for GPS, 40 for Galileo)")
     p.add_argument("--skip", type=float, default=100,
                    help="skip at the beginning [ms] – settling (default 100)")
     p.add_argument("--doppler", type=_number, default=10000,
                    help="Doppler search range ± [Hz] (default 10k for a TCXO; without TCXO 40k)")
-    p.add_argument("--step", type=_number, default=250, help="Doppler step [Hz] (default 250)")
+    p.add_argument("--step", type=_number, default=None,
+                   help="Doppler step [Hz] (default 250 for GPS, 125 for Galileo)")
     p.add_argument("--center", type=_number, default=0.0,
                    help="centre of the search range [Hz] (default 0)")
     p.add_argument("--threshold", type=float, default=2.0,
@@ -1022,8 +1054,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="plausibility limit sat Doppler ± [Hz] (default 6000)")
     p.add_argument("--max-ppm", type=float, default=5.0,
                    help="plausibility limit crystal offset [ppm] (default 5 for a TCXO)")
-    p.add_argument("--prn", type=_prn_list, default=list(range(1, 33)),
-                   help="PRN selection, e.g. 1-32 or 3,7,12 (default all)")
+    p.add_argument("--prn", type=_prn_list, default=None,
+                   help="PRN selection, e.g. 1-32 or 3,7,12 (default all: GPS 1-32, "
+                        "Galileo 1-36)")
     p.add_argument("--refine", type=int, metavar="MS", default=0,
                    help="second pass for PRNs not found, with MS ms in a narrow window "
                         "around the offset (e.g. 80)")

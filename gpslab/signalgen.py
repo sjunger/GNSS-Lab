@@ -1,4 +1,4 @@
-"""Synthetic GPS L1 C/A signal generator (file only, never transmitted).
+"""Synthetic GPS L1 C/A and Galileo E1 signal generator (file only, never transmitted).
 
 Produces complex baseband samples as an SDR would deliver them after mixing
 down to 0 Hz – including the typical imperfections of a HackRF One:
@@ -9,6 +9,8 @@ down to 0 Hz – including the typical imperfections of a HackRF One:
     as a real navigation message with parity, TOW and example ephemerides
   * receiver crystal offset in ppm – affects mixing frequency AND sample rate
   * white Gaussian noise, level in dBFS, int8 quantisation, DC offset
+  * Galileo E1 satellites (stage 6B): E1-B data and E1-C pilot with BOC(1,1)
+    subcarrier and secondary code; data symbols random for now
   * jammers (continuous wave or noise, time-limited) and time-limited
     satellite signals – for re-creating jamming and spoofing scenarios for
     the guard (stage 6) as files
@@ -56,6 +58,9 @@ class SatSignal:
     seed: Optional[int] = None     # for random navigation bits
     start_s: float = 0.0           # signal only from this time on [s] (e.g. spoofer)
     end_s: Optional[float] = None  # signal only until this time [s]
+    system: str = "gps"            # "gps" (C/A) or "galileo" (E1-B/C, BOC(1,1), stage 6B);
+                                   # Galileo: code_phase in chips of the 4092-chip code,
+                                   # random E1-B symbols (250/s), pilot with secondary code
 
 
 @dataclass
@@ -113,6 +118,15 @@ class Generator:
         n_bits = int(np.ceil(duration * BITRATE * 1.01)) + 3
         self.bits = []
         for s in sz.sats:
+            if s.system == "galileo":
+                from .galileo import SYMBOL_RATE
+                r = np.random.default_rng(s.seed if s.seed is not None else
+                                          (None if sz.seed is None else sz.seed * 100 + s.prn))
+                n_sym = int(np.ceil(duration * SYMBOL_RATE * 1.01)) + 3
+                b = (np.asarray(s.nav_bits, dtype=np.float32) if s.nav_bits is not None else
+                     r.choice(np.array([-1.0, 1.0], dtype=np.float32), n_sym))
+                self.bits.append(b)
+                continue
             if s.nav_bits is not None:
                 b = np.asarray(s.nav_bits, dtype=np.float32)
             elif s.nav_tow_s is not None:
@@ -124,7 +138,15 @@ class Generator:
                                           (None if sz.seed is None else sz.seed * 100 + s.prn))
                 b = r.choice(np.array([-1.0, 1.0], dtype=np.float32), n_bits)
             self.bits.append(b)
-        self.codes = [ca_code(s.prn) for s in sz.sats]
+        self.codes = []
+        for s in sz.sats:
+            if s.system == "galileo":
+                from .galileo import e1_code
+                self.codes.append((e1_code(s.prn, "B"), e1_code(s.prn, "C")))
+            elif s.system == "gps":
+                self.codes.append(ca_code(s.prn))
+            else:
+                raise ValueError(f"unknown system {s.system!r} (gps, galileo)")
         # jammers: own random generator so that the base noise stays unchanged
         self.rng_jam = np.random.default_rng(None if sz.seed is None else sz.seed + 7919)
 
@@ -169,6 +191,16 @@ class Generator:
             # code: chip rate including code Doppler
             chips = self._chips(i, tau)
             code_idx = np.floor(chips).astype(np.int64)
+            if s.system == "galileo":
+                from . import galileo as gal
+                period = np.floor_divide(code_idx, gal.CODE_LEN)
+                e_b = code[0][code_idx % gal.CODE_LEN] * bits[period % len(bits)]
+                e_c = code[1][code_idx % gal.CODE_LEN] * gal.SECONDARY_E1C[period % 25]
+                env = (e_b - e_c) * gal.subcarrier(chips) / np.sqrt(2)
+                cycles = np.mod(self._carrier_cycles(i, tau), 1.0)
+                part = a * env * np.exp(1j * (2 * np.pi * cycles + s.carrier_phase))
+                sig += part * _window(tau, s.start_s, s.end_s)
+                continue
             c = code[code_idx % CODE_LEN]
             # navigation bit: changes only at code period boundaries
             period = np.floor_divide(code_idx, CODE_LEN) + s.bit_offset_ms
@@ -249,7 +281,7 @@ def scenario_as_dict(sz: Scenario, duration: float, fmt: str) -> dict:
         d["measured_doppler"] = sz.measured_doppler(s)
         sats.append(d)
     return {
-        "note": "Synthetic GPS recording from gpslab – for analysis only, never transmit.",
+        "note": "Synthetic GNSS recording from gpslab – for analysis only, never transmit.",
         "fs": sz.fs, "duration_s": duration, "format": fmt, "ppm": sz.ppm,
         "offset_hz": sz.offset_hz(), "level_dbfs": sz.level_dbfs,
         "dc": [sz.dc.real, sz.dc.imag], "seed": sz.seed, "satellites": sats,
@@ -277,3 +309,16 @@ def random_scenario(count: int = 8, fs: float = 4e6, ppm: float = 0.0,
                       nav_tow_s=nav_tow_s, nav_week=nav_week)
             for p in prns]
     return Scenario(fs=fs, ppm=ppm, level_dbfs=level_dbfs, seed=seed, sats=sats)
+
+
+def random_galileo(count: int, cn0_range=(36.0, 46.0), seed: Optional[int] = None) -> list:
+    """Random Galileo E1 satellites (stage 6B) to add to a scenario."""
+    from .galileo import CODE_LEN as GAL_LEN, PRNS as GAL_PRNS
+    rng = np.random.default_rng(None if seed is None else seed + 6007)
+    prns = sorted(rng.choice(np.array(GAL_PRNS), count, replace=False).tolist())
+    return [SatSignal(prn=int(p), system="galileo",
+                      doppler=float(rng.uniform(-4000, 4000)),
+                      code_phase=float(rng.uniform(0, GAL_LEN)),
+                      cn0=float(rng.uniform(*cn0_range)),
+                      carrier_phase=float(rng.uniform(0, 2 * np.pi)))
+            for p in prns]

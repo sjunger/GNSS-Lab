@@ -79,6 +79,28 @@ class AcqParams:
     max_ppm: float = 5.0            # plausibility limit crystal offset [ppm] (TCXO ±0.5…2 ppm)
     code_doppler: bool = True       # code Doppler correction across blocks
     prns: Sequence[int] = PRNS
+    system: str = "gps"             # "gps" (C/A, 1 ms) or "galileo" (E1-B/C, 4 ms, BOC)
+
+    @property
+    def period_ms(self) -> int:
+        """Length of one coherent block = one code period [ms]."""
+        return 4 if self.system == "galileo" else 1
+
+    @property
+    def code_len(self) -> int:
+        if self.system == "galileo":
+            from . import galileo
+            return galileo.CODE_LEN
+        return CODE_LEN
+
+    def replicas(self):
+        """Function (prn, fs, n) -> replicas [K, n] for the correlation."""
+        if self.system == "galileo":
+            from . import galileo
+            return galileo.replicas
+        if self.system != "gps":
+            raise ValueError(f"unknown system {self.system!r} (gps, galileo)")
+        return lambda prn, fs, n: sampled_code(prn, fs, n)[None, :]
 
     def dopplers(self) -> np.ndarray:
         d = np.arange(-self.doppler_max, self.doppler_max + self.doppler_step / 2,
@@ -145,7 +167,7 @@ class AcqResult:
                 "doppler_step": p.doppler_step, "doppler_center": p.doppler_center,
                 "threshold": p.threshold, "z_threshold": p.z_threshold,
                 "max_sat_doppler": p.max_sat_doppler, "max_ppm": p.max_ppm,
-                "code_doppler": p.code_doppler,
+                "code_doppler": p.code_doppler, "system": p.system,
             },
             "start_sample": self.start_sample,
             "compute_time_s": round(self.compute_time, 3),
@@ -177,22 +199,30 @@ def samples_per_ms(fs: float) -> int:
 
 def correlate(iq: np.ndarray, fs: float, ms: int, dopplers: np.ndarray,
               prns: Sequence[int], code_doppler: bool = True,
-              surface_prns: Sequence[int] = (), max_elements: int = 1 << 22):
+              surface_prns: Sequence[int] = (), max_elements: int = 1 << 22,
+              period_ms: int = 1, replicas=None):
     """Core of the PCPS search.
 
-    iq: at least ms·n samples (n = samples per ms), DC already removed.
+    iq: at least ms·(samples per ms) samples, DC already removed. The signal is
+    cut into blocks of one code period (period_ms: 1 for GPS, 4 for Galileo),
+    each correlated coherently, the powers summed. replicas(prn, fs, n)
+    returns K replicas [K, n] whose powers are added (Galileo: data and pilot).
     Returns a dict with, per PRN, the figures of the best peak plus the
     Doppler profile and (on request) the complete correlation surface.
     """
-    n = samples_per_ms(fs)
-    if iq.size < n * ms:
-        raise ValueError(f"Too few samples: {iq.size} < {n * ms}")
+    n = samples_per_ms(fs) * period_ms
+    ms = ms // period_ms                  # from here on: number of blocks
+    if ms < 1 or iq.size < n * ms:
+        raise ValueError(f"Too few samples: {iq.size} < {n * max(ms, 1)}")
     prns = list(prns)
     P, D = len(prns), len(dopplers)
     blocks = np.ascontiguousarray(iq[: n * ms].reshape(ms, n), dtype=np.complex64)
 
-    codes_f = np.conj(_fft(np.stack([sampled_code(p, fs, n) for p in prns]), axis=1)
-                      ).astype(np.complex64)                          # [P, n]
+    if replicas is None:
+        replicas = lambda prn, fs_, n_: sampled_code(prn, fs_, n_)[None, :]  # noqa: E731
+    codes_f = np.conj(_fft(np.stack([replicas(p, fs, n) for p in prns]), axis=2)
+                      ).astype(np.complex64)                          # [P, K, n]
+    K = codes_f.shape[1]
 
     bin_hz = fs / n                       # frequency resolution of a 1 ms block
     t = np.arange(n) / fs
@@ -209,7 +239,7 @@ def correlate(iq: np.ndarray, fs: float, ms: int, dopplers: np.ndarray,
     sf_idx = {i: p for i, p in enumerate(prns) if p in surfaces}
 
     # split PRNs into groups so that the intermediate result [Pc, ms, n] stays small
-    pc = max(1, min(P, max_elements // (ms * n)))
+    pc = max(1, min(P, max_elements // (ms * n * K)))
 
     # group Dopplers by fractional part (relative to bin_hz)
     q_all = np.round(dopplers / bin_hz).astype(np.int64)
@@ -225,8 +255,8 @@ def correlate(iq: np.ndarray, fs: float, ms: int, dopplers: np.ndarray,
                 Xs = Xs * np.exp(-2j * np.pi * np.outer(s, kk) / n).astype(np.complex64)
             for p0 in range(0, P, pc):
                 p1 = min(P, p0 + pc)
-                c = _ifft(Xs[None, :, :] * codes_f[p0:p1, None, :], axis=2)
-                pw = (c.real ** 2 + c.imag ** 2).sum(axis=1)          # [Pc, n]
+                c = _ifft(Xs[None, None, :, :] * codes_f[p0:p1, :, None, :], axis=3)
+                pw = (c.real ** 2 + c.imag ** 2).sum(axis=(1, 2))     # [Pc, n]
                 mx = pw.max(axis=1)
                 profile[p0:p1, di] = mx
                 total[p0:p1] += pw.sum(axis=1)
@@ -240,7 +270,7 @@ def correlate(iq: np.ndarray, fs: float, ms: int, dopplers: np.ndarray,
                         surfaces[sf_idx[j]][di] = pw[j - p0]
     mean = total / (D * n)
     return {
-        "n": n, "profile": profile, "best_row": best_row, "best_di": best_di,
+        "n": n, "k": K, "profile": profile, "best_row": best_row, "best_di": best_di,
         "best_val": best_val, "mean": mean, "surfaces": surfaces,
     }
 
@@ -254,7 +284,8 @@ def _parabola(ym, y0, yp) -> float:
 
 
 def evaluate_peaks(raw: dict, prns: Sequence[int], dopplers: np.ndarray, fs: float,
-                   ms: int, threshold: float, z_threshold: float) -> List[AcqChannel]:
+                   ms: int, threshold: float, z_threshold: float,
+                   code_len: int = CODE_LEN) -> List[AcqChannel]:
     """Evaluates the correlation results per PRN (peak, second peak, SNR, C/N0).
 
     Two detection measures, one of which must be met:
@@ -269,7 +300,7 @@ def evaluate_peaks(raw: dict, prns: Sequence[int], dopplers: np.ndarray, fs: flo
     n = raw["n"]
     chips_per_sample = F_CHIP / fs
     excl = int(np.ceil(1.5 / chips_per_sample))      # blank ±1.5 chips around the peak
-    t_coh = n / fs                                    # coherent integration time (1 ms)
+    t_coh = n / fs                                    # coherent integration time (1 code period)
     step = dopplers[1] - dopplers[0] if len(dopplers) > 1 else 0.0
     out = []
     for i, prn in enumerate(prns):
@@ -299,11 +330,12 @@ def evaluate_peaks(raw: dict, prns: Sequence[int], dopplers: np.ndarray, fs: flo
             prn=prn,
             doppler=float(dopplers[di] + dd * step),
             code_phase_samples=float(cp_samples),
-            code_phase_chips=float((cp_samples * chips_per_sample) % CODE_LEN),
+            code_phase_chips=float((cp_samples * chips_per_sample) % code_len),
             ratio=peak / second if second > 0 else float("inf"),
             snr_db=float(10 * np.log10(max(rel, 1e-12))),
             significance=float(z),
-            cn0_dbhz=float(10 * np.log10(max(rel - 1.0, 1e-3) / t_coh)),
+            # with K replicas (data + pilot) the noise floor holds K noise terms
+            cn0_dbhz=float(10 * np.log10(max(raw.get("k", 1) * (rel - 1.0), 1e-3) / t_coh)),
             peak=peak,
             detected=bool(peak / max(second, 1e-30) >= threshold or z >= z_threshold),
         ))
@@ -373,7 +405,8 @@ def check_plausibility(res: AcqResult) -> None:
             if strong is weak:
                 continue
             delta = weak.doppler - strong.doppler
-            near = abs(delta - 1000 * round(delta / 1000)) <= p.doppler_step
+            grid = 1000.0 / p.period_ms          # spectral lines of the code period
+            near = abs(delta - grid * round(delta / grid)) <= p.doppler_step
             if near and strong.peak > 100 * weak.peak:
                 weak.plausible = False
                 weak.note = f"possible cross-correlation with PRN {strong.prn}"
@@ -395,8 +428,10 @@ def acquire(iq: np.ndarray, par: AcqParams, start_sample: int = 0,
     t0 = time.time()
     dopplers = par.dopplers()
     prns = list(par.prns)
-    raw = correlate(iq, par.fs, par.ms, dopplers, prns, par.code_doppler, surface_prns)
-    chans = evaluate_peaks(raw, prns, dopplers, par.fs, par.ms, par.threshold, par.z_threshold)
+    raw = correlate(iq, par.fs, par.ms, dopplers, prns, par.code_doppler, surface_prns,
+                    period_ms=par.period_ms, replicas=par.replicas())
+    chans = evaluate_peaks(raw, prns, dopplers, par.fs, par.ms, par.threshold, par.z_threshold,
+                           par.code_len)
     res = AcqResult(
         params=par, channels=chans, dopplers=dopplers,
         doppler_profile={p: raw["profile"][i] for i, p in enumerate(prns)},
@@ -426,11 +461,13 @@ def refine(res: AcqResult, iq: np.ndarray, ms: int) -> List[int]:
                      doppler_step=p.doppler_step, doppler_center=res.offset_hz,
                      threshold=p.threshold, z_threshold=p.z_threshold,
                      max_sat_doppler=p.max_sat_doppler, max_ppm=p.max_ppm,
-                     code_doppler=p.code_doppler, prns=rest)
+                     code_doppler=p.code_doppler, prns=rest, system=p.system)
     t0 = time.time()
     dopplers = par2.dopplers()
-    raw = correlate(iq, p.fs, ms, dopplers, rest, p.code_doppler)
-    new_chans = evaluate_peaks(raw, rest, dopplers, p.fs, ms, p.threshold, p.z_threshold)
+    raw = correlate(iq, p.fs, ms, dopplers, rest, p.code_doppler,
+                    period_ms=p.period_ms, replicas=p.replicas())
+    new_chans = evaluate_peaks(raw, rest, dopplers, p.fs, ms, p.threshold, p.z_threshold,
+                               p.code_len)
     new = []
     old = {k.prn: i for i, k in enumerate(res.channels)}
     for k in new_chans:

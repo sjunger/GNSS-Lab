@@ -77,15 +77,35 @@ Each epoch runs three steps:
   | walk | 0.5 m²/s³ | walking |
   | car | 10 m²/s³ | driving |
 
-- **Update.** All pseudoranges (σ 5 m raw, 1.5 m smoothed) and all
-  pseudorange rates from the Doppler (σ 0.3 m/s) correct the state together.
-- **Innovation test.** A measurement more than 5 σ away from the prediction
-  is rejected. If more than half are rejected, or the filter stays more than
-  150 m away from the single-epoch solution for three epochs, it starts again
-  from the single-epoch solution.
+- **Update.** All pseudoranges and all pseudorange rates from the Doppler
+  correct the state together. At 45 dB-Hz the filter assumes σ 5 m for raw
+  and 1.5 m for smoothed pseudoranges, and 0.3 m/s for the rates. Weaker
+  signals are noisier: the σ grows by 10^((45 − C/N0)/20), e.g. 5.6× at
+  30 dB-Hz (28 m raw, 8 m smoothed). Without this the filter trusts weak
+  window signals far too much.
+- **Innovation test.** The satellite furthest from the prediction (more than
+  5 σ) is rejected, then the next one, but **never below four satellites**.
+  With exactly four, an outlier cannot be told apart from the others: any
+  four pseudoranges fit some position. Pseudorange rates are tested on
+  their own.
+- **Restart.** If most of five or more satellites fail the test, or the filter
+  stays more than 150 m away from the single-epoch solution for three
+  epochs, it starts again from the single-epoch solution.
 
-The filter also bridges epochs with fewer than four satellites. It uses
-whatever is there and lets its uncertainty grow.
+**Bridging.** If a satellite drops out and only three are left, a running
+filter carries on for up to 60 s. Its clock drift is known, so three
+pseudoranges are enough to correct the position. The single-epoch solution
+needs four and pauses. After 60 s without a full epoch, or with fewer than
+three satellites, the filter stops.
+
+### First live test (window antenna, before the tuning above)
+
+Ten minutes with 4–5 satellites at 24–39 dB-Hz showed what goes wrong without
+C/N0 weighting. The filter expected metre-level errors and saw 20–40 m. It
+rejected so many pseudoranges that in 245 of 401 epochs only 2–3 satellites
+were left. The positions spread by about 25 m and PDOP was often infinite.
+Velocity and drift were fine: 0.05–0.4 m/s for the antenna at rest, and a
+drift of +0.337 ppm from the Doppler against +0.348 ppm from the code.
 
 ## The guard sees the raw data
 

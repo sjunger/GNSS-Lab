@@ -52,8 +52,8 @@ def test_ekf_static_converges():
     for k in range(60):
         t = T0 + k
         meas = {p: (po.signal_time(ephs[p], rx, t, atmosphere=False)[0]
-                    - (clock + 150.0 * k + rng.normal(0, 3)) / C, False) for p in visible}
-        lsq = po.solve([(p, m) for p, (m, _) in meas.items()], ephs, t, corr, 5, sample=k)
+                    - (clock + 150.0 * k + rng.normal(0, 3)) / C, False, 45.0) for p in visible}
+        lsq = po.solve([(p, m[0]) for p, m in meas.items()], ephs, t, corr, 5, sample=k)
         single.append(np.linalg.norm(lsq.ecef - rx))
         if k == 0:
             ekf.init(lsq, None, None)
@@ -139,3 +139,76 @@ def test_cli_pos_solvers(moving, capsys):
                  "--solver", "ls", "--no-smoothing", "--no-velocity"]) == 0
     out = capsys.readouterr().out
     assert "least squares per epoch" in out and "velocity (mean" not in out
+
+
+def test_noise_factor():
+    assert es.noise_factor(None) == 1.0
+    assert es.noise_factor(45.0) == pytest.approx(1.0)
+    assert es.noise_factor(30.0) == pytest.approx(10 ** 0.75)
+    assert es.noise_factor(10.0) == es.noise_factor(25.0)     # clipped
+
+
+def _geometry(n_sats=7):
+    rx = po.lla_to_ecef(51.23, 6.79, 75.0)
+    ephs = {p: nv.example_ephemeris(p, nv.toe_for(T0), WEEK) for p in range(1, 33)}
+    visible = [p for p, e in ephs.items()
+               if po.signal_time(e, rx, T0, atmosphere=False)[2] > 15][:n_sats]
+    return rx, ephs, visible
+
+
+def test_ekf_keeps_four_satellites():
+    """With four satellites a big error is not rejected (it cannot be identified);
+    with five the faulty one is."""
+    rx, ephs, visible = _geometry(5)
+    corr = po.Corrections(ionosphere=False, troposphere=False)
+    for n, expect_reject in ((4, False), (5, True)):
+        sats = visible[:n]
+        ekf = es.Ekf(es.EstimatorParams())
+        meas = {p: (po.signal_time(ephs[p], rx, T0, atmosphere=False)[0], False, 45.0)
+                for p in sats}
+        lsq = po.solve([(p, m[0]) for p, m in meas.items()], ephs, T0, corr, 5)
+        ekf.init(lsq, None, None)
+        ekf.p = np.diag([4.0] * 3 + [1.0] * 3 + [4.0, 1.0])
+        ekf.predict(1.0)
+        meas = {p: (po.signal_time(ephs[p], rx, T0 + 1.0, atmosphere=False)[0], False, 45.0)
+                for p in sats}
+        bad = sats[0]
+        meas[bad] = (meas[bad][0] - 80.0 / C, False, 45.0)       # 80 m error
+        sol = ekf.update(meas, {}, ephs, T0 + 1.0, corr, 5, 1)
+        assert (bad in sol.rejected) == expect_reject
+        assert len(sol.sats) == (n - 1 if expect_reject else n)
+
+
+def test_ekf_bridges_three_satellites():
+    rx, ephs, visible = _geometry(5)
+    corr = po.Corrections(ionosphere=False, troposphere=False)
+    est = es.Estimator(1000.0, es.EstimatorParams(smoothing=False, velocity=False))
+
+    class Fixed:                       # minimal channel with an exact satellite time
+        def __init__(self, prn):
+            self.prn, self.eph = prn, ephs[prn]
+
+        def t_sv(self, s):
+            return po.signal_time(self.eph, rx, T0 + s / 1000.0 - 1e-3, atmosphere=False)[0]
+
+        def doppler(self, *a):
+            return None
+
+        def phase(self, s):
+            return None
+
+        def cn0_at(self, s):
+            return 45.0
+
+    chans = [Fixed(p) for p in visible]
+    clock = lambda s: T0 + s / 1000.0 - 1e-3            # noqa: E731 – receiver clock
+    for k in range(5):
+        sol, _ = est.epoch(chans, k * 1000.0, clock(k * 1000.0), corr)
+        assert sol is not None
+    sol, snap = est.epoch(chans[:3], 5000.0, clock(5000.0), corr)
+    assert snap is None and sol is not None and len(sol.sats) == 3
+    assert np.linalg.norm(sol.ecef - rx) < 5.0
+    # after bridge_s without a full epoch the filter stops
+    assert est.can_bridge(5000.0 + 59e3) and not est.can_bridge(5000.0 + 61e3)
+    sol, _ = est.epoch(chans[:2], 6000.0, clock(6000.0), corr)
+    assert sol is None

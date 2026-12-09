@@ -779,16 +779,18 @@ class LiveReceiver:
                 continue
             ok = (d["mode"] == MODE_PLL) & np.isfinite(d["cn0"])
             chans.append(po.Channel(lc.prn, lc.eph, d["sample"], ok, lc.time_mark[0] - tr.k0,
-                                    lc.time_mark[1], d["f_carrier"], d["carrier_phase"]))
+                                    lc.time_mark[1], d["f_carrier"], d["carrier_phase"],
+                                    d["cn0"]))
         self.pos_channels = chans
-        if len(chans) < 4:
+        s = min(k.sample[-1] for k in chans) - 0.25 * self.fs if chans else 0.0
+        need = self.par.estimator.bridge_sats if self.estimator.can_bridge(s) else 4
+        if len(chans) < need:
             self.note = (f"{len(chans)} of 4 satellites ready"
                          + (f" – waiting for navigation data from PRN "
                             f"{', '.join(map(str, sorted(without)))}" if without else ""))
             return
-        s = min(k.sample[-1] for k in chans) - 0.25 * self.fs
         meas = [(k.prn, t) for k in chans if (t := k.t_sv(s)) is not None]
-        if len(meas) < 4:
+        if len(meas) < need:
             self.note = f"only {len(meas)} valid measurements at the epoch"
             return
         if self.t0 is None:

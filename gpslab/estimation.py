@@ -65,10 +65,14 @@ class EstimatorParams:
     q_accel: Optional[float] = None   # overrides the value from `dynamics`
     q_bias: float = 1.0               # clock error noise [m²/s]
     q_drift: float = 0.1              # clock drift random walk [m²/s³]
-    sigma_code: float = 5.0           # raw pseudorange [m]
-    sigma_smoothed: float = 1.5       # smoothed pseudorange [m]
-    sigma_rate: float = 0.3           # pseudorange rate [m/s]
+    sigma_code: float = 5.0           # raw pseudorange at cn0_ref [m]
+    sigma_smoothed: float = 1.5       # smoothed pseudorange at cn0_ref [m]
+    sigma_rate: float = 0.3           # pseudorange rate at cn0_ref [m/s]
+    cn0_ref: float = 45.0             # the σ above apply here; weaker signals scale up
     gate: float = 5.0                 # innovation test [σ]
+    min_sats: int = 4                 # the innovation test never leaves fewer satellites
+    bridge_sats: int = 3              # a running filter continues with this many
+    bridge_s: float = 60.0            # … but at most this long after the last full epoch
     max_rate_residual: float = 5.0    # velocity LS outlier limit [m/s]
     reinit_m: float = 150.0           # filter ↔ snapshot distance that counts as divergence
     carrier_offset_hz: float = 0.0    # F_L1 − centre frequency of the recording
@@ -80,6 +84,19 @@ class EstimatorParams:
         if self.dynamics not in DYNAMICS:
             raise ValueError(f"unknown dynamics '{self.dynamics}' (static, walk, car)")
         return DYNAMICS[self.dynamics]
+
+
+def noise_factor(cn0: Optional[float], ref: float = 45.0) -> float:
+    """Scale factor of the measurement noise for a signal of cn0 dB-Hz.
+
+    The tracking noise of code and carrier grows roughly with 1/√(C/N0), i.e.
+    by a factor 10^(ΔC/N0 / 20): 30 dB-Hz is 5.6× noisier than 45 dB-Hz.
+    Weak signals at a window also suffer more from multipath, which this
+    rule covers only roughly.
+    """
+    if cn0 is None:
+        return 1.0
+    return 10 ** ((ref - min(max(cn0, 25.0), 50.0)) / 20)
 
 
 # ---------------------------------------------------------------------------
@@ -215,13 +232,16 @@ class Ekf:
         self.x = f @ self.x
         self.p = f @ self.p @ f.T + q
 
-    def update(self, meas: Dict[int, Tuple[float, bool]], rates: Dict[int, float],
-               ephs: Dict[int, dict], t_rx: float, corr: po.Corrections, mask_deg: float,
-               sample: float) -> Optional[po.Solution]:
-        """One measurement update. meas: {PRN: (satellite time, smoothed)}.
+    def update(self, meas: Dict[int, Tuple[float, bool, Optional[float]]],
+               rates: Dict[int, float], ephs: Dict[int, dict], t_rx: float,
+               corr: po.Corrections, mask_deg: float, sample: float) -> Optional[po.Solution]:
+        """One measurement update. meas: {PRN: (satellite time, smoothed, C/N0)}.
 
-        Returns None if too many measurements fail the innovation test
-        (filter diverged) – the caller then restarts it.
+        The measurement noise grows for weak signals (noise_factor). The
+        innovation test removes the worst satellite as long as more than
+        min_sats remain – with only four satellites an outlier cannot be told
+        apart from the others. Returns None if most of five or more
+        satellites fail the test (filter diverged); the caller then restarts.
         """
         par = self.par
         iono = corr.iono_params or nav.EXAMPLE_IONO_UTC
@@ -229,19 +249,20 @@ class Ekf:
         lla = po.ecef_to_lla(x[:3])
         rows, z, pred, r, kind = [], [], [], [], []
         az_el, rejected = {}, {}
-        for prn, (tsv, smoothed) in meas.items():
+        for prn, (tsv, smoothed, cn0) in meas.items():
             g = po.sat_model(ephs[prn], tsv, x[:3], corr, iono, lla)
             az_el[prn] = (g.az, g.el)
             if g.el < mask_deg:
                 rejected[prn] = f"elevation {g.el:.1f}° below mask"
                 continue
+            f = noise_factor(cn0, par.cn0_ref)
             h = np.zeros(8)
             h[:3] = -g.u
             h[6] = 1.0
             rows.append(h)
             z.append(C * (t_rx - tsv))
             pred.append(g.model + x[6])
-            r.append((par.sigma_smoothed if smoothed else par.sigma_code) ** 2)
+            r.append((f * (par.sigma_smoothed if smoothed else par.sigma_code)) ** 2)
             kind.append(("code", prn))
             if prn in rates:
                 zr, u, vsat = _rate_row(ephs[prn], g, rates[prn], corr)
@@ -251,7 +272,7 @@ class Ekf:
                 rows.append(h)
                 z.append(zr)
                 pred.append(float(-u @ x[3:6] + x[7]))
-                r.append(par.sigma_rate ** 2)
+                r.append((f * par.sigma_rate) ** 2)
                 kind.append(("rate", prn))
         if not rows:
             return None
@@ -259,15 +280,21 @@ class Ekf:
         nu = np.array(z) - np.array(pred)
         rm = np.array(r)
         s_diag = np.einsum("ij,jk,ik->i", hm, self.p, hm) + rm
-        ok = np.abs(nu) <= par.gate * np.sqrt(s_diag)
-        n_code = sum(1 for k in kind if k[0] == "code")
-        bad_code = [k[1] for k, o in zip(kind, ok) if k[0] == "code" and not o]
-        if n_code and len(bad_code) > n_code / 2:
+        norm = np.abs(nu) / np.sqrt(s_diag)              # innovation in σ
+        code = [i for i, k in enumerate(kind) if k[0] == "code"]
+        if len(code) > par.min_sats and sum(norm[i] > par.gate for i in code) > len(code) / 2:
             return None
-        for prn in bad_code:
-            rejected[prn] = f"innovation {nu[kind.index(('code', prn))]:+.0f} m"
-        # a satellite whose code is rejected contributes nothing
-        keep = np.array([o and k[1] not in rejected for k, o in zip(kind, ok)])
+        # remove the worst satellite while enough remain
+        active = list(code)
+        while len(active) > par.min_sats:
+            worst = max(active, key=lambda i: norm[i])
+            if norm[worst] <= par.gate:
+                break
+            rejected[kind[worst][1]] = f"innovation {nu[worst]:+.0f} m ({norm[worst]:.0f} σ)"
+            active.remove(worst)
+        # a satellite whose code is rejected contributes nothing; rates are tested alone
+        keep = np.array([k[1] not in rejected and (k[0] == "code" or norm[i] <= par.gate)
+                         for i, k in enumerate(kind)])
         if not keep.any():
             return None
         hm, nu, rm = hm[keep], nu[keep], rm[keep]
@@ -318,10 +345,16 @@ class Estimator:
         self.initialized = False
         self.diverged = 0
         self.restarts = 0
+        self.last_full: Optional[float] = None    # sample of the last epoch with ≥ 4 satellites
 
     def reset(self) -> None:
         self.initialized = False
         self.diverged = 0
+
+    def can_bridge(self, s: float) -> bool:
+        """True if a running filter may continue with only bridge_sats satellites at s."""
+        return (self.par.solver == "ekf" and self.initialized and self.last_full is not None
+                and (s - self.last_full) / self.fs <= self.par.bridge_s)
 
     def epoch(self, channels: Sequence[po.Channel], s: float, t_rx: float,
               corr: Optional[po.Corrections] = None, mask_deg: float = 5.0
@@ -331,7 +364,7 @@ class Estimator:
         ephs = {k.prn: k.eph for k in channels}
         raw: Dict[int, float] = {}
         rates: Dict[int, float] = {}
-        smooth: Dict[int, Tuple[float, bool]] = {}
+        smooth: Dict[int, Tuple[float, bool, Optional[float]]] = {}
         max_gap = 3.0 * self.interval * self.fs
         for k in channels:
             t = k.t_sv(s)
@@ -345,9 +378,9 @@ class Estimator:
                     rates[k.prn] = f - par.carrier_offset_hz
             if par.smoothing:
                 p, n = self.hatch.update(k.prn, s, C * (t_rx - t), k.phase(s), max_gap)
-                smooth[k.prn] = (t_rx - p / C, n > 1)
+                smooth[k.prn] = (t_rx - p / C, n > 1, k.cn0_at(s))
             else:
-                smooth[k.prn] = (t, False)
+                smooth[k.prn] = (t, False, k.cn0_at(s))
 
         snapshot = po.solve(list(raw.items()), ephs, t_rx, corr, mask_deg, sample=s) \
             if len(raw) >= 4 else None
@@ -359,10 +392,10 @@ class Estimator:
         if par.solver == "ls":
             if not par.smoothing:
                 return snapshot, snapshot
-            sol = po.solve([(p, t) for p, (t, _) in smooth.items()], ephs, t_rx, corr,
+            sol = po.solve([(p, m[0]) for p, m in smooth.items()], ephs, t_rx, corr,
                            mask_deg, sample=s) if len(smooth) >= 4 else None
             if sol is not None:
-                sol.smoothed = any(m for _, m in smooth.values())
+                sol.smoothed = any(m[1] for m in smooth.values())
                 if rates:
                     v = solve_velocity(sol, ephs, raw, rates, corr, par.max_rate_residual)
                     if v is not None:
@@ -380,8 +413,13 @@ class Estimator:
             self.ekf.init(snapshot, snapshot.velocity, snapshot.drift_mps)
             self.initialized = True
             self.restarts += 1
+            self.last_full = s
             sol = po.Solution(**{**snapshot.__dict__, "kind": "ekf"})
             return sol, snapshot
+        if len(smooth) >= 4:
+            self.last_full = s
+        elif len(smooth) < par.bridge_sats or not self.can_bridge(s):
+            return None, snapshot
         self.ekf.predict((s - self.ekf.s) / self.fs)
         sol = self.ekf.update(smooth, rates, ephs, t_rx, corr, mask_deg, s)
         if sol is not None and snapshot is not None:
@@ -395,5 +433,5 @@ class Estimator:
             self.initialized = True
             self.restarts += 1
             sol = po.Solution(**{**snapshot.__dict__, "kind": "ekf"})
-        sol.smoothed = any(m for _, m in smooth.values())
+        sol.smoothed = any(m[1] for m in smooth.values())
         return sol, snapshot

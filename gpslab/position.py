@@ -211,6 +211,15 @@ class Channel:
     tow_mark: float               # its satellite time [s of week]
     f_carrier: Optional[np.ndarray] = None   # measured carrier frequency [Hz] per code period
     carrier_phase: Optional[np.ndarray] = None   # accumulated carrier NCO phase [cycles]
+    cn0: Optional[np.ndarray] = None             # C/N0 estimate [dB-Hz] per code period
+
+    def cn0_at(self, s: float) -> Optional[float]:
+        """C/N0 [dB-Hz] at sample s (None if unknown)."""
+        if self.cn0 is None:
+            return None
+        k = min(max(int(np.searchsorted(self.sample, s)), 0), len(self.sample) - 1)
+        v = float(self.cn0[k])
+        return v if np.isfinite(v) else None
 
     def t_sv(self, s: float) -> Optional[float]:
         """Satellite time received at sample s (None outside / invalid)."""
@@ -275,7 +284,7 @@ def channels_from(tracks: Sequence, nav_channels: Sequence[nav.NavChannel],
         if cn0 is not None:
             ok &= ~np.isnan(cn0) | (smp < (settle_s + 0.3) * tr.fs)
         out.append(Channel(tr.prn, k.ephemeris, smp, ok, tm["period"], tm["tow_s"],
-                           d.get("f_carrier"), d.get("carrier_phase")))
+                           d.get("f_carrier"), d.get("carrier_phase"), d.get("cn0")))
     return out, notes
 
 
@@ -471,7 +480,9 @@ def positions(channels: Sequence[Channel], fs: float, interval: float = 1.0,
     s = begin
     while s <= end:
         meas = [(k.prn, t) for k in channels if (t := k.t_sv(s)) is not None]
-        if len(meas) >= 4:
+        bridge = estimator is not None and len(meas) >= estimator.par.bridge_sats \
+            and estimator.can_bridge(s)
+        if len(meas) >= 4 or bridge:
             if t0 is None:
                 # set the receiver clock arbitrarily: ≈ 70 ms after the earliest transmit time
                 t0 = max(t for _, t in meas) + 0.070 - s / fs

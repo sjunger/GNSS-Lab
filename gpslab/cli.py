@@ -174,7 +174,7 @@ def cmd_synth(args):
     if not args.locator:
         sz.jammers = args.jammer or []
     for sat in sz.sats:
-        if args.locator or sat.system != "gps":
+        if args.locator and sat.system == "gps":
             continue                          # navigation data already matches the orbit
         if args.random_bits:
             sat.nav_tow_s = None
@@ -573,14 +573,61 @@ def _tracks_and_nav(args):
     if args.prn:
         tracks = [tr for tr in tracks if tr.prn in args.prn]
     t0 = time.time()
+    if tracks and tracks[0].system == "galileo":
+        from . import inav
+        return tracks, inav.decode(tracks), source, time.time() - t0
     channels = decode(tracks, reference_from_file(source))
     return tracks, channels, source, time.time() - t0
+
+
+def _inav_report(channels, source, args) -> None:
+    from .navigation import gps_time_text
+    from .inav import GST_WEEK_OFFSET
+    print(" Sat  symbols  pages  CRC ok  words                          first GST time"
+          "                status")
+    print(" ---  -------  -----  ------  -----------------------------  "
+          "-------------------------  ------")
+    for k in channels:
+        words = " ".join(str(p.word_type) + ("" if p.crc_ok else "*") for p in k.pages[:14]) \
+            + (" …" if len(k.pages) > 14 else "")
+        tm = k.time_mark()
+        week = None if k.week is None else k.week + GST_WEEK_OFFSET
+        t = gps_time_text(week, tm["tow_s"]).replace(" GPS", " GST") if tm else "–"
+        ok = f"{len(k.pages) - k.crc_errors}/{len(k.pages)}"
+        print(f" E{k.prn:02d}  {k.symbols:7d}  {len(k.pages):5d}  {ok:>6}  {words or '–':29s}  "
+              f"{t:25s}  {k.note}")
+    print("\n  * = CRC error. Words: 1–4 ephemeris, 5 ionosphere/health/time, 6 UTC, "
+          "0 time, 10 GPS–Galileo offset.")
+    for k in channels:
+        e = k.ephemeris
+        if not e:
+            continue
+        print(f"\n E{k.prn:02d}: IODnav {e['iodnav']}, t0e {e['toe']:.0f} s, √A {e['sqrt_a']:.3f} √m "
+              f"(a = {e['sqrt_a'] ** 2 / 1000:.0f} km), e {e['e']:.5f}, "
+              f"i0 {np.degrees(e['i0']):.2f}°, clock a_f0 {e['af0'] * 1e6:+.3f} µs, "
+              f"BGD(E1,E5b) {e['tgd'] * 1e9:+.2f} ns, health {e['health']}")
+    g = next((k.ggto for k in channels if k.ggto), None)
+    if g:
+        print(f"\nGPS–Galileo time offset (GGTO): A0 {g['a0g'] * 1e9:+.2f} ns, "
+              f"A1 {g['a1g'] * 1e15:+.3f} fs/s")
+    u = next((k.utc for k in channels if k.utc), None)
+    if u:
+        print(f"GST − UTC: {u['dt_ls']:.0f} s leap seconds, A0 {u['a0'] * 1e9:+.2f} ns")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump({"stage": "navigation", "system": "galileo", "source": source,
+                       "channels": [k.as_dict() for k in channels]}, fh, indent=2,
+                      ensure_ascii=False, default=float)
+        print(f"\nResult saved: {args.json}")
 
 
 def cmd_nav(args):
     from .navigation import result_dict
     tracks, channels, source, dt = _tracks_and_nav(args)
     print(f"Navigation message decoded ({dt:.2f} s):\n")
+    if tracks and tracks[0].system == "galileo":
+        _inav_report(channels, source, args)
+        return
     _nav_table(channels)
     _nav_details(channels)
     if not args.no_truth:
@@ -603,6 +650,8 @@ def cmd_nav(args):
 
 def cmd_pos(args):
     from . import position as po
+    if args.system != "gps":
+        sys.exit("Galileo positions follow in stage 6B, step 4.")
     tracks, navc, source, _dt = _tracks_and_nav(args)
     chans, notes = po.channels_from(tracks, navc)
     iono = next((k.iono_utc for k in navc if k.iono_utc), None)
@@ -903,6 +952,8 @@ def cmd_record(args):
 # --------------------------------------------------------------------------- main
 
 def _tracking_options(p):
+    p.add_argument("--system", choices=("gps", "galileo"), default="gps",
+                   help="gps (C/A) or galileo (E1, stage 6B) – default gps")
     p.add_argument("--acq", metavar="JSON",
                    help="start values from 'gpslab acq --json'; otherwise a search runs first")
     p.add_argument("--prn", type=_prn_list, default=None,
@@ -1088,8 +1139,6 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("track", help="stage 2: follow satellites (tracking)")
     _common_input(p)
     _tracking_options(p)
-    p.add_argument("--system", choices=("gps", "galileo"), default="gps",
-                   help="gps (C/A) or galileo (E1, stage 6B) – default gps")
     p.add_argument("--npz", metavar="FILE", help="save the tracks (hand-over to stage 3)")
     p.add_argument("--plot", action="store_true", help="show plots")
     p.add_argument("--save", metavar="PNG", help="save the plot to a file")

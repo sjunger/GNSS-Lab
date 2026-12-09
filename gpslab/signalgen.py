@@ -10,7 +10,7 @@ down to 0 Hz – including the typical imperfections of a HackRF One:
   * receiver crystal offset in ppm – affects mixing frequency AND sample rate
   * white Gaussian noise, level in dBFS, int8 quantisation, DC offset
   * Galileo E1 satellites (stage 6B): E1-B data and E1-C pilot with BOC(1,1)
-    subcarrier and secondary code; data symbols random for now
+    subcarrier and secondary code; I/NAV message (stage 6B step 3) or random symbols
   * jammers (continuous wave or noise, time-limited) and time-limited
     satellite signals – for re-creating jamming and spoofing scenarios for
     the guard (stage 6) as files
@@ -60,7 +60,8 @@ class SatSignal:
     end_s: Optional[float] = None  # signal only until this time [s]
     system: str = "gps"            # "gps" (C/A) or "galileo" (E1-B/C, BOC(1,1), stage 6B);
                                    # Galileo: code_phase in chips of the 4092-chip code,
-                                   # random E1-B symbols (250/s), pilot with secondary code
+                                   # E1-B symbols (250/s): I/NAV from nav_tow_s (second
+                                   # of week, GST) or random; pilot with secondary code
 
 
 @dataclass
@@ -123,8 +124,16 @@ class Generator:
                 r = np.random.default_rng(s.seed if s.seed is not None else
                                           (None if sz.seed is None else sz.seed * 100 + s.prn))
                 n_sym = int(np.ceil(duration * SYMBOL_RATE * 1.01)) + 3
-                b = (np.asarray(s.nav_bits, dtype=np.float32) if s.nav_bits is not None else
-                     r.choice(np.array([-1.0, 1.0], dtype=np.float32), n_sym))
+                if s.nav_bits is not None:
+                    b = np.asarray(s.nav_bits, dtype=np.float32)
+                elif s.nav_tow_s is not None:
+                    from . import inav
+                    from .navigation import toe_for
+                    wk = s.nav_week - inav.GST_WEEK_OFFSET
+                    eph = inav.example_ephemeris(s.prn, toe_for(s.nav_tow_s), wk)
+                    b = inav.encode_symbols(eph, s.nav_tow_s, n_sym, wk)
+                else:
+                    b = r.choice(np.array([-1.0, 1.0], dtype=np.float32), n_sym)
                 self.bits.append(b)
                 continue
             if s.nav_bits is not None:

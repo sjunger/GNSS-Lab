@@ -423,7 +423,7 @@ def _time_diff(t: float, t_ref: float) -> float:
 def eccentric_anomaly(eph: dict, t: float) -> float:
     """Solves Kepler's equation M = E − e·sin E at transmit time t [s of week]."""
     a = eph["sqrt_a"] ** 2
-    n = math.sqrt(MU / a ** 3) + eph["delta_n"]
+    n = math.sqrt(eph.get("mu", MU) / a ** 3) + eph["delta_n"]   # Galileo has its own μ
     m = eph["m0"] + n * _time_diff(t, eph["toe"])
     e = m
     for _ in range(20):

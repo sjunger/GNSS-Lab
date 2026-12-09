@@ -11,8 +11,8 @@ Stage 6B is built in steps. Each step is tested on its own:
 |---|---|---|
 | 1 | Codes, BOC replica, acquisition, synthetic signals | done |
 | 2 | Tracking (BOC-aware DLL, pilot PLL, secondary code) | done |
-| 3 | I/NAV message (Viterbi, deinterleaving, CRC, ephemerides, GST) | next |
-| 4 | Common GPS + Galileo position (system time offset) | later |
+| 3 | I/NAV message (Viterbi, deinterleaving, CRC, ephemerides, GST) | done |
+| 4 | Common GPS + Galileo position (system time offset) | next |
 | 5 | Live operation and GUI | later |
 | 6 | Optional: OSNMA (authenticated navigation data) in the guard | later |
 
@@ -159,4 +159,85 @@ says. This confirms the E1-B data replica as well.
 ```bash
 gpslab track recording.bin --system galileo --npz galileo.npz
 gpslab trackplot galileo.npz
+```
+
+## I/NAV navigation message (step 3)
+
+`gpslab/inav.py` turns the E1-B symbols into data, one layer at a time.
+
+| Layer | GPS L1 C/A (stage 3) | Galileo E1-B I/NAV |
+|---|---|---|
+| Rate | 50 bit/s, uncoded | 250 symbols/s, coded at rate 1/2 → 120 bit/s |
+| Frame | subframe 6 s, preamble 10001011 | page part 1 s, sync 0101100000 |
+| Error protection | Hamming parity per 30-bit word (detects) | convolutional code K = 7 + interleaver (corrects), CRC-24Q per page (detects) |
+| Content unit | 10 words per subframe | 128-bit word per page (even + odd part, 2 s) |
+| Ephemeris | subframes 1–3 (18 s) | words 1–4 with the same IODnav |
+| Time | TOW in every subframe | TOW in words 0, 5, 6 |
+
+The steps for each page part:
+
+1. **Sync.** The 10-symbol pattern repeats every 250 symbols. Correlating
+   all 250 positions over the whole recording finds the part boundary and
+   the polarity at the same time. The pilot PLL has no 180° ambiguity, so
+   the polarity always comes out normal.
+2. **Deinterleaving.** The 240 code symbols go back from 8 × 30 into their
+   original order.
+3. **Viterbi.** The decoder runs over the 64 states of the K = 7 code. It
+   uses the soft values (the prompt amplitude normalised by the pilot
+   amplitude), not just their signs, and starts and ends in state 0
+   because of the 6 tail bits. The result is 120 bits.
+4. **Page.** An even part (first bit 0) and the odd part right after it
+   (first bit 1) form a page. The CRC-24Q covers 196 bits of both parts.
+   Only pages with a correct CRC are used.
+5. **Words.** Words 1–4 (ephemeris and clock), 5 (ionosphere, BGD, health,
+   week, TOW), 6 (UTC) and 10 (GPS–Galileo time offset) are decoded. Other
+   word types are kept as numbers only. These include the almanac (7–9),
+   reduced ephemerides (16), Reed–Solomon words (17–20) and spare (63).
+
+**Time.** Galileo System Time counts weeks from GPS week 1024 and has no
+leap seconds, just like GPS time. The TOW of a word gives the GST at the
+start of the even part of its page. Pages start at **odd** seconds. This
+was checked on the real recording below: at the same sample, GPS time and
+GST agree within the 6 ms that the longer path from the higher Galileo
+orbit explains.
+
+**Ephemeris.** The Kepler model is the same as for GPS, with three
+differences:
+- μ = 3.986004418 × 10¹⁴ m³/s² instead of the GPS value;
+- t0e and t0c are counted in 60 s steps;
+- the group delay for E1-only use is BGD(E1, E5b).
+
+`navigation.eccentric_anomaly` now takes μ from the ephemeris when it is
+given.
+
+### Synthetic test
+
+The generator transmits a 15-page I/NAV subframe (words 2, 4, 6, 10, 0 × 6,
+1, 3, 5, 0, 0), with `synth --galileo` too. At 30 dB-Hz, 34 s give 15 of 15
+pages without CRC errors, a complete ephemeris and the GST of each code
+period exactly. The Viterbi decoder still corrects every error at about 8 %
+raw symbol errors.
+
+### Real recording (60 s, 9 December 2026, 22:24 UTC)
+
+| Satellite | C/N0 | Pages | CRC ok | Ephemeris |
+|---|---|---|---|---|
+| E11 | 30.5 dB-Hz | 28 | 28 | complete |
+| E16 | 33.5 dB-Hz | 28 | 28 | complete |
+| E25 | 39.3 dB-Hz | 28 | 28 | complete |
+| E36 | 32.2 dB-Hz | 28 | 28 | complete |
+
+All four satellites delivered a complete ephemeris within 60 s.
+- Orbits: radius about 29 600 km, inclination 55–57°.
+- GGTO: A0 = +1.98 ns. GPS time and GST differ by only 2 ns.
+- In the same 60 s, GPS still lacked subframes 1/2 for PRN 1. Galileo's 2 s
+  pages with forward error correction reach a usable ephemeris faster and
+  more robustly.
+
+The live data also contain word types beyond the classic schedule:
+reduced ephemerides (16) and Reed–Solomon words (17–20). The decoder
+recognises them but does not use them.
+
+```bash
+gpslab nav recording.bin --system galileo --json galileo_nav.json
 ```

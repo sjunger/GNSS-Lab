@@ -24,7 +24,7 @@ automatically with synthetic data (inspired by the 40C3 talk
 | 5 | Live operation (continuous processing, position every second, ephemeris cache) | done | `gpslab live` → [docs](docs/stage5_live.md) |
 | 6A | Guard against jamming and spoofing | done | `gpslab guard` → [docs](docs/stage6_guard.md) |
 | 6C | Accuracy: Doppler velocity, carrier smoothing, Kalman filter | done | `gpslab pos`/`live --solver` → [docs](docs/stage6_accuracy.md) |
-| 6B | Galileo E1 – steps 1–2: codes, acquisition, tracking (I/NAV and position follow) | in progress | `gpslab acq`/`track --system galileo` → [docs](docs/stage6_galileo.md) |
+| 6B | Galileo E1 – steps 1–3: codes, acquisition, tracking, I/NAV (position follows) | in progress | `gpslab acq`/`track`/`nav --system galileo` → [docs](docs/stage6_galileo.md) |
 | 6D | further extensions (EGNOS) | later | |
 
 ## Installation
@@ -138,6 +138,7 @@ gpslab/
   estimation.py    stage 6C: Doppler velocity, Hatch carrier smoothing, Kalman filter
   galileo.py       stage 6B: Galileo E1 codes, BOC(1,1) replica, secondary code
   galtracking.py   stage 6B: Galileo tracking (pilot PLL, BOC DLL, secondary code sync)
+  inav.py          stage 6B: Galileo I/NAV (Viterbi, deinterleaving, CRC-24Q, words, GST)
   plots.py         plots for the command line (matplotlib)
   hackrf.py        recording via hackrf_transfer (receive only, transmit options blocked)
   cli.py           command line `gpslab`

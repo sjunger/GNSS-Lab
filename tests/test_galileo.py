@@ -152,3 +152,72 @@ def test_cli_track_galileo(tmp_path, capsys):
     assert "Tracking Galileo E" in out and out.count("tracking\n") >= 2
     tracks, meta = load(npz)
     assert {t.system for t in tracks} == {"galileo"} and "id" in tracks[0].data
+
+
+# --------------------------------------------------------------------------- step 3: I/NAV
+
+def test_crc24q_reference():
+    from gpslab import inav
+    bits = np.unpackbits(np.frombuffer(b"123456789", dtype=np.uint8))
+    assert inav.crc24q(bits) == 0xCDE703
+
+
+def test_viterbi_corrects_noisy_symbols():
+    from gpslab import inav
+    rng = np.random.default_rng(1)
+    raw_errors = 0
+    for _ in range(20):
+        bits = np.concatenate([rng.integers(0, 2, 114), np.zeros(6, int)]).astype(np.uint8)
+        sym = inav.part_symbols(bits)
+        assert sym.size == 250 and np.array_equal(sym[:10], inav.SYNC)
+        soft = (1 - 2.0 * sym[10:]) + rng.normal(0, 0.7, 240)
+        raw_errors += int(np.sum((soft < 0) != (sym[10:] == 1)))
+        dec, q = inav.viterbi(inav.deinterleave(soft), 120)
+        assert np.array_equal(dec, bits) and 0.5 < q <= 1.0
+    assert raw_errors > 100                      # about 8 % symbol errors, all corrected
+
+
+def test_interleaver_round_trip():
+    from gpslab import inav
+    x = np.arange(240)
+    assert np.array_equal(inav.deinterleave(inav.interleave(x)), x)
+    assert not np.array_equal(inav.interleave(x), x)
+
+
+@pytest.mark.parametrize("wt", [0, 1, 2, 3, 4, 5, 6, 10])
+def test_word_round_trip(wt):
+    from gpslab import inav
+    eph = inav.example_ephemeris(7, 345600.0, 1424)
+    vals = inav.word_values(wt, eph, 345002.0, 1424)
+    t, f = inav.decode_word(inav.encode_word(wt, vals))
+    assert t == wt
+    for name, n, scale, _signed in inav.WORDS[wt]:
+        if name in vals and not name.startswith(("spare", "res")):
+            assert f[name] == pytest.approx(vals[name], abs=scale)
+
+
+def test_inav_decoding_end_to_end(tmp_path):
+    """Synthetic Galileo satellite with I/NAV at 30 dB-Hz: 34 s give all
+    words, a complete ephemeris and the exact GST of each page."""
+    from gpslab import inav
+    from gpslab.signalgen import generate_file
+    from gpslab.tracking import ChannelStart, TrackParams, track_channel
+    s = SatSignal(prn=11, system="galileo", doppler=1830.0, doppler_rate=-0.5,
+                  code_phase=1234.5, cn0=30.0, nav_tow_s=345001.0, nav_week=2448)
+    sz = Scenario(fs=4e6, ppm=0.4, seed=3, sats=[s])
+    path = str(tmp_path / "inav.bin")
+    generate_file(path, sz, 34.0)
+    tr = track_channel(path, ChannelStart(11, sz.measured_doppler(s) + 10,
+                                          s.code_phase * sz.fs / 1.023e6, system="galileo"),
+                       TrackParams(fs=sz.fs))
+    ch = inav.decode_channel(tr)
+    assert ch.crc_errors == 0 and len(ch.pages) >= 14 and not ch.inverted
+    assert {0, 1, 2, 3, 4, 5, 6, 10} <= {p.word_type for p in ch.pages}
+    assert ch.week == 2448 - 1024
+    tm = ch.time_mark()
+    assert tm["tow_s"] == pytest.approx(345001.0 + 0.004 * tm["period"], abs=1e-9)
+    ref = inav.example_ephemeris(11, 345600.0, 1424)
+    e = ch.ephemeris
+    assert e is not None and e["iodnav"] == ref["iodnav"]
+    for key in ("sqrt_a", "e", "m0", "omega0", "i0", "af0"):
+        assert e[key] == pytest.approx(ref[key], rel=1e-6, abs=1e-9)

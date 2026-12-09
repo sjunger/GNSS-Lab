@@ -25,7 +25,7 @@ happened in between.
 |---|---|---|
 | Level | total power rises compared to the first 10 s (broadband jammer) | +3 / +6 dB |
 | Spectrum | narrow line that was not present in the first 10 s (continuous wave) | +10 / +20 dB above the reference |
-| Common C/N0 | C/N0 of all satellites drops at the same time (median of the drops) | 4 / 8 dB |
+| Common C/N0 | C/N0 of all satellites drops at the same time (median of the drops); judged only with ≥ 3 satellites | 4 / 8 dB |
 | Satellite losses | 3 satellites lost within 15 s | suspicious |
 
 Level and spectrum together distinguish a jammer from shadowing. A jammer

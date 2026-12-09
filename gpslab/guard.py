@@ -245,11 +245,14 @@ class Guard:
                 drop.append(float(np.median(before)) - float(np.median(now)))
         mean = float(np.mean(list(current.values()))) if current else float("nan")
         self.history["cn0"].append((t, mean))
-        # common drop
-        if len(drop) >= 2:
+        # common drop: with fewer than 3 satellites one fading or lost signal
+        # would already look "common" – not judged
+        if 0 < len(drop) < 3:
+            self._set(t, "cn0_drop", 0, f"not judged (only {len(drop)} satellite"
+                                        f"{'s' if len(drop) > 1 else ''})")
+        elif len(drop) >= 3:
             d = float(np.median(drop))
-            st = _level(d, self.par.cn0_drop_db) if len(drop) >= 3 else min(
-                1, _level(d, self.par.cn0_drop_db))
+            st = _level(d, self.par.cn0_drop_db)
             if st and self.p["level"].level:
                 text = f"C/N0 dropped by {d:.1f} dB on average, level rose – jammer"
             elif st:

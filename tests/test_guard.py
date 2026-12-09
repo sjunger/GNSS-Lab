@@ -260,3 +260,15 @@ def test_live_spoofer_later(folder):
     assert "the weaker one is being tracked" in p["peaks"]["text"]
     assert p["position"]["level"] == 0                     # real signals are still tracked
     assert g["spoofing"] == 2 and g["jamming"] == 0
+
+
+def test_cn0_drop_needs_three_satellites():
+    """Field run: with only two satellites, one fading signal raised a jamming
+    warning. Two satellites are not judged."""
+    g = gd.Guard(2e6)
+    values = {1: 36.0, 8: 30.0}
+    for t in range(0, 40):
+        g.channels(float(t), values)
+    for t in range(40, 45):
+        g.channels(float(t), {1: 30.0, 8: 22.0})
+    assert g.p["cn0_drop"].level == 0 and "not judged" in g.p["cn0_drop"].text

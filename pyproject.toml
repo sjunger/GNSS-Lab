@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "gpslab"
 version = "0.1.0"
-description = "GPS-Lab – GPS-L1-Empfänger in Software für HackRF-One-IQ-Daten (Lernprojekt)"
+description = "GPS-Lab – GPS L1 software receiver for HackRF One IQ data (learning project)"
 readme = "README.md"
 requires-python = ">=3.9"
 authors = [{ name = "Stefan Junger" }]
@@ -15,7 +15,7 @@ dependencies = ["numpy>=1.22"]
 
 [project.optional-dependencies]
 plot = ["matplotlib>=3.5"]
-schnell = ["scipy>=1.8"]
+fast = ["scipy>=1.8"]
 gui = ["PySide6>=6.5", "pyqtgraph>=0.13", "matplotlib>=3.5", "scipy>=1.8"]
 dev = ["pytest>=7", "matplotlib>=3.5", "scipy>=1.8", "PySide6>=6.5", "pyqtgraph>=0.13"]
 
@@ -29,7 +29,7 @@ gpslab-gui = "gpslab.gui:main"
 include = ["gpslab*"]
 
 [tool.setuptools.package-data]
-gpslab = ["ressourcen/*.png", "ressourcen/*.ico", "ressourcen/*.icns"]
+gpslab = ["resources/*.png", "resources/*.ico", "resources/*.icns"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

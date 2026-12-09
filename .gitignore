@@ -7,16 +7,18 @@ __pycache__/
 build/
 dist/
 
-# IQ-Aufnahmen und Ergebnisse gehören nicht ins Repository (zu groß)
+# IQ recordings and results do not belong in the repository (too large)
 *.bin
 *.iq
 *.cf32
 *.cs8
 *.cs16
+recordings/
+results/
 aufnahmen/
 ergebnisse/
 *.png
 
 # macOS
 .DS_Store
-!gpslab/ressourcen/*.png
+!gpslab/resources/*.png

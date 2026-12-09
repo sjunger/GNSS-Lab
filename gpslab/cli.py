@@ -1,10 +1,15 @@
-"""Kommandozeile: gpslab <befehl> …
+"""Command line: gpslab <command> …
 
-  gpslab info   DATEI         Pegel, Übersteuerung, DC, Spektrum einer Aufnahme
-  gpslab synth  AUSGABE       synthetische GPS-Aufnahme erzeugen (nur als Datei!)
-  gpslab acq    DATEI         Stufe 1: Satellitensuche (Acquisition)
-  gpslab track  DATEI         Stufe 2: Satelliten verfolgen (Tracking)
-  gpslab trackplot SPUR.npz   gespeicherte Tracking-Ergebnisse anzeigen
+  gpslab info      FILE        level, clipping, DC, spectrum of a recording
+  gpslab record    OUTPUT      record with the HackRF (receive only)
+  gpslab synth     OUTPUT      generate a synthetic GPS recording (file only!)
+  gpslab acq       FILE        stage 1: satellite search (acquisition)
+  gpslab track     FILE        stage 2: follow satellites (tracking)
+  gpslab trackplot TRACKS.npz  show saved tracking results
+  gpslab nav       FILE        stage 3: decode the navigation message
+  gpslab pos       FILE        stage 4: determine the position
+  gpslab live                  stage 5: live operation with the HackRF (or replay)
+  gpslab guard     FILE        stage 6: check a recording for jamming and spoofing
 """
 
 from __future__ import annotations
@@ -19,35 +24,35 @@ from typing import Optional
 import numpy as np
 
 from . import __version__
-from .konstanten import F_L1
+from .constants import F_L1
 
 
-# --------------------------------------------------------------------------- Hilfen
+# --------------------------------------------------------------------------- helpers
 
-def _zahl(text: str) -> float:
-    """Erlaubt Angaben wie 4e6, 4M, 1575.42M, 40k."""
+def _number(text: str) -> float:
+    """Accepts values like 4e6, 4M, 1575.42M, 40k."""
     t = text.strip().replace(",", ".")
-    faktor = {"k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9}.get(t[-1:], None)
-    return float(t[:-1]) * faktor if faktor else float(t)
+    factor = {"k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9}.get(t[-1:], None)
+    return float(t[:-1]) * factor if factor else float(t)
 
 
-def _gemeinsame_eingabe(ap: argparse.ArgumentParser):
-    ap.add_argument("datei", help="IQ-Datei (z. B. von hackrf_transfer -r)")
-    ap.add_argument("--fs", type=_zahl, default=4e6, help="Abtastrate [Hz] (Standard 4e6)")
+def _common_input(ap: argparse.ArgumentParser):
+    ap.add_argument("file", help="IQ file (e.g. from hackrf_transfer -r)")
+    ap.add_argument("--fs", type=_number, default=4e6, help="sample rate [Hz] (default 4e6)")
     ap.add_argument("--format", default="int8",
-                    help="Sampleformat: int8 (HackRF), uint8 (RTL-SDR), int16, float32 "
-                         "(Standard int8)")
-    ap.add_argument("--fc", type=_zahl, default=F_L1,
-                    help="Mittenfrequenz der Aufnahme [Hz] (Standard 1575.42M)")
+                    help="sample format: int8 (HackRF), uint8 (RTL-SDR), int16, float32 "
+                         "(default int8)")
+    ap.add_argument("--fc", type=_number, default=F_L1,
+                    help="centre frequency of the recording [Hz] (default 1575.42M)")
 
 
-def _pruefe_datei(pfad: str):
-    if not os.path.isfile(pfad):
-        sys.exit(f"Datei nicht gefunden: {pfad}")
+def _check_file(path: str):
+    if not os.path.isfile(path):
+        sys.exit(f"file not found: {path}")
 
 
-def _mittenversatz(args) -> float:
-    """Liegt die Aufnahme nicht genau auf L1, erscheint das Signal um F_L1 − fc verschoben."""
+def _centre_offset(args) -> float:
+    """If the recording is not exactly on L1, the signal appears shifted by F_L1 − fc."""
     return F_L1 - args.fc
 
 
@@ -55,223 +60,222 @@ def _mittenversatz(args) -> float:
 
 def cmd_info(args):
     from . import iq as iqm
-    _pruefe_datei(args.datei)
-    n_total = iqm.anzahl_samples(args.datei, args.format)
-    dauer = n_total / args.fs
-    print(f"Datei:        {args.datei}")
-    print(f"Format:       {args.format}, {args.fs/1e6:g} MS/s, Mitte {args.fc/1e6:.6f} MHz")
-    print(f"Länge:        {n_total} Samples = {dauer:.2f} s")
+    _check_file(args.file)
+    n_total = iqm.sample_count(args.file, args.format)
+    duration = n_total / args.fs
+    print(f"File:         {args.file}")
+    print(f"Format:       {args.format}, {args.fs/1e6:g} MS/s, centre {args.fc/1e6:.6f} MHz")
+    print(f"Length:       {n_total} samples = {duration:.2f} s")
     if n_total == 0:
         return
-    # Pegelverlauf in Abschnitten
-    abschnitt = int(args.abschnitt * args.fs)
-    zeiten, pegel = [], []
-    gesamt = None
-    print(f"\n   Zeit [s]   RMS [LSB]   Pegel [dBFS]   Clipping   DC [LSB]")
-    for i, pos in enumerate(range(0, n_total, abschnitt)):
-        n = min(abschnitt, n_total - pos)
-        st = iqm.statistik(iqm.read_iq(args.datei, args.format, pos, n), args.format)
-        zeiten.append(pos / args.fs)
-        pegel.append(st.dbfs)
-        if i < args.zeilen:
+    # level over time in sections
+    section = int(args.section * args.fs)
+    times, levels = [], []
+    first = None
+    print("\n   time [s]   RMS [LSB]   level [dBFS]   clipping   DC [LSB]")
+    for i, pos in enumerate(range(0, n_total, section)):
+        n = min(section, n_total - pos)
+        st = iqm.stats(iqm.read_iq(args.file, args.format, pos, n), args.format)
+        times.append(pos / args.fs)
+        levels.append(st.dbfs)
+        if i < args.rows:
             print(f"   {pos/args.fs:8.2f}   {st.rms:9.2f}   {st.dbfs:12.1f}   "
-                  f"{100*st.clipping_anteil:7.3f} %   {st.dc.real:+.2f}{st.dc.imag:+.2f}j")
-        if gesamt is None:
-            gesamt = st
-    if len(zeiten) > args.zeilen:
-        print(f"   … ({len(zeiten) - args.zeilen} weitere Abschnitte)")
-    print(f"\nPegel min/max: {min(pegel):.1f} / {max(pegel):.1f} dBFS")
-    print(f"I/Q-Ungleichgewicht (1. Abschnitt): {gesamt.iq_amplitude_db:+.2f} dB, "
-          f"{gesamt.iq_phase_grad:+.2f}°")
-    bewertung = []
-    if max(pegel) > -10:
-        bewertung.append("Pegel hoch – Übersteuerung möglich, Verstärkung (-l/-g) senken.")
-    if min(pegel) < -40:
-        bewertung.append("Pegel sehr niedrig – nur wenige Quantisierungsstufen, "
-                         "Verstärkung erhöhen (-l/-g).")
-    if gesamt.clipping_anteil > 1e-4:
-        bewertung.append("Clipping erkannt – Verstärkung senken.")
-    if pegel and len(pegel) > 1 and pegel[0] < np.median(pegel) - 3:
-        bewertung.append("Anfang deutlich leiser – Einschwingen; --skip bei acq verwenden.")
-    print("Bewertung:    " + ("\n              ".join(bewertung) if bewertung else
-                              "Pegel in Ordnung (für GNSS ist −35 … −15 dBFS gut)."))
+                  f"{100*st.clipping_fraction:7.3f} %   {st.dc.real:+.2f}{st.dc.imag:+.2f}j")
+        if first is None:
+            first = st
+    if len(times) > args.rows:
+        print(f"   … ({len(times) - args.rows} more sections)")
+    print(f"\nLevel min/max: {min(levels):.1f} / {max(levels):.1f} dBFS")
+    print(f"I/Q imbalance (1st section): {first.iq_amplitude_db:+.2f} dB, "
+          f"{first.iq_phase_deg:+.2f}°")
+    verdict = []
+    if max(levels) > -10:
+        verdict.append("level high – overload possible, reduce gain (-l/-g).")
+    if min(levels) < -40:
+        verdict.append("level very low – only a few quantisation steps, "
+                       "increase gain (-l/-g).")
+    if first.clipping_fraction > 1e-4:
+        verdict.append("clipping detected – reduce gain.")
+    if levels and len(levels) > 1 and levels[0] < np.median(levels) - 3:
+        verdict.append("beginning noticeably quieter – settling; use --skip with acq.")
+    print("Assessment:   " + ("\n              ".join(verdict) if verdict else
+                              "level fine (−35 … −15 dBFS is good for GNSS)."))
 
-    if args.plot or args.bild:
+    if args.plot or args.save:
         from . import plots
         n = min(n_total, int(args.fs * 0.5))
-        freq, psd = iqm.spektrum(iqm.read_iq(args.datei, args.format, 0, n, remove_dc=False),
+        freq, psd = iqm.spectrum(iqm.read_iq(args.file, args.format, 0, n, remove_dc=False),
                                  args.fs)
-        plots.info(freq, psd, zeiten, pegel, args.fs, args.bild, args.plot)
+        plots.info(freq, psd, times, levels, args.fs, args.save, args.plot)
 
 
 # --------------------------------------------------------------------------- synth
 
 def _parse_sat(text: str):
     from .signalgen import SatSignal
-    teile = text.split(":")
-    if not 1 <= len(teile) <= 4:
-        raise argparse.ArgumentTypeError("Format: PRN[:DOPPLER[:CODEPHASE[:CN0]]]")
-    werte = [_zahl(t) for t in teile]
-    s = SatSignal(prn=int(werte[0]))
-    if len(werte) > 1:
-        s.doppler = werte[1]
-    if len(werte) > 2:
-        s.code_phase = werte[2]
-    if len(werte) > 3:
-        s.cn0 = werte[3]
+    parts = text.split(":")
+    if not 1 <= len(parts) <= 4:
+        raise argparse.ArgumentTypeError("format: PRN[:DOPPLER[:CODEPHASE[:CN0]]]")
+    values = [_number(t) for t in parts]
+    s = SatSignal(prn=int(values[0]))
+    if len(values) > 1:
+        s.doppler = values[1]
+    if len(values) > 2:
+        s.code_phase = values[2]
+    if len(values) > 3:
+        s.cn0 = values[3]
     return s
 
 
-def _parse_stoerer(text: str):
-    """ART:JS[:FREQ[:START[:ENDE]]] – z. B. cw:25:200k:10 oder rauschen:10::5:20"""
-    from .signalgen import Stoerer
+def _parse_jammer(text: str):
+    """KIND:JS[:FREQ[:START[:END]]] – e.g. cw:25:200k:10 or noise:10::5:20"""
+    from .signalgen import Jammer
     t = text.split(":")
-    if len(t) < 2 or t[0] not in ("cw", "rauschen"):
-        raise argparse.ArgumentTypeError("ART:JS[:FREQ[:START[:ENDE]]], ART = cw oder rauschen")
-    wert = lambda i, d: _zahl(t[i]) if len(t) > i and t[i] else d
-    return Stoerer(t[0], float(t[1]), wert(2, 0.0), wert(3, 0.0), wert(4, None))
+    if len(t) < 2 or t[0] not in ("cw", "noise"):
+        raise argparse.ArgumentTypeError("KIND:JS[:FREQ[:START[:END]]], KIND = cw or noise")
+    value = lambda i, d: _number(t[i]) if len(t) > i and t[i] else d
+    return Jammer(t[0], float(t[1]), value(2, 0.0), value(3, 0.0), value(4, None))
 
 
 def _parse_spoofer(text: str):
-    """LOCATOR[:START[:CN0[:ZEITVERSATZ]]]"""
+    """LOCATOR[:START[:CN0[:TIME_OFFSET]]]"""
     t = text.split(":")
     try:
-        from .position import maidenhead_feld
-        maidenhead_feld(t[0])
-        return {"ort": t[0], "start_s": float(t[1]) if len(t) > 1 and t[1] else 0.0,
+        from .position import maidenhead_square
+        maidenhead_square(t[0])
+        return {"locator": t[0], "start_s": float(t[1]) if len(t) > 1 and t[1] else 0.0,
                 "cn0": float(t[2]) if len(t) > 2 and t[2] else 48.0,
-                "zeitversatz_s": float(t[3]) if len(t) > 3 and t[3] else 0.0}
+                "time_offset_s": float(t[3]) if len(t) > 3 and t[3] else 0.0}
     except (ValueError, KeyError) as e:
-        raise argparse.ArgumentTypeError(f"LOCATOR[:START[:CN0[:ZEITVERSATZ]]] ({e})")
+        raise argparse.ArgumentTypeError(f"LOCATOR[:START[:CN0[:TIME_OFFSET]]] ({e})")
 
 
 def cmd_synth(args):
-    from .signalgen import Szenario, erzeuge_datei, zufalls_szenario
-    if args.spoofer and not args.ort:
-        sys.exit("--spoofer braucht --ort (bahnkonsistentes Szenario)")
-    if args.ort:
-        from .waechter import beispiel_szenario
-        sz, _ = beispiel_szenario(args.ort, args.dauer, fs=args.fs, tow=args.tow,
-                                  woche=args.woche, max_sats=args.anzahl,
-                                  stoerer=args.stoerer or [], spoofer=args.spoofer,
-                                  seed=args.seed or 4, ppm=args.ppm)
-        sz.pegel_dbfs = args.pegel
+    from .signalgen import Scenario, generate_file, random_scenario
+    if args.spoofer and not args.locator:
+        sys.exit("--spoofer needs --locator (orbit-consistent scenario)")
+    if args.locator:
+        from .guard import example_scenario
+        sz, _ = example_scenario(args.locator, args.duration, fs=args.fs, tow=args.tow,
+                                 week=args.week, max_sats=args.count,
+                                 jammers=args.jammer or [], spoofer=args.spoofer,
+                                 seed=args.seed or 4, ppm=args.ppm)
+        sz.level_dbfs = args.level
     elif args.sat:
-        sz = Szenario(fs=args.fs, ppm=args.ppm, pegel_dbfs=args.pegel, seed=args.seed,
+        sz = Scenario(fs=args.fs, ppm=args.ppm, level_dbfs=args.level, seed=args.seed,
                       sats=args.sat)
     else:
-        sz = zufalls_szenario(args.anzahl, fs=args.fs, ppm=args.ppm, seed=args.seed,
-                              cn0_bereich=(args.cn0_min, args.cn0_max), pegel_dbfs=args.pegel)
+        sz = random_scenario(args.count, fs=args.fs, ppm=args.ppm, seed=args.seed,
+                             cn0_range=(args.cn0_min, args.cn0_max), level_dbfs=args.level)
     sz.dc = complex(args.dc, args.dc)
-    if not args.ort:
-        sz.stoerer = args.stoerer or []
+    if not args.locator:
+        sz.jammers = args.jammer or []
     for sat in sz.sats:
-        if args.ort:
-            continue                          # Navigationsdaten passen schon zur Bahn
-        if args.zufallsbits:
+        if args.locator:
+            continue                          # navigation data already matches the orbit
+        if args.random_bits:
             sat.nav_tow_s = None
         elif sat.nav_bits is None:
-            sat.nav_tow_s, sat.nav_woche = args.tow, args.woche
-    print("Erzeuge synthetische GPS-Aufnahme (nur zur Auswertung – niemals aussenden!)")
-    print(f"  {args.dauer:g} s, {args.fs/1e6:g} MS/s, {args.format}, Pegel {args.pegel:g} dBFS, "
-          f"Quarzversatz {args.ppm:+g} ppm = {sz.versatz_hz():+.0f} Hz")
-    if args.zufallsbits:
-        print("  Navigationsbits: zufällig")
+            sat.nav_tow_s, sat.nav_week = args.tow, args.week
+    print("Generating a synthetic GPS recording (for analysis only – never transmit!)")
+    print(f"  {args.duration:g} s, {args.fs/1e6:g} MS/s, {args.format}, level {args.level:g} dBFS, "
+          f"crystal offset {args.ppm:+g} ppm = {sz.offset_hz():+.0f} Hz")
+    if args.random_bits:
+        print("  navigation bits: random")
     else:
-        from .navigation import gps_zeit_text
-        print(f"  Navigationsnachricht ab {gps_zeit_text(args.woche, args.tow)} "
-              f"(Woche {args.woche}, TOW {args.tow:g} s, Beispiel-Ephemeriden)")
-    print("   PRN   Doppler[Hz]   gemessen[Hz]   Codephase[Chips]   C/N0[dB-Hz]")
+        from .navigation import gps_time_text
+        print(f"  navigation message from {gps_time_text(args.week, args.tow)} "
+              f"(week {args.week}, TOW {args.tow:g} s, example ephemerides)")
+    print("   PRN   Doppler[Hz]   measured[Hz]   codephase[chips]   C/N0[dB-Hz]")
     for s in sz.sats:
-        print(f"   {s.prn:3d}   {s.doppler:+10.0f}   {sz.gemessener_doppler(s):+11.0f}   "
+        print(f"   {s.prn:3d}   {s.doppler:+10.0f}   {sz.measured_doppler(s):+11.0f}   "
               f"{s.code_phase:16.2f}   {s.cn0:11.1f}"
-              + (f"   ab {s.start_s:g} s (Spoofer)" if s.start_s or args.spoofer and s.cn0 ==
+              + (f"   from {s.start_s:g} s (spoofer)" if s.start_s or args.spoofer and s.cn0 ==
                  args.spoofer["cn0"] else ""))
-    for st in sz.stoerer:
-        print(f"  Störer {st.art}: J/S {st.js_db:g} dB, {st.frequenz / 1e3:+g} kHz, "
-              f"{st.start_s:g} s bis {'Ende' if st.ende_s is None else f'{st.ende_s:g} s'}")
+    for jm in sz.jammers:
+        print(f"  jammer {jm.kind}: J/S {jm.js_db:g} dB, {jm.frequency / 1e3:+g} kHz, "
+              f"{jm.start_s:g} s to {'end' if jm.end_s is None else f'{jm.end_s:g} s'}")
     t0 = time.time()
-    n = erzeuge_datei(args.ausgabe, sz, args.dauer, args.format)
-    print(f"Geschrieben: {args.ausgabe} ({n} Samples) und {args.ausgabe}.json "
+    n = generate_file(args.output, sz, args.duration, args.format)
+    print(f"Written: {args.output} ({n} samples) and {args.output}.json "
           f"in {time.time()-t0:.1f} s")
 
 
 # --------------------------------------------------------------------------- acq
 
-def _prn_liste(text: str):
+def _prn_list(text: str):
     prns = set()
-    for teil in text.split(","):
-        if "-" in teil:
-            a, b = teil.split("-")
+    for part in text.split(","):
+        if "-" in part:
+            a, b = part.split("-")
             prns.update(range(int(a), int(b) + 1))
-        elif teil.strip():
-            prns.add(int(teil))
+        elif part.strip():
+            prns.add(int(part))
     if not prns or min(prns) < 1 or max(prns) > 32:
-        raise argparse.ArgumentTypeError("PRNs 1–32, z. B. 1-32 oder 3,7,12")
+        raise argparse.ArgumentTypeError("PRNs 1–32, e.g. 1-32 or 3,7,12")
     return sorted(prns)
 
 
 def cmd_acq(args):
-    from .acquisition import AcqParameter, acquire, korrelation, nachsuche, samples_pro_ms
-    from .iq import anzahl_samples, read_iq
+    from .acquisition import AcqParams, acquire, correlate, refine, samples_per_ms
+    from .iq import read_iq, sample_count
 
-    _pruefe_datei(args.datei)
-    par = AcqParameter(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
-                       doppler_step=args.step,
-                       doppler_mitte=args.mitte + _mittenversatz(args),
-                       schwelle=args.schwelle, z_schwelle=args.signifikanz,
-                       max_sat_doppler=args.max_sat_doppler,
-                       max_ppm=args.max_ppm, code_doppler=not args.ohne_code_doppler,
-                       prns=args.prn)
-    n = samples_pro_ms(args.fs)
-    ms_lesen = max(args.ms, args.nachsuche or 0)
+    _check_file(args.file)
+    par = AcqParams(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
+                    doppler_step=args.step,
+                    doppler_center=args.center + _centre_offset(args),
+                    threshold=args.threshold, z_threshold=args.significance,
+                    max_sat_doppler=args.max_sat_doppler,
+                    max_ppm=args.max_ppm, code_doppler=not args.no_code_doppler,
+                    prns=args.prn)
+    n = samples_per_ms(args.fs)
+    ms_read = max(args.ms, args.refine or 0)
     start = int(round(args.skip * args.fs / 1000))
-    total = anzahl_samples(args.datei, args.format)
-    if start + ms_lesen * n > total:
-        sys.exit(f"Datei zu kurz: {total/args.fs:.3f} s vorhanden, benötigt "
-                 f"{(start + ms_lesen*n)/args.fs:.3f} s (--skip {args.skip:g} ms + {ms_lesen} ms)")
-    print(f"Lese {args.datei} ab {args.skip:g} ms …")
-    iq = read_iq(args.datei, args.format, start, ms_lesen * n, remove_dc=True)
+    total = sample_count(args.file, args.format)
+    if start + ms_read * n > total:
+        sys.exit(f"file too short: {total/args.fs:.3f} s available, "
+                 f"{(start + ms_read*n)/args.fs:.3f} s needed (--skip {args.skip:g} ms + {ms_read} ms)")
+    print(f"Reading {args.file} from {args.skip:g} ms …")
+    iq = read_iq(args.file, args.format, start, ms_read * n, remove_dc=True)
     rms = float(np.sqrt(np.mean(np.abs(iq[: args.ms * n]) ** 2)))
     from .iq import get_format
-    vs = get_format(args.format).vollaussteuerung
-    print(f"  {args.ms * n} Samples, RMS {rms:.1f} LSB ({20*np.log10(max(rms,1e-12)/vs):.1f} dBFS)")
+    fsc = get_format(args.format).full_scale
+    print(f"  {args.ms * n} samples, RMS {rms:.1f} LSB ({20*np.log10(max(rms,1e-12)/fsc):.1f} dBFS)")
 
     n_dop = len(par.dopplers())
-    print(f"Suche PRN {_prn_text(par.prns)}, Doppler {par.doppler_mitte:+.0f} Hz ±"
-          f"{par.doppler_max/1000:g} kHz in {par.doppler_step:g}-Hz-Schritten ({n_dop} Bins), "
-          f"{par.ms} ms nichtkohärent …")
-    erg = acquire(iq, par, start_sample=start)
-    print(f"  fertig in {erg.rechenzeit:.1f} s")
+    print(f"Searching PRN {_prn_text(par.prns)}, Doppler {par.doppler_center:+.0f} Hz ±"
+          f"{par.doppler_max/1000:g} kHz in {par.doppler_step:g} Hz steps ({n_dop} bins), "
+          f"{par.ms} ms non-coherent …")
+    res = acquire(iq, par, start_sample=start)
+    print(f"  done in {res.compute_time:.1f} s")
 
-    if args.nachsuche:
-        if erg.versatz_sicher:
-            print(f"Nachsuche: übrige PRNs im Fenster {erg.versatz_hz:+.0f} Hz "
-                  f"±{par.max_sat_doppler/1000:g} kHz mit {args.nachsuche} ms …")
+    if args.refine:
+        if res.offset_reliable:
+            print(f"Refinement: remaining PRNs in the window {res.offset_hz:+.0f} Hz "
+                  f"±{par.max_sat_doppler/1000:g} kHz with {args.refine} ms …")
             t0 = time.time()
-            neu = nachsuche(erg, iq, args.nachsuche)
-            print(f"  fertig in {time.time()-t0:.1f} s, neu gefunden: "
-                  f"{', '.join(map(str, neu)) if neu else 'keine'}")
+            new = refine(res, iq, args.refine)
+            print(f"  done in {time.time()-t0:.1f} s, newly found: "
+                  f"{', '.join(map(str, new)) if new else 'none'}")
         else:
-            print("Nachsuche übersprungen: Quarzversatz nicht sicher geschätzt (< 3 Satelliten).")
+            print("Refinement skipped: crystal offset not reliably estimated (< 3 satellites).")
     print()
-    _tabelle(erg)
-    _soll_vergleich(args, erg)
+    _table(res)
+    _truth_comparison(args, res)
 
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
-            json.dump(erg.als_dict(), fh, indent=2, ensure_ascii=False)
-        print(f"\nErgebnis gespeichert: {args.json}")
+            json.dump(res.as_dict(), fh, indent=2, ensure_ascii=False)
+        print(f"\nResult saved: {args.json}")
 
-    if args.plot or args.bild:
+    if args.plot or args.save:
         from . import plots
-        prn = args.flaeche or (max(erg.kanaele, key=lambda k: k.signifikanz).prn)
-        # Korrelationsfläche nur für den gewünschten Satelliten nachrechnen (spart Speicher)
-        k = erg.kanal(prn)
-        roh = korrelation(iq, par.fs, par.ms, par.dopplers(), [prn], par.code_doppler, [prn])
-        erg.flaechen[prn] = roh["flaechen"][prn]
-        erg.doppler_profil[prn] = roh["profil"][0]
-        plots.acquisition(erg, prn, args.bild, args.plot)
+        prn = args.surface or (max(res.channels, key=lambda k: k.significance).prn)
+        # recompute the correlation surface only for the chosen satellite (saves memory)
+        raw = correlate(iq, par.fs, par.ms, par.dopplers(), [prn], par.code_doppler, [prn])
+        res.surfaces[prn] = raw["surfaces"][prn]
+        res.doppler_profile[prn] = raw["profile"][0]
+        plots.acquisition(res, prn, args.save, args.plot)
 
 
 def _prn_text(prns):
@@ -281,745 +285,742 @@ def _prn_text(prns):
     return ",".join(map(str, prns))
 
 
-def _tabelle(erg):
-    print(" PRN  Peak/Neben  Signif.  SNR[dB]  C/N0*[dB-Hz]  Doppler gemessen  Sat-Doppler  "
-          "Codephase[Chips]  Status")
-    print(" ---  ----------  -------  -------  ------------  ----------------  -----------  "
+def _table(res):
+    print(" PRN  peak/side  signif.  SNR[dB]  C/N0*[dB-Hz]  measured Doppler  sat Doppler  "
+          "codephase[chips]  status")
+    print(" ---  ---------  -------  -------  ------------  ----------------  -----------  "
           "----------------  ------")
-    for k in sorted(erg.kanaele, key=lambda k: -k.signifikanz):
+    for k in sorted(res.channels, key=lambda k: -k.significance):
         sd = f"{k.sat_doppler:+8.0f} Hz" if k.sat_doppler is not None else "          -"
-        cn0 = f"{k.cn0_dbhz:12.1f}" if k.gefunden else "           -"
-        st = k.status + (" (Nachsuche)" if k.nachsuche else "")
-        if k.hinweis:
-            st += f" – {k.hinweis}"
-        print(f" {k.prn:3d}  {k.ratio:10.2f}  {k.signifikanz:7.1f}  {k.snr_db:7.1f}  {cn0}  {k.doppler:+13.0f} Hz  "
-              f"{sd}  {k.code_phase_chips:16.2f}  {st}")
+        cn0 = f"{k.cn0_dbhz:12.1f}" if k.detected else "           -"
+        st = k.status + (" (refined)" if k.refined else "")
+        if k.note:
+            st += f" – {k.note}"
+        print(f" {k.prn:3d}  {k.ratio:9.2f}  {k.significance:7.1f}  {k.snr_db:7.1f}  {cn0}  "
+              f"{k.doppler:+13.0f} Hz  {sd}  {k.code_phase_chips:16.2f}  {st}")
     print()
-    gef = erg.gefunden()
-    if gef:
-        print(f"Gefunden: {len(gef)} Satelliten: {', '.join(str(k.prn) for k in gef)}")
-        if erg.versatz_hz is not None:
-            print(f"Gemeinsamer Frequenzversatz (Empfängeroszillator): {erg.versatz_hz:+.0f} Hz "
-                  f"≈ {erg.versatz_ppm:+.2f} ppm"
-                  + ("" if erg.versatz_sicher else "  (unsicher)"))
-        print("  Sat-Doppler = gemessener Doppler minus Versatz; realistisch sind etwa ±5 kHz.")
-        print("  Der Versatz ist der Median der Funde – Genauigkeit ca. ±1–2 kHz, "
-              "exakt erst mit der Positionslösung.")
-        print(f"  Gefunden heißt: Peak/Nebenpeak ≥ {erg.parameter.schwelle:g} oder "
-              f"Signifikanz ≥ {erg.parameter.z_schwelle:g} σ.")
-        print("  * C/N0 aus der Acquisition: grobe Schätzung (eher 1–2 dB zu niedrig).")
+    found = res.found()
+    if found:
+        print(f"Found: {len(found)} satellites: {', '.join(str(k.prn) for k in found)}")
+        if res.offset_hz is not None:
+            print(f"Common frequency offset (receiver oscillator): {res.offset_hz:+.0f} Hz "
+                  f"≈ {res.offset_ppm:+.2f} ppm"
+                  + ("" if res.offset_reliable else "  (uncertain)"))
+        print("  sat Doppler = measured Doppler minus offset; about ±5 kHz is realistic.")
+        print("  The offset is the median of the detections – accuracy about ±1–2 kHz, "
+              "exact only with the position solution.")
+        print(f"  Found means: peak/side peak ≥ {res.params.threshold:g} or "
+              f"significance ≥ {res.params.z_threshold:g} σ.")
+        print("  * C/N0 from the acquisition: rough estimate (rather 1–2 dB too low).")
     else:
-        print("Keine Satelliten über der Schwelle gefunden.")
-        print("Tipps: Antenne mit freier Sicht zum Himmel, Bias-Tee aktiv (-p 1)?, "
-              "--ms 100 oder --nachsuche 400 probieren, Verstärkung prüfen (gpslab info), ohne TCXO --doppler 40000.")
-    for h in erg.hinweise:
-        print(f"Hinweis: {h}")
+        print("No satellites found above the threshold.")
+        print("Tips: antenna with a clear view of the sky, bias tee on (-p 1)?, "
+              "try --ms 100 or --refine 400, check the gain (gpslab info), "
+              "without TCXO --doppler 40000.")
+    for h in res.notes:
+        print(f"Note: {h}")
 
 
-def _soll_vergleich(args, erg):
-    """Bei synthetischen Dateien: Vergleich mit den Sollwerten aus DATEI.json."""
-    meta_pfad = args.datei + ".json"
-    if args.ohne_soll or not os.path.isfile(meta_pfad):
+def _truth_comparison(args, res):
+    """For synthetic files: comparison with the expected values from FILE.json."""
+    meta_path = args.file + ".json"
+    if args.no_truth or not os.path.isfile(meta_path):
         return
     try:
-        with open(meta_pfad, encoding="utf-8") as fh:
+        with open(meta_path, encoding="utf-8") as fh:
             meta = json.load(fh)
-        sats = meta["satelliten"]
+        sats = meta["satellites"]
     except (OSError, ValueError, KeyError):
         return
-    print(f"\nVergleich mit Sollwerten aus {meta_pfad} (synthetische Aufnahme):")
-    print(f"  Versatz soll {meta['versatz_hz']:+.0f} Hz, ist "
-          + (f"{erg.versatz_hz:+.0f} Hz" if erg.versatz_hz is not None else "–"))
-    print("   PRN   C/N0 soll   gefunden   ΔDoppler[Hz]   ΔCodephase[Chips]")
-    soll_prns = set()
+    print(f"\nComparison with expected values from {meta_path} (synthetic recording):")
+    print(f"  offset expected {meta['offset_hz']:+.0f} Hz, measured "
+          + (f"{res.offset_hz:+.0f} Hz" if res.offset_hz is not None else "–"))
+    print("   PRN   C/N0 true   found   ΔDoppler[Hz]   Δcodephase[chips]")
+    true_prns = set()
     for s in sats:
-        soll_prns.add(s["prn"])
-        if s["prn"] not in [k.prn for k in erg.kanaele]:
+        true_prns.add(s["prn"])
+        if s["prn"] not in [k.prn for k in res.channels]:
             continue
-        k = erg.kanal(s["prn"])
-        start_chips = erg.start_sample * 1.023e6 / erg.parameter.fs
-        # Codephase des Solls zum Startsample des Suchfensters fortschreiben
-        cp_soll = (s["code_phase"] - start_chips * (1 + s["gemessener_doppler"] / F_L1)) % 1023
-        dcp = (k.code_phase_chips - cp_soll + 511.5) % 1023 - 511.5
-        print(f"   {s['prn']:3d}   {s['cn0']:9.1f}   {'ja' if k.ok else 'NEIN':>8}   "
-              f"{k.doppler - s['gemessener_doppler']:+12.1f}   {dcp:+17.3f}")
-    fehl = [k.prn for k in erg.gefunden() if k.prn not in soll_prns]
-    print(f"  Fehlalarme: {', '.join(map(str, fehl)) if fehl else 'keine'}")
+        k = res.channel(s["prn"])
+        start_chips = res.start_sample * 1.023e6 / res.params.fs
+        # advance the expected code phase to the start sample of the search window
+        cp_true = (s["code_phase"] - start_chips * (1 + s["measured_doppler"] / F_L1)) % 1023
+        dcp = (k.code_phase_chips - cp_true + 511.5) % 1023 - 511.5
+        print(f"   {s['prn']:3d}   {s['cn0']:9.1f}   {'yes' if k.ok else 'NO':>5}   "
+              f"{k.doppler - s['measured_doppler']:+12.1f}   {dcp:+17.3f}")
+    false = [k.prn for k in res.found() if k.prn not in true_prns]
+    print(f"  false alarms: {', '.join(map(str, false)) if false else 'none'}")
 
 
 # --------------------------------------------------------------------------- track
 
-def _acq_fuer_tracking(args) -> dict:
-    """Startwerte: aus --acq JSON oder durch eigene (gestufte) Acquisition."""
-    from .acquisition import AcqParameter, suche_gestuft
+def _acq_for_tracking(args) -> dict:
+    """Start values: from --acq JSON or by a separate (staged) acquisition."""
+    from .acquisition import AcqParams, staged_search
     if args.acq:
         with open(args.acq, encoding="utf-8") as fh:
             return json.load(fh)
-    print("Keine --acq-Datei angegeben: führe zuerst die Acquisition aus …")
-    par = AcqParameter(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
-                       doppler_mitte=_mittenversatz(args))
+    print("No --acq file given: running the acquisition first …")
+    par = AcqParams(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
+                    doppler_center=_centre_offset(args))
     try:
-        erg, _iq = suche_gestuft(args.datei, args.format, par, skip_ms=args.skip,
-                                 nachsuche_ms=args.nachsuche, lang_ms=args.lang_ms)
+        res, _iq = staged_search(args.file, args.format, par, skip_ms=args.skip,
+                                 refine_ms=args.refine, long_ms=args.long_ms)
     except ValueError as e:
         sys.exit(str(e))
-    print(f"  gefunden: {', '.join(str(k.prn) for k in erg.gefunden()) or 'keine'} "
-          f"({erg.rechenzeit:.1f} s)")
-    return erg.als_dict()
+    print(f"  found: {', '.join(str(k.prn) for k in res.found()) or 'none'} "
+          f"({res.compute_time:.1f} s)")
+    return res.as_dict()
 
 
-def _track_tabelle(spuren):
-    print(" PRN  Dauer[s]  Bitgrenze  PLL ab[s]  C/N0[dB-Hz]  Lock-Anteil  "
-          "Doppler Start→Ende [Hz]  Rate[Hz/s]  Status")
-    print(" ---  --------  ---------  ---------  -----------  -----------  "
-          "-----------------------  ----------  ------")
-    for sp in spuren:
-        z = sp.zusammenfassung()
-        if not z.get("codeperioden"):
-            print(f" {sp.prn:3d}  {'–':>8}  {sp.status}")
+def _track_table(tracks):
+    print(" PRN  dur.[s]  bit bound.  PLL from[s]  C/N0[dB-Hz]  lock frac.  "
+          "Doppler start→end [Hz]  rate[Hz/s]  status")
+    print(" ---  -------  ----------  -----------  -----------  ----------  "
+          "----------------------  ----------  ------")
+    for tr in tracks:
+        z = tr.summary()
+        if not z.get("code_periods"):
+            print(f" {tr.prn:3d}  {'–':>7}  {tr.status}")
             continue
-        cn0 = f"{z['cn0_mittel_dbhz']:11.1f}" if z["cn0_mittel_dbhz"] is not None else "          –"
+        cn0 = f"{z['cn0_mean_dbhz']:11.1f}" if z["cn0_mean_dbhz"] is not None else "          –"
         rate = f"{z['doppler_rate_hz_s']:+10.2f}" if z["doppler_rate_hz_s"] is not None else "         –"
-        pll = f"{z['pll_ab_s']:9.2f}" if z["pll_ab_s"] is not None else "        –"
-        bg = f"{z['bitgrenze']:9d}" if z["bitgrenze"] is not None else "        –"
-        print(f" {sp.prn:3d}  {z['dauer_s']:8.2f}  {bg}  {pll}  {cn0}  "
-              f"{100*z['lock_anteil']:10.1f} %  {z['doppler_start_hz']:+10.0f} → "
-              f"{z['doppler_ende_hz']:+8.0f}  {rate}  {sp.status}")
-    print("\n  Lock-Anteil: Zeitanteil im PLL-Betrieb mit Lock-Indikator > Schwelle.")
-    print("  Die Doppler-Rate echter Satelliten liegt bei etwa −1 … +1 Hz/s "
-          "(plus Drift des Empfängeroszillators).")
+        pll = f"{z['pll_from_s']:11.2f}" if z["pll_from_s"] is not None else "          –"
+        bb = f"{z['bit_boundary']:10d}" if z["bit_boundary"] is not None else "         –"
+        print(f" {tr.prn:3d}  {z['duration_s']:7.2f}  {bb}  {pll}  {cn0}  "
+              f"{100*z['lock_fraction']:8.1f} %  {z['doppler_start_hz']:+10.0f} → "
+              f"{z['doppler_end_hz']:+8.0f}  {rate}  {tr.status}")
+    print("\n  lock fraction: share of time in PLL mode with lock indicator > threshold.")
+    print("  The Doppler rate of real satellites is about −1 … +1 Hz/s "
+          "(plus drift of the receiver oscillator).")
 
 
-def _spuren_berechnen(args):
-    from .tracking import TrackParameter, starts_aus_acq, verfolge_alle
-    _pruefe_datei(args.datei)
-    acq = _acq_fuer_tracking(args)
-    starts = starts_aus_acq(acq, args.prn)
+def _compute_tracks(args):
+    from .tracking import TrackParams, starts_from_acq, track_all
+    _check_file(args.file)
+    acq = _acq_for_tracking(args)
+    starts = starts_from_acq(acq, args.prn)
     if not starts:
-        sys.exit("Keine Satelliten zum Verfolgen (Acquisition ohne Fund).")
-    par = TrackParameter(fs=args.fs, fmt=args.format, dauer=args.dauer, koh_ms=args.koh_ms,
-                         bn_pll=args.bn_pll, bn_dll=args.bn_dll, bn_fll=args.bn_fll,
-                         korrelatorabstand=args.korrelatorabstand)
-    print(f"Verfolge PRN {', '.join(str(s.prn) for s in starts)}"
-          + (f" über {args.dauer:g} s" if args.dauer else " bis zum Dateiende")
-          + f" (PLL {par.bn_pll:g} Hz, {par.koh_ms} ms kohärent, DLL {par.bn_dll:g} Hz) …")
+        sys.exit("No satellites to track (acquisition found nothing).")
+    par = TrackParams(fs=args.fs, fmt=args.format, duration=args.duration, coh_ms=args.coh_ms,
+                      bn_pll=args.bn_pll, bn_dll=args.bn_dll, bn_fll=args.bn_fll,
+                      correlator_spacing=args.correlator_spacing)
+    print(f"Tracking PRN {', '.join(str(s.prn) for s in starts)}"
+          + (f" for {args.duration:g} s" if args.duration else " to the end of the file")
+          + f" (PLL {par.bn_pll:g} Hz, {par.coh_ms} ms coherent, DLL {par.bn_dll:g} Hz) …")
     t0 = time.time()
 
-    def fortschritt(sp):
-        print(f"  PRN {sp.prn:2d}: {len(sp)} ms in {sp.rechenzeit:.1f} s – {sp.status}")
+    def progress(tr):
+        print(f"  PRN {tr.prn:2d}: {len(tr)} ms in {tr.compute_time:.1f} s – {tr.status}")
 
-    spuren = verfolge_alle(args.datei, starts, par, prozesse=args.prozesse,
-                           fortschritt=fortschritt)
-    print(f"  gesamt {time.time() - t0:.1f} s\n")
-    return spuren, par
+    tracks = track_all(args.file, starts, par, processes=args.processes, progress=progress)
+    print(f"  total {time.time() - t0:.1f} s\n")
+    return tracks, par
 
 
 def cmd_track(args):
-    from .tracking import speichere
-    spuren, par = _spuren_berechnen(args)
-    _track_tabelle(spuren)
+    from .tracking import save
+    tracks, par = _compute_tracks(args)
+    _track_table(tracks)
     if args.npz:
-        speichere(args.npz, spuren, par, args.datei)
-        print(f"\nSpuren gespeichert: {args.npz}")
-    _track_grafik(args, spuren)
+        save(args.npz, tracks, par, args.file)
+        print(f"\nTracks saved: {args.npz}")
+    _track_plot(args, tracks)
 
 
-def _track_grafik(args, spuren):
-    if not (args.plot or args.bild):
+def _track_plot(args, tracks):
+    if not (args.plot or args.save):
         return
     from . import plots
-    if args.kanal:
-        sp = next((s for s in spuren if s.prn == args.kanal), None)
-        if sp is None:
-            sys.exit(f"PRN {args.kanal} wurde nicht verfolgt.")
-        plots.tracking_kanal(sp, args.bild, args.plot)
+    if args.channel:
+        tr = next((s for s in tracks if s.prn == args.channel), None)
+        if tr is None:
+            sys.exit(f"PRN {args.channel} was not tracked.")
+        plots.tracking_channel(tr, args.save, args.plot)
     else:
-        plots.tracking_uebersicht(spuren, args.bild, args.plot)
+        plots.tracking_overview(tracks, args.save, args.plot)
 
 
 def cmd_trackplot(args):
-    from .tracking import lade
-    _pruefe_datei(args.spur)
-    spuren, meta = lade(args.spur)
-    print(f"Spuren aus {args.spur} (Quelle {meta.get('quelle')}):\n")
-    _track_tabelle(spuren)
-    if not (args.plot or args.bild):
+    from .tracking import load
+    _check_file(args.tracks)
+    tracks, meta = load(args.tracks)
+    print(f"Tracks from {args.tracks} (source {meta.get('source')}):\n")
+    _track_table(tracks)
+    if not (args.plot or args.save):
         args.plot = True
-    _track_grafik(args, spuren)
+    _track_plot(args, tracks)
 
 
 # --------------------------------------------------------------------------- nav
 
-def _nav_tabelle(kanaele):
-    from .navigation import gps_zeit_text
-    print(" PRN   Bits  Subframes        Wörter ok  Woche  erste Sendezeit (Subframe-Beginn)  Status")
-    print(" ---  -----  ---------------  ---------  -----  ---------------------------------  ------")
-    for k in kanaele:
+def _nav_table(channels):
+    from .navigation import gps_time_text
+    print(" PRN   bits  subframes        words ok  week   first transmit time (subframe start)  status")
+    print(" ---  -----  ---------------  --------  -----  ------------------------------------  ------")
+    for k in channels:
         ids = " ".join(str(sf.id) + ("" if sf.ok else "*") for sf in k.subframes) or "–"
-        w = f"{k.woerter - k.paritaetsfehler}/{k.woerter}" if k.woerter else "–"
-        zm = k.zeitmarke()
-        zeit = gps_zeit_text(k.woche, zm["tow_s"]) if zm else "–"
-        woche = str(k.woche) if k.woche is not None else "–"
-        print(f" {k.prn:3d}  {len(k.strom):5d}  {ids:15s}  {w:>9s}  {woche:>5s}  {zeit:33s}  {k.hinweis}")
-    print("\n  * = Subframe unvollständig (Dateiende) oder mit Paritätsfehlern.")
+        w = f"{k.words - k.parity_errors}/{k.words}" if k.words else "–"
+        tm = k.time_mark()
+        t = gps_time_text(k.week, tm["tow_s"]) if tm else "–"
+        week = str(k.week) if k.week is not None else "–"
+        print(f" {k.prn:3d}  {len(k.stream):5d}  {ids:15s}  {w:>8s}  {week:>5s}  {t:36s}  {k.note}")
+    print("\n  * = subframe incomplete (end of file) or with parity errors.")
 
 
-def _nav_details(kanaele):
-    from .navigation import FELDER_IONO_UTC, FELDER_SF, uhrkorrektur
-    einheiten = {n: t[4] for tab in list(FELDER_SF.values()) + [FELDER_IONO_UTC] for n, t in tab.items()}
-    for k in kanaele:
-        zm = k.zeitmarke()
-        if zm:
-            print(f"\nPRN {k.prn}: Bit {zm['bit']} (Sample {zm['sample']:.1f}) wurde zur GPS-Zeit "
-                  f"{zm['tow_s']:.0f} s der Woche gesendet.")
-        if k.ephemeride:
-            e = k.ephemeride
-            print(f"  Ephemeride (IODE {e['iode']}, t_oe {e['toe']:.0f} s, Gesundheit {e['gesundheit']}):")
-            for name, wert in e.items():
-                if name in einheiten:
-                    print(f"    {name:12s} {wert: .12g} {einheiten[name]}")
-            if zm:
-                print(f"  Uhrkorrektur Δt_SV bei der Zeitmarke: {uhrkorrektur(e, zm['tow_s']) * 1e6:+.3f} µs")
+def _nav_details(channels):
+    from .navigation import FIELDS_IONO_UTC, FIELDS_SF, clock_correction
+    units = {n: t[4] for tab in list(FIELDS_SF.values()) + [FIELDS_IONO_UTC] for n, t in tab.items()}
+    for k in channels:
+        tm = k.time_mark()
+        if tm:
+            print(f"\nPRN {k.prn}: bit {tm['bit']} (sample {tm['sample']:.1f}) was transmitted at "
+                  f"GPS time {tm['tow_s']:.0f} s of week.")
+        if k.ephemeris:
+            e = k.ephemeris
+            print(f"  ephemeris (IODE {e['iode']}, t_oe {e['toe']:.0f} s, health {e['health']}):")
+            for name, value in e.items():
+                if name in units:
+                    print(f"    {name:12s} {value: .12g} {units[name]}")
+            if tm:
+                print(f"  clock correction Δt_SV at the time mark: "
+                      f"{clock_correction(e, tm['tow_s']) * 1e6:+.3f} µs")
         if k.iono_utc:
-            print("  Ionosphäre/UTC (Subframe 4, Seite 18): "
+            print("  ionosphere/UTC (subframe 4, page 18): "
                   + ", ".join(f"{n}={v:.4g}" for n, v in k.iono_utc.items()))
 
 
-def _nav_soll(args, kanaele):
-    """Vergleich mit dem Szenario einer synthetischen Datei."""
-    pfad = args.datei + ".json"
-    if not os.path.exists(pfad):
+def _nav_truth(args, channels):
+    """Comparison with the scenario of a synthetic file."""
+    path = args.file + ".json"
+    if not os.path.exists(path):
         return
-    from .navigation import beispiel_ephemeride
-    with open(pfad, encoding="utf-8") as fh:
+    from .navigation import example_ephemeris
+    with open(path, encoding="utf-8") as fh:
         sz = json.load(fh)
-    print("\nVergleich mit den Sollwerten der synthetischen Datei:")
-    for k in kanaele:
-        sat = next((x for x in sz["satelliten"] if x["prn"] == k.prn), None)
+    print("\nComparison with the expected values of the synthetic file:")
+    for k in channels:
+        sat = next((x for x in sz["satellites"] if x["prn"] == k.prn), None)
         if sat is None or sat.get("nav_tow_s") is None:
             continue
-        zeilen = []
-        zm = k.zeitmarke()
-        if k.woche is not None:
-            zeilen.append("Woche " + ("ok" if k.woche == sat["nav_woche"] else f"FALSCH ({k.woche})"))
-        if zm:
-            # Sendezeit muss innerhalb der Datei liegen (Bit 0 = nav_tow_s)
-            t_rel = zm["tow_s"] - sat["nav_tow_s"]
-            zeilen.append("Sendezeit " + ("ok" if 0 <= t_rel <= sz["dauer_s"] + 0.1
-                                          else f"FALSCH ({t_rel:+.2f} s)"))
-        if k.ephemeride:
-            soll = beispiel_ephemeride(k.prn, k.ephemeride["toe"], sat["nav_woche"])
-            abw = [n for n in ("sqrt_a", "e", "i0", "omega0", "omega", "m0", "af0")
-                   if abs(k.ephemeride[n] - soll[n]) > 1e-6 * max(1.0, abs(soll[n]))]
-            zeilen.append("Ephemeride ok" if not abw else "Ephemeride abweichend: " + ", ".join(abw))
-        print(f"  PRN {k.prn:2d}: " + ("; ".join(zeilen) if zeilen else "nichts dekodiert"))
+        lines = []
+        tm = k.time_mark()
+        if k.week is not None:
+            lines.append("week " + ("ok" if k.week == sat["nav_week"] else f"WRONG ({k.week})"))
+        if tm:
+            # transmit time must lie within the file (bit 0 = nav_tow_s)
+            t_rel = tm["tow_s"] - sat["nav_tow_s"]
+            lines.append("transmit time " + ("ok" if 0 <= t_rel <= sz["duration_s"] + 0.1
+                                             else f"WRONG ({t_rel:+.2f} s)"))
+        if k.ephemeris:
+            true = example_ephemeris(k.prn, k.ephemeris["toe"], sat["nav_week"])
+            dev = [n for n in ("sqrt_a", "e", "i0", "omega0", "omega", "m0", "af0")
+                   if abs(k.ephemeris[n] - true[n]) > 1e-6 * max(1.0, abs(true[n]))]
+            lines.append("ephemeris ok" if not dev else "ephemeris deviates: " + ", ".join(dev))
+        print(f"  PRN {k.prn:2d}: " + ("; ".join(lines) if lines else "nothing decoded"))
+
+
+def _tracks_and_nav(args):
+    from .navigation import decode, reference_from_file
+    if args.tracks:
+        from .tracking import load
+        _check_file(args.tracks)
+        tracks, meta = load(args.tracks)
+        print(f"Tracks from {args.tracks} (source {meta.get('source')})")
+        source = meta.get("source") or args.file
+    else:
+        tracks, _par = _compute_tracks(args)
+        source = args.file
+    if args.prn:
+        tracks = [tr for tr in tracks if tr.prn in args.prn]
+    t0 = time.time()
+    channels = decode(tracks, reference_from_file(source))
+    return tracks, channels, source, time.time() - t0
 
 
 def cmd_nav(args):
-    from .navigation import dekodiere, ergebnis_dict, referenz_aus_datei
-    if args.spur:
-        from .tracking import lade
-        _pruefe_datei(args.spur)
-        spuren, meta = lade(args.spur)
-        print(f"Spuren aus {args.spur} (Quelle {meta.get('quelle')})")
-        quelle = meta.get("quelle") or args.datei
-    else:
-        spuren, _par = _spuren_berechnen(args)
-        quelle = args.datei
-    if args.prn:
-        spuren = [sp for sp in spuren if sp.prn in args.prn]
-    t0 = time.time()
-    kanaele = dekodiere(spuren, referenz_aus_datei(quelle))
-    print(f"Navigationsnachricht dekodiert ({time.time() - t0:.2f} s):\n")
-    _nav_tabelle(kanaele)
-    _nav_details(kanaele)
-    if not args.ohne_soll:
-        _nav_soll(args, kanaele)
-    if not any(k.ephemeride for k in kanaele):
-        dauer = max((len(k.strom) for k in kanaele), default=0) / 50
-        print(f"\nHinweis: Keine vollständige Ephemeride in {dauer:.0f} s Bits. Subframe 1–3 dauern "
-              f"18 s am Stück, je nach Startpunkt braucht es bis zu 30 s – Aufnahmen ab etwa "
-              f"40 s verwenden.")
+    from .navigation import result_dict
+    tracks, channels, source, dt = _tracks_and_nav(args)
+    print(f"Navigation message decoded ({dt:.2f} s):\n")
+    _nav_table(channels)
+    _nav_details(channels)
+    if not args.no_truth:
+        _nav_truth(args, channels)
+    if not any(k.ephemeris for k in channels):
+        duration = max((len(k.stream) for k in channels), default=0) / 50
+        print(f"\nNote: no complete ephemeris in {duration:.0f} s of bits. Subframes 1–3 take "
+              f"18 s in a row, depending on the starting point up to 30 s are needed – use "
+              f"recordings of about 40 s or more.")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
-            json.dump(ergebnis_dict(kanaele, quelle), fh, indent=2, ensure_ascii=False)
-        print(f"\nErgebnis gespeichert: {args.json}")
-    if args.plot or args.bild:
+            json.dump(result_dict(channels, source), fh, indent=2, ensure_ascii=False)
+        print(f"\nResult saved: {args.json}")
+    if args.plot or args.save:
         from . import plots
-        plots.navigation(kanaele, spuren[0].fs if spuren else args.fs, args.bild, args.plot)
+        plots.navigation(channels, tracks[0].fs if tracks else args.fs, args.save, args.plot)
 
 
 # --------------------------------------------------------------------------- pos
 
-def _nav_und_spuren(args):
-    from .navigation import dekodiere, referenz_aus_datei
-    if args.spur:
-        from .tracking import lade
-        _pruefe_datei(args.spur)
-        spuren, meta = lade(args.spur)
-        print(f"Spuren aus {args.spur} (Quelle {meta.get('quelle')})")
-        quelle = meta.get("quelle") or args.datei
-    else:
-        spuren, _par = _spuren_berechnen(args)
-        quelle = args.datei
-    if args.prn:
-        spuren = [sp for sp in spuren if sp.prn in args.prn]
-    return spuren, dekodiere(spuren, referenz_aus_datei(quelle)), quelle
-
-
 def cmd_pos(args):
     from . import position as po
-    spuren, navk, quelle = _nav_und_spuren(args)
-    kan, hinweise = po.kanaele_aus(spuren, navk)
-    iono = next((k.iono_utc for k in navk if k.iono_utc), None)
-    if not args.ohne_iono and iono is None:
-        hinweise.append("Keine Ionosphärenparameter empfangen (Subframe 4, Seite 18) – "
-                        "Klobuchar mit Standardwerten")
-    kor = po.Korrekturen(ionosphaere=not args.ohne_iono, troposphaere=not args.ohne_tropo,
-                         iono_parameter=iono)
-    print(f"Satelliten mit Zeitmarke und Ephemeride: "
-          f"{', '.join(str(k.prn) for k in kan) or 'keine'}")
-    for h in hinweise:
-        print("  Hinweis: " + h)
-    if len(kan) < 4:
-        sys.exit("Für eine Position werden mindestens 4 Satelliten mit vollständiger Ephemeride "
-                 "gebraucht – längere Aufnahme (≥ 40 s) verwenden.")
-    fs = spuren[0].fs
+    tracks, navc, source, _dt = _tracks_and_nav(args)
+    chans, notes = po.channels_from(tracks, navc)
+    iono = next((k.iono_utc for k in navc if k.iono_utc), None)
+    if not args.no_iono and iono is None:
+        notes.append("no ionosphere parameters received (subframe 4, page 18) – "
+                     "Klobuchar with default values")
+    corr = po.Corrections(ionosphere=not args.no_iono, troposphere=not args.no_tropo,
+                          iono_params=iono)
+    print(f"Satellites with time mark and ephemeris: "
+          f"{', '.join(str(k.prn) for k in chans) or 'none'}")
+    for h in notes:
+        print("  note: " + h)
+    if len(chans) < 4:
+        sys.exit("A position needs at least 4 satellites with a complete ephemeris – "
+                 "use a longer recording (≥ 40 s).")
+    fs = tracks[0].fs
     t0 = time.time()
-    ls = po.positionen(kan, fs, args.intervall, kor, args.maske)
-    if not ls:
-        sys.exit("Keine Lösung gefunden.")
-    woche = next((k.woche for k in navk if k.woche is not None), None)
-    ls_sek = iono["dt_ls"] if iono else None
-    z = po.zusammenfassung(ls, args.referenz, woche, ls_sek, kan)
-    print(f"{len(ls)} Epochen im Abstand {args.intervall:g} s gelöst ({time.time() - t0:.2f} s)\n")
-    print("   t [s]  Sats  Breite [°]   Länge [°]   Höhe [m]  PDOP  HDOP  RMS [m]  Uhr [km]")
-    schritt = max(1, len(ls) // 12)
-    for l in ls[::schritt]:
+    sols = po.positions(chans, fs, args.interval, corr, args.mask)
+    if not sols:
+        sys.exit("No solution found.")
+    week = next((k.week for k in navc if k.week is not None), None)
+    leap = iono["dt_ls"] if iono else None
+    z = po.summary(sols, args.reference, week, leap, chans)
+    print(f"{len(sols)} epochs solved at {args.interval:g} s intervals ({time.time() - t0:.2f} s)\n")
+    print("   t [s]  sats  lat [°]      lon [°]     height [m]  PDOP  HDOP  RMS [m]  clock [km]")
+    step = max(1, len(sols) // 12)
+    for l in sols[::step]:
         la, lo, h = l.lla
-        print(f"  {(l.sample / fs):6.1f}  {len(l.sats):4d}  {la:10.6f}  {lo:10.6f}  {h:9.1f}  "
-              f"{l.dop['pdop']:4.1f}  {l.dop['hdop']:4.1f}  {l.rms:7.1f}  {l.uhr_m / 1000:8.2f}")
-    st = z["streuung_m"]
+        print(f"  {(l.sample / fs):6.1f}  {len(l.sats):4d}  {la:10.6f}  {lo:10.6f}  {h:10.1f}  "
+              f"{l.dop['pdop']:4.1f}  {l.dop['hdop']:4.1f}  {l.rms:7.1f}  {l.clock_m / 1000:9.2f}")
+    sp = z["spread_m"]
     print(f"""
-Position (Mittel über {z['epochen']} Epochen):
-  Breite {z['breite']:.6f}°  Länge {z['laenge']:.6f}°  Höhe {z['hoehe']:.1f} m über Ellipsoid
-  Locator {z['locator']}
-  Streuung Ost {st['ost']:.1f} m, Nord {st['nord']:.1f} m, Höhe {st['oben']:.1f} m
+Position (mean over {z['epochs']} epochs):
+  lat {z['lat']:.6f}°  lon {z['lon']:.6f}°  height {z['height']:.1f} m above ellipsoid
+  locator {z['locator']}
+  spread east {sp['east']:.1f} m, north {sp['north']:.1f} m, up {sp['up']:.1f} m
   DOP: GDOP {z['dop']['gdop']:.1f}  PDOP {z['dop']['pdop']:.1f}  HDOP {z['dop']['hdop']:.1f}  \
 VDOP {z['dop']['vdop']:.1f}  TDOP {z['dop']['tdop']:.1f}
-  Zeit: {z['gps_zeit']} = {z['utc']} (GPS − UTC = {z['schaltsekunden']} s)
-  Empfängeruhr: Fehler {z['uhrfehler_ms']:+.3f} ms (willkürlicher Start), Drift {z['uhrdrift_ppm']:+.3f} ppm""")
-    sats = ls[len(ls) // 2]
-    print("\n  PRN  Azimut  Elevation  Residuum [m]")
-    for p in sorted(sats.az_el):
-        az, el = sats.az_el[p]
-        r = sats.residuen.get(p)
-        print(f"  {p:3d}  {az:5.0f}°  {el:8.1f}°  " + (f"{r:+11.1f}" if r is not None else "  verworfen"))
+  time: {z['gps_time']} = {z['utc']} (GPS − UTC = {z['leap_seconds']} s)
+  receiver clock: error {z['clock_error_ms']:+.3f} ms (arbitrary start), drift {z['clock_drift_ppm']:+.3f} ppm""")
+    mid = sols[len(sols) // 2]
+    print("\n  PRN  azimuth  elevation  residual [m]")
+    for p in sorted(mid.az_el):
+        az, el = mid.az_el[p]
+        r = mid.residuals.get(p)
+        print(f"  {p:3d}  {az:6.0f}°  {el:8.1f}°  " + (f"{r:+11.1f}" if r is not None else "   rejected"))
     if z.get("doppler"):
-        print("\nDoppler-Kontrolle (Bahn ↔ Träger):")
-        for p, w in sorted(z["doppler"]["satelliten"].items()):
-            print(f"  PRN {p:2d}: Bahn {w['bahn_hz']:+8.1f} Hz, gemessen {w['gemessen_hz']:+8.1f} Hz, "
-                  f"Differenz {w['differenz_hz']:+7.1f} Hz")
-    if "pruefung" in z:
-        print(f"\nPlausibilität (Referenz {args.referenz}):")
-        for p in z["pruefung"]:
+        print("\nDoppler check (orbit ↔ carrier):")
+        for p, w in sorted(z["doppler"]["satellites"].items()):
+            print(f"  PRN {p:2d}: orbit {w['orbit_hz']:+8.1f} Hz, measured {w['measured_hz']:+8.1f} Hz, "
+                  f"difference {w['difference_hz']:+7.1f} Hz")
+    if "checks" in z:
+        print(f"\nPlausibility (reference {args.reference}):")
+        for p in z["checks"]:
             print(f"  {'✓' if p['ok'] else '✗'} {p['text']}")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
-            json.dump(po.ergebnis_dict(ls, z, quelle, hinweise), fh, indent=2, ensure_ascii=False)
-        print(f"\nErgebnis gespeichert: {args.json}")
-    if args.plot or args.bild:
+            json.dump(po.result_dict(sols, z, source, notes), fh, indent=2, ensure_ascii=False)
+        print(f"\nResult saved: {args.json}")
+    if args.plot or args.save:
         from . import plots
-        plots.position(ls, z, fs, args.referenz, args.bild, args.plot)
+        plots.position(sols, z, fs, args.reference, args.save, args.plot)
 
 
 # --------------------------------------------------------------------------- live
 
-def _live_zeile(z: dict) -> str:
-    kan = " ".join(f"{k['prn']}{'*' if k['benutzt'] else ''}"
-                   f"({k['cn0']:.0f})" if k["cn0"] is not None else f"{k['prn']}(–)"
-                   for k in z["kanaele"])
-    teile = [f"{z['laufzeit_s']:6.1f} s"]
-    if z["pegel_dbfs"] is not None:
-        teile.append(f"{z['pegel_dbfs']:.0f} dBFS")
-    if z["auslastung"] is not None:
-        teile.append(f"Last {100 * z['auslastung']:.0f} %")
-    if z["verworfen_s"]:
-        teile.append(f"verworfen {z['verworfen_s']:.1f} s")
-    teile.append(f"Kanäle {kan or '–'}")
-    l = z["loesung"]
-    if l:
-        teile.append(f"{l['breite']:.6f}° {l['laenge']:.6f}° {l['hoehe']:.0f} m "
-                     f"{l['locator']} PDOP {l['dop']['pdop']:.1f} {l['uhrzeit_utc']} UTC")
-        if l["alter_s"] > 5:
-            teile.append(f"VERALTET (vor {l['alter_s']:.0f} s) – {z['hinweis']}")
-    elif z["hinweis"]:
-        teile.append(z["hinweis"])
-    w = z.get("waechter")
-    if w and w["stufe"]:
-        teile.append(f"WÄCHTER: {w['text']}")
-    return " | ".join(teile)
+def _live_line(z: dict) -> str:
+    chans = " ".join(f"{k['prn']}{'*' if k['used'] else ''}"
+                     f"({k['cn0']:.0f})" if k["cn0"] is not None else f"{k['prn']}(–)"
+                     for k in z["channels"])
+    parts = [f"{z['runtime_s']:6.1f} s"]
+    if z["level_dbfs"] is not None:
+        parts.append(f"{z['level_dbfs']:.0f} dBFS")
+    if z["load"] is not None:
+        parts.append(f"load {100 * z['load']:.0f} %")
+    if z["dropped_s"]:
+        parts.append(f"dropped {z['dropped_s']:.1f} s")
+    parts.append(f"channels {chans or '–'}")
+    s = z["solution"]
+    if s:
+        parts.append(f"{s['lat']:.6f}° {s['lon']:.6f}° {s['height']:.0f} m "
+                     f"{s['locator']} PDOP {s['dop']['pdop']:.1f} {s['time_utc']} UTC")
+        if s["age_s"] > 5:
+            parts.append(f"STALE ({s['age_s']:.0f} s ago) – {z['note']}")
+    elif z["note"]:
+        parts.append(z["note"])
+    g = z.get("guard")
+    if g and g["level"]:
+        parts.append(f"GUARD: {g['text']}")
+    return " | ".join(parts)
 
 
 def cmd_live(args):
     import threading
     from . import hackrf, live
     from . import position as po
-    speicher = None if args.ohne_speicher else (args.speicher or live.standard_speicherpfad())
-    if args.datei:
-        _pruefe_datei(args.datei)
-        quelle = live.DateiQuelle(args.datei, args.fs, args.format, tempo=args.tempo)
-        if not args.speicher:
-            speicher = None          # Wiedergabe: Kaltstart, Zwischenspeicher unberührt
-        print(f"Wiedergabe von {args.datei} "
-              f"({'so schnell wie möglich' if args.tempo <= 0 else f'{args.tempo:g}× Echtzeit'})")
+    cache = None if args.no_cache else (args.cache or live.default_cache_path())
+    if args.file:
+        _check_file(args.file)
+        source = live.FileSource(args.file, args.fs, args.format, speed=args.speed)
+        if not args.cache:
+            cache = None             # replay: cold start, cache untouched
+        print(f"Replaying {args.file} "
+              f"({'as fast as possible' if args.speed <= 0 else f'{args.speed:g}× real time'})")
     else:
-        par = hackrf.AufnahmeParameter(dauer=None, fs=args.fs, fc=args.fc, lna=args.lna,
-                                       vga=args.vga, verstaerker=args.verstaerker,
-                                       antennenspeisung=not args.ohne_antennenspeisung)
+        par = hackrf.RecordParams(duration=None, fs=args.fs, fc=args.fc, lna=args.lna,
+                                  vga=args.vga, amp=args.amp,
+                                  antenna_power=not args.no_antenna_power)
         try:
-            quelle = live.HackRFQuelle(par, mitschnitt=args.mitschnitt)
+            source = live.HackRFSource(par, capture=args.capture)
         except (FileNotFoundError, ValueError) as e:
             sys.exit(str(e))
-        print("HackRF live (nur Empfang): " + " ".join(quelle.befehl))
-        if args.mitschnitt:
-            print(f"Rohdaten werden mitgeschnitten: {args.mitschnitt}")
-    lp = live.LiveParameter(fs=args.fs, intervall=args.intervall, maske_grad=args.maske,
-                            ionosphaere=not args.ohne_iono, troposphaere=not args.ohne_tropo,
-                            referenz=args.referenz or None, speicher=speicher,
-                            warte_auf_suche=bool(args.datei) and args.tempo <= 0,
-                            waechter=not args.ohne_waechter)
-    print("Ephemeriden-Zwischenspeicher: " + (speicher or "aus"))
-    print("Strg+C beendet.\n")
-    emp = live.LiveEmpfaenger(quelle, lp, meldung=lambda t: print("  " + t))
-    stopp = threading.Event()
+        print("HackRF live (receive only): " + " ".join(source.command))
+        if args.capture:
+            print(f"Raw data is captured to: {args.capture}")
+    lp = live.LiveParams(fs=args.fs, interval=args.interval, mask_deg=args.mask,
+                         ionosphere=not args.no_iono, troposphere=not args.no_tropo,
+                         reference=args.reference or None, cache=cache,
+                         wait_for_search=bool(args.file) and args.speed <= 0,
+                         guard=not args.no_guard)
+    print("Ephemeris cache: " + (cache or "off"))
+    print("Ctrl+C stops.\n")
+    rx = live.LiveReceiver(source, lp, message=lambda t: print("  " + t))
+    stop = threading.Event()
     try:
-        z = emp.lauf(stopp, lambda z: None if z.get("beendet") else print(_live_zeile(z)),
-                     takt=args.takt, dauer=args.dauer)
+        z = rx.run(stop, lambda z: None if z.get("finished") else print(_live_line(z)),
+                   interval=args.status_every, duration=args.duration)
     except KeyboardInterrupt:
-        stopp.set()
-        print("\nAbgebrochen.")
-        z = emp.zustand()
-    if z.get("fehler"):
-        print(f"\nFehler der Quelle: {z['fehler']}")
-    print(f"\nLaufzeit {z['laufzeit_s']:.1f} s, Rechenlast "
-          f"{100 * emp.rechenzeit / max(z['laufzeit_s'], 1e-9):.0f} % eines Kerns, "
-          f"verworfen {z['verworfen_s']:.1f} s")
-    zz = z["zusammenfassung"]
+        stop.set()
+        print("\nCancelled.")
+        z = rx.state()
+    if z.get("error"):
+        print(f"\nSource error: {z['error']}")
+    print(f"\nRun time {z['runtime_s']:.1f} s, compute load "
+          f"{100 * rx.compute_time / max(z['runtime_s'], 1e-9):.0f} % of one core, "
+          f"dropped {z['dropped_s']:.1f} s")
+    zz = z["summary"]
     if not zz:
-        print("Keine Position bestimmt. " + (z["hinweis"] or ""))
+        print("No position determined. " + (z["note"] or ""))
         return
-    st = zz["streuung_m"]
-    print(f"Erste Position nach {z['erste_position_s']:.1f} s, {len(emp.loesungen)} Lösungen")
-    print(f"Position (Mittel der letzten {zz['epochen']} Lösungen): {zz['breite']:.6f}° "
-          f"{zz['laenge']:.6f}° Höhe {zz['hoehe']:.1f} m  Locator {zz['locator']}")
-    print(f"  Streuung Ost {st['ost']:.1f} m, Nord {st['nord']:.1f} m, Höhe {st['oben']:.1f} m, "
-          f"PDOP {zz['dop']['pdop']:.1f}, Zeit {zz['utc']}")
-    for p in zz.get("pruefung", []):
+    sp = zz["spread_m"]
+    print(f"First position after {z['first_fix_s']:.1f} s, {len(rx.solutions)} solutions")
+    print(f"Position (mean of the last {zz['epochs']} solutions): {zz['lat']:.6f}° "
+          f"{zz['lon']:.6f}° height {zz['height']:.1f} m  locator {zz['locator']}")
+    print(f"  spread east {sp['east']:.1f} m, north {sp['north']:.1f} m, up {sp['up']:.1f} m, "
+          f"PDOP {zz['dop']['pdop']:.1f}, time {zz['utc']}")
+    for p in zz.get("checks", []):
         print(f"  {'✓' if p['ok'] else '✗'} {p['text']}")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
-            json.dump(po.ergebnis_dict(list(emp.loesungen), zz, args.datei or "HackRF live",
-                                       list(emp.meldungen)), fh, indent=2, ensure_ascii=False)
-        print(f"Ergebnis gespeichert: {args.json}")
+            json.dump(po.result_dict(list(rx.solutions), zz, args.file or "HackRF live",
+                                     list(rx.messages)), fh, indent=2, ensure_ascii=False)
+        print(f"Result saved: {args.json}")
 
 
-# --------------------------------------------------------------------------- waechter
+# --------------------------------------------------------------------------- guard
 
-def _startzeit(text: Optional[str]) -> Optional[float]:
+def _start_time(text: Optional[str]) -> Optional[float]:
     if not text:
         return None
     try:
         return float(text)
     except ValueError:
         pass
-    for muster in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M"):
+    for pattern in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M"):
         try:
-            return time.mktime(time.strptime(text, muster))
+            return time.mktime(time.strptime(text, pattern))
         except ValueError:
             continue
-    sys.exit(f"Startzeit nicht lesbar: {text!r} (z. B. '2026-12-09 18:25:33')")
+    sys.exit(f"start time not readable: {text!r} (e.g. '2026-12-09 18:25:33')")
 
 
-def cmd_waechter(args):
+def cmd_guard(args):
     from . import live
-    from .waechter import STUFEN
-    _pruefe_datei(args.datei)
-    quelle = live.DateiQuelle(args.datei, args.fs, args.format, tempo=args.tempo,
-                              dauer=args.dauer, referenzzeit=_startzeit(args.startzeit))
-    lp = live.LiveParameter(fs=args.fs, referenz=args.referenz or None, speicher=args.speicher,
-                            warte_auf_suche=args.tempo <= 0)
-    print(f"Wächter prüft {args.datei} – Bezugsort {args.referenz or '–'}, Zeitprüfung "
-          + ("mit Startzeit " + time.strftime("%Y-%m-%d %H:%M:%S",
-                                               time.localtime(quelle.referenzzeit))
-             if quelle.zeit_verlaesslich else "aus (Startzeit unbekannt)"))
-    emp = live.LiveEmpfaenger(quelle, lp, meldung=lambda t: print("  " + t)
-                              if ("Wächter" in t or "verloren" in t or "Erste" in t) else None)
+    from .guard import LEVELS
+    _check_file(args.file)
+    source = live.FileSource(args.file, args.fs, args.format, speed=args.speed,
+                             duration=args.duration, reference_time=_start_time(args.start_time))
+    lp = live.LiveParams(fs=args.fs, reference=args.reference or None, cache=args.cache,
+                         wait_for_search=args.speed <= 0)
+    print(f"Guard checks {args.file} – reference location {args.reference or '–'}, time check "
+          + ("with start time " + time.strftime("%Y-%m-%d %H:%M:%S",
+                                                time.localtime(source.reference_time))
+             if source.time_reliable else "off (start time unknown)"))
+    rx = live.LiveReceiver(source, lp, message=lambda t: print("  " + t)
+                           if ("Guard" in t or "lost" in t or "first position" in t) else None)
     try:
-        z = emp.lauf()
+        z = rx.run()
     except KeyboardInterrupt:
-        print("\nAbgebrochen.")
-        z = emp.zustand()
-    w = emp.waechter
-    zw = w.zustand()
-    print(f"\nGeprüft: {z['laufzeit_s']:.1f} s Signal, {len(emp.loesungen)} Positionen")
-    print(f"{'Prüfung':20s} {'jetzt':12s} {'höchste':12s} Befund")
-    for p in zw["pruefungen"]:
-        if not p["aktiv"]:
-            print(f"{p['name']:20s} {'–':12s} {'–':12s} nicht prüfbar")
+        print("\nCancelled.")
+        z = rx.state()
+    g = rx.guard
+    zg = g.state()
+    print(f"\nChecked: {z['runtime_s']:.1f} s of signal, {len(rx.solutions)} positions")
+    print(f"{'check':22s} {'now':11s} {'highest':11s} finding")
+    for p in zg["checks"]:
+        if not p["active"]:
+            print(f"{p['name']:22s} {'–':11s} {'–':11s} not checkable")
             continue
-        befund = p["max_text"] if p["max_stufe"] else p["text"]
-        if p["folge"]:
-            befund += " (Folge der Störung)"
-        print(f"{p['name']:20s} {STUFEN[p['stufe']]:12s} {STUFEN[p['max_stufe']]:12s} {befund}")
-    hoechste = max(p["max_stufe"] for p in zw["pruefungen"])
-    print(f"\nErgebnis: {zw['text']}" + ("" if zw["stufe"] == hoechste else
-                                         f" (zwischendurch: {STUFEN[hoechste]})"))
+        finding = p["max_text"] if p["max_level"] else p["text"]
+        if p["consequence"]:
+            finding += " (consequence of the jamming)"
+        print(f"{p['name']:22s} {LEVELS[p['level']]:11s} {LEVELS[p['max_level']]:11s} {finding}")
+    highest = max(p["max_level"] for p in zg["checks"])
+    print(f"\nResult: {zg['text']}" + ("" if zg["level"] == highest else
+                                       f" (in between: {LEVELS[highest]})"))
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
-            json.dump(zw, fh, indent=2, ensure_ascii=False, default=float)
-        print(f"Befund gespeichert: {args.json}")
-    if args.grafik or args.zeigen:
-        from .plots import waechter as plot_waechter
-        plot_waechter(w, args.grafik, args.zeigen)
+            json.dump(zg, fh, indent=2, ensure_ascii=False, default=float)
+        print(f"Finding saved: {args.json}")
+    if args.save or args.show:
+        from .plots import guard as plot_guard
+        plot_guard(g, args.save, args.show)
 
 
-# --------------------------------------------------------------------------- aufnahme
+# --------------------------------------------------------------------------- record
 
-def cmd_aufnahme(args):
+def cmd_record(args):
     from . import hackrf
-    if os.path.exists(args.ausgabe) and not args.ueberschreiben:
-        sys.exit(f"{args.ausgabe} existiert schon (--ueberschreiben zum Ersetzen).")
-    par = hackrf.AufnahmeParameter(dauer=args.dauer, fs=args.fs, fc=args.fc, lna=args.lna,
-                                   vga=args.vga, verstaerker=args.verstaerker,
-                                   antennenspeisung=not args.ohne_antennenspeisung)
-    print(f"HackRF-Aufnahme (nur Empfang): {args.dauer:g} s, {args.fs/1e6:g} MS/s, "
-          f"{par.bytes/1e6:.0f} MB → {args.ausgabe}")
+    if os.path.exists(args.output) and not args.overwrite:
+        sys.exit(f"{args.output} already exists (--overwrite to replace it).")
+    par = hackrf.RecordParams(duration=args.duration, fs=args.fs, fc=args.fc, lna=args.lna,
+                              vga=args.vga, amp=args.amp,
+                              antenna_power=not args.no_antenna_power)
+    print(f"HackRF recording (receive only): {args.duration:g} s, {args.fs/1e6:g} MS/s, "
+          f"{par.bytes/1e6:.0f} MB → {args.output}")
     try:
-        rc = hackrf.nimm_auf(args.ausgabe, par)
+        rc = hackrf.record(args.output, par)
     except (FileNotFoundError, ValueError) as e:
         sys.exit(str(e))
     if rc != 0:
-        sys.exit(f"hackrf_transfer endete mit Fehler {rc} (HackRF angeschlossen? PortaPack im "
-                 f"HackRF-Modus?)")
-    n = os.path.getsize(args.ausgabe) // 2
-    print(f"\nFertig: {n} Samples = {n / args.fs:.2f} s. Nächster Schritt: "
-          f"gpslab info {args.ausgabe}")
+        sys.exit(f"hackrf_transfer ended with error {rc} (HackRF connected? PortaPack in "
+                 f"HackRF mode?)")
+    n = os.path.getsize(args.output) // 2
+    print(f"\nDone: {n} samples = {n / args.fs:.2f} s. Next step: "
+          f"gpslab info {args.output}")
 
 
 # --------------------------------------------------------------------------- main
 
-def _tracking_optionen(p):
+def _tracking_options(p):
     p.add_argument("--acq", metavar="JSON",
-                   help="Startwerte aus 'gpslab acq --json'; sonst wird zuerst gesucht")
-    p.add_argument("--prn", type=_prn_liste, default=None,
-                   help="nur diese PRNs (Standard: alle gefundenen)")
-    p.add_argument("--dauer", type=float, default=None, help="verfolgte Dauer [s] (Standard: alles)")
-    p.add_argument("--koh-ms", type=int, default=10, choices=[1, 2, 4, 5, 10, 20],
-                   help="kohärente Integration im PLL-Betrieb [ms] (Standard 10)")
-    p.add_argument("--bn-pll", type=float, default=8.0, help="PLL-Bandbreite [Hz] (Standard 8)")
+                   help="start values from 'gpslab acq --json'; otherwise a search runs first")
+    p.add_argument("--prn", type=_prn_list, default=None,
+                   help="only these PRNs (default: all found)")
+    p.add_argument("--duration", type=float, default=None,
+                   help="tracked duration [s] (default: everything)")
+    p.add_argument("--coh-ms", type=int, default=10, choices=[1, 2, 4, 5, 10, 20],
+                   help="coherent integration in PLL mode [ms] (default 10)")
+    p.add_argument("--bn-pll", type=float, default=8.0, help="PLL bandwidth [Hz] (default 8)")
     p.add_argument("--bn-fll", type=float, default=1.0,
-                   help="FLL-Stützung im PLL-Betrieb [Hz] (Standard 1, 0 = aus)")
-    p.add_argument("--bn-dll", type=float, default=0.5, help="DLL-Bandbreite [Hz] (Standard 0,5)")
-    p.add_argument("--korrelatorabstand", type=float, default=1.0,
-                   help="Abstand Early–Late [Chips] (Standard 1)")
-    p.add_argument("--prozesse", type=int, default=0,
-                   help="parallele Prozesse (Standard: ein Kern je Kanal)")
-    # nur für die eingebaute Acquisition (ohne --acq)
-    p.add_argument("--ms", type=int, default=20, help="Acquisition: ms (Standard 20)")
-    p.add_argument("--skip", type=float, default=100, help="Acquisition: Anfang überspringen [ms]")
-    p.add_argument("--doppler", type=_zahl, default=10000, help="Acquisition: Suchbereich ± [Hz]")
-    p.add_argument("--nachsuche", type=int, default=400, metavar="MS",
-                   help="Acquisition: Nachsuche mit MS ms (Standard 400, 0 = aus)")
-    p.add_argument("--lang-ms", type=int, default=200, metavar="MS",
-                   help="Acquisition: bei weniger als 4 Funden erneut mit MS ms (Standard 200, 0 = aus)")
+                   help="FLL assist in PLL mode [Hz] (default 1, 0 = off)")
+    p.add_argument("--bn-dll", type=float, default=0.5, help="DLL bandwidth [Hz] (default 0.5)")
+    p.add_argument("--correlator-spacing", type=float, default=1.0,
+                   help="early–late spacing [chips] (default 1)")
+    p.add_argument("--processes", type=int, default=0,
+                   help="parallel processes (default: one core per channel)")
+    # only for the built-in acquisition (without --acq)
+    p.add_argument("--ms", type=int, default=20, help="acquisition: ms (default 20)")
+    p.add_argument("--skip", type=float, default=100, help="acquisition: skip the beginning [ms]")
+    p.add_argument("--doppler", type=_number, default=10000, help="acquisition: search range ± [Hz]")
+    p.add_argument("--refine", type=int, default=400, metavar="MS",
+                   help="acquisition: refinement with MS ms (default 400, 0 = off)")
+    p.add_argument("--long-ms", type=int, default=200, metavar="MS",
+                   help="acquisition: with fewer than 4 detections retry with MS ms "
+                        "(default 200, 0 = off)")
+
+
+def _hackrf_options(p):
+    p.add_argument("--fs", type=_number, default=4e6, help="sample rate [Hz] (default 4e6)")
+    p.add_argument("--fc", type=_number, default=F_L1, help="centre frequency [Hz] (default L1)")
+    p.add_argument("--lna", type=int, default=32,
+                   help="LNA gain 0–40 dB in 8 dB steps (default 32)")
+    p.add_argument("--vga", type=int, default=30,
+                   help="VGA gain 0–62 dB in 2 dB steps (default 30)")
+    p.add_argument("--amp", action="store_true", help="switch on the RF preamplifier (+14 dB)")
+    p.add_argument("--no-antenna-power", action="store_true",
+                   help="switch off the bias tee (3.3 V for an active antenna)")
 
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="gpslab",
-        description="GPS-Lab – GPS-L1-Empfänger in Software (HackRF One, nur Empfang)")
+        description="GPS-Lab – GPS L1 software receiver (HackRF One, receive only)")
     ap.add_argument("--version", action="version", version=f"gpslab {__version__}")
-    sub = ap.add_subparsers(dest="befehl", metavar="BEFEHL")
+    sub = ap.add_subparsers(dest="command", metavar="COMMAND")
 
-    p = sub.add_parser("info", help="Pegel, Clipping, DC und Spektrum einer Aufnahme")
-    _gemeinsame_eingabe(p)
-    p.add_argument("--abschnitt", type=float, default=1.0, help="Abschnittslänge [s] (Standard 1)")
-    p.add_argument("--zeilen", type=int, default=20, help="max. Tabellenzeilen (Standard 20)")
-    p.add_argument("--plot", action="store_true", help="Spektrum/Pegelverlauf anzeigen")
-    p.add_argument("--bild", metavar="PNG", help="Grafik als Datei speichern")
+    p = sub.add_parser("info", help="level, clipping, DC and spectrum of a recording")
+    _common_input(p)
+    p.add_argument("--section", type=float, default=1.0, help="section length [s] (default 1)")
+    p.add_argument("--rows", type=int, default=20, help="max. table rows (default 20)")
+    p.add_argument("--plot", action="store_true", help="show spectrum/level plot")
+    p.add_argument("--save", metavar="PNG", help="save the plot to a file")
     p.set_defaults(func=cmd_info)
 
-    p = sub.add_parser("aufnahme", help="mit dem HackRF aufnehmen (nur Empfang, hackrf_transfer -r)")
-    p.add_argument("ausgabe", help="Zieldatei (int8, wie hackrf_transfer)")
-    p.add_argument("--dauer", type=float, default=60.0, help="Dauer [s] (Standard 60)")
-    p.add_argument("--fs", type=_zahl, default=4e6, help="Abtastrate [Hz] (Standard 4e6)")
-    p.add_argument("--fc", type=_zahl, default=F_L1, help="Mittenfrequenz [Hz] (Standard L1)")
-    p.add_argument("--lna", type=int, default=32, help="LNA-Verstärkung 0–40 dB, 8-dB-Schritte (Standard 32)")
-    p.add_argument("--vga", type=int, default=30, help="VGA-Verstärkung 0–62 dB, 2-dB-Schritte (Standard 30)")
-    p.add_argument("--verstaerker", action="store_true", help="HF-Vorverstärker einschalten (+14 dB)")
-    p.add_argument("--ohne-antennenspeisung", action="store_true",
-                   help="Bias-Tee (3,3 V für aktive Antenne) ausschalten")
-    p.add_argument("--ueberschreiben", action="store_true", help="vorhandene Datei ersetzen")
-    p.set_defaults(func=cmd_aufnahme)
+    p = sub.add_parser("record", help="record with the HackRF (receive only, hackrf_transfer -r)")
+    p.add_argument("output", help="target file (int8, like hackrf_transfer)")
+    p.add_argument("--duration", type=float, default=60.0, help="duration [s] (default 60)")
+    _hackrf_options(p)
+    p.add_argument("--overwrite", action="store_true", help="replace an existing file")
+    p.set_defaults(func=cmd_record)
 
-    p = sub.add_parser("live", help="Stufe 5: Live-Betrieb mit dem HackRF (oder Wiedergabe)")
-    p.add_argument("--datei", help="statt HackRF eine Aufnahme wiedergeben")
-    p.add_argument("--tempo", type=float, default=1.0,
-                   help="Wiedergabe: 1 = Echtzeit, 0 = so schnell wie möglich (Standard 1)")
-    p.add_argument("--format", default="int8", help="Sampleformat der Datei (Standard int8)")
-    p.add_argument("--fs", type=_zahl, default=4e6, help="Abtastrate [Hz] (Standard 4e6)")
-    p.add_argument("--fc", type=_zahl, default=F_L1, help="Mittenfrequenz [Hz] (Standard L1)")
-    p.add_argument("--lna", type=int, default=32, help="LNA-Verstärkung (Standard 32)")
-    p.add_argument("--vga", type=int, default=30, help="VGA-Verstärkung (Standard 30)")
-    p.add_argument("--verstaerker", action="store_true", help="HF-Vorverstärker einschalten")
-    p.add_argument("--ohne-antennenspeisung", action="store_true", help="Bias-Tee ausschalten")
-    p.add_argument("--mitschnitt", metavar="BIN", help="Rohdaten nebenbei in eine Datei schreiben")
-    p.add_argument("--dauer", type=float, default=None, help="nach so vielen Sekunden beenden")
-    p.add_argument("--intervall", type=float, default=1.0, help="Position alle … s (Standard 1)")
-    p.add_argument("--maske", type=float, default=5.0, help="Elevationsmaske [°] (Standard 5)")
-    p.add_argument("--ohne-iono", action="store_true", help="ohne Ionosphärenkorrektur")
-    p.add_argument("--ohne-tropo", action="store_true", help="ohne Troposphärenkorrektur")
-    p.add_argument("--referenz", default="JO31jf", help="Locator für die Prüfung ('' = keine)")
-    p.add_argument("--speicher", metavar="JSON",
-                   help="Ephemeriden-Zwischenspeicher (Standard: Cache-Ordner; bei Wiedergabe aus)")
-    p.add_argument("--ohne-speicher", action="store_true", help="Zwischenspeicher nicht verwenden")
-    p.add_argument("--takt", type=float, default=1.0, help="Statuszeile alle … s (Standard 1)")
-    p.add_argument("--json", metavar="DATEI", help="Lösungen am Ende als JSON speichern")
-    p.add_argument("--ohne-waechter", action="store_true",
-                   help="Störungs- und Spoofing-Wächter ausschalten")
+    p = sub.add_parser("live", help="stage 5: live operation with the HackRF (or replay)")
+    p.add_argument("--file", help="replay a recording instead of the HackRF")
+    p.add_argument("--speed", type=float, default=1.0,
+                   help="replay: 1 = real time, 0 = as fast as possible (default 1)")
+    p.add_argument("--format", default="int8", help="sample format of the file (default int8)")
+    _hackrf_options(p)
+    p.add_argument("--capture", metavar="BIN", help="also write the raw data to a file")
+    p.add_argument("--duration", type=float, default=None, help="stop after this many seconds")
+    p.add_argument("--interval", type=float, default=1.0, help="position every … s (default 1)")
+    p.add_argument("--mask", type=float, default=5.0, help="elevation mask [°] (default 5)")
+    p.add_argument("--no-iono", action="store_true", help="without ionosphere correction")
+    p.add_argument("--no-tropo", action="store_true", help="without troposphere correction")
+    p.add_argument("--reference", default="JO31jf", help="locator for the check ('' = none)")
+    p.add_argument("--cache", metavar="JSON",
+                   help="ephemeris cache (default: cache folder; off for replay)")
+    p.add_argument("--no-cache", action="store_true", help="do not use the cache")
+    p.add_argument("--status-every", type=float, default=1.0,
+                   help="status line every … s (default 1)")
+    p.add_argument("--json", metavar="FILE", help="save the solutions as JSON at the end")
+    p.add_argument("--no-guard", action="store_true",
+                   help="switch off the jamming and spoofing guard")
     p.set_defaults(func=cmd_live)
 
-    p = sub.add_parser("waechter", help="Stufe 6: Aufnahme auf Störung und Spoofing prüfen")
-    p.add_argument("datei", help="IQ-Datei")
-    p.add_argument("--fs", type=_zahl, default=4e6, help="Abtastrate [Hz] (Standard 4e6)")
-    p.add_argument("--format", default="int8", help="Sampleformat (Standard int8)")
-    p.add_argument("--tempo", type=float, default=0.0,
-                   help="0 = so schnell wie möglich (Standard), 1 = Echtzeit")
-    p.add_argument("--dauer", type=float, default=None, help="nur die ersten … s")
-    p.add_argument("--referenz", default="JO31jf",
-                   help="Bezugsort als Locator ('' = Abstand nicht prüfen)")
-    p.add_argument("--startzeit", metavar="ZEIT",
-                   help="Rechneruhr beim ersten Sample: 'JJJJ-MM-TT HH:MM:SS' (Ortszeit) oder "
-                        "Unix-Sekunden; sonst aus dem Dateinamen (gps_live_…), sonst keine "
-                        "Zeitprüfung")
-    p.add_argument("--speicher", metavar="JSON",
-                   help="Ephemeriden-Zwischenspeicher zum Vergleich (Standard: keiner)")
-    p.add_argument("--grafik", metavar="PNG", help="Verlauf als Bild speichern")
-    p.add_argument("--zeigen", action="store_true", help="Verlauf im Fenster anzeigen")
-    p.add_argument("--json", metavar="DATEI", help="Befund als JSON speichern")
-    p.set_defaults(func=cmd_waechter)
+    p = sub.add_parser("guard", help="stage 6: check a recording for jamming and spoofing")
+    p.add_argument("file", help="IQ file")
+    p.add_argument("--fs", type=_number, default=4e6, help="sample rate [Hz] (default 4e6)")
+    p.add_argument("--format", default="int8", help="sample format (default int8)")
+    p.add_argument("--speed", type=float, default=0.0,
+                   help="0 = as fast as possible (default), 1 = real time")
+    p.add_argument("--duration", type=float, default=None, help="only the first … s")
+    p.add_argument("--reference", default="JO31jf",
+                   help="reference location as locator ('' = do not check the distance)")
+    p.add_argument("--start-time", metavar="TIME",
+                   help="computer clock at the first sample: 'YYYY-MM-DD HH:MM:SS' (local time) or "
+                        "Unix seconds; otherwise from the file name (gps_live_…), otherwise no "
+                        "time check")
+    p.add_argument("--cache", metavar="JSON",
+                   help="ephemeris cache for comparison (default: none)")
+    p.add_argument("--save", metavar="PNG", help="save the history as an image")
+    p.add_argument("--show", action="store_true", help="show the history in a window")
+    p.add_argument("--json", metavar="FILE", help="save the finding as JSON")
+    p.set_defaults(func=cmd_guard)
 
-    p = sub.add_parser("synth", help="synthetische GPS-Aufnahme erzeugen (nur als Datei)")
-    p.add_argument("ausgabe", help="Ausgabedatei (dazu wird AUSGABE.json mit Sollwerten geschrieben)")
-    p.add_argument("--dauer", type=float, default=1.0, help="Dauer [s] (Standard 1)")
-    p.add_argument("--fs", type=_zahl, default=4e6, help="Abtastrate [Hz] (Standard 4e6)")
-    p.add_argument("--format", default="int8", help="Sampleformat (Standard int8)")
+    p = sub.add_parser("synth", help="generate a synthetic GPS recording (file only)")
+    p.add_argument("output", help="output file (OUTPUT.json with expected values is written too)")
+    p.add_argument("--duration", type=float, default=1.0, help="duration [s] (default 1)")
+    p.add_argument("--fs", type=_number, default=4e6, help="sample rate [Hz] (default 4e6)")
+    p.add_argument("--format", default="int8", help="sample format (default int8)")
     p.add_argument("--ppm", type=float, default=0.5,
-                   help="Quarzversatz des Empfängers [ppm] (Standard 0,5 wie TCXO)")
-    p.add_argument("--pegel", type=float, default=-31.5, help="Pegel [dBFS] (Standard −31,5)")
-    p.add_argument("--dc", type=float, default=0.0, help="DC-Offset [LSB] (Standard 0)")
-    p.add_argument("--seed", type=int, default=None, help="Zufallsstartwert (reproduzierbar)")
+                   help="receiver crystal offset [ppm] (default 0.5 like a TCXO)")
+    p.add_argument("--level", type=float, default=-31.5, help="level [dBFS] (default −31.5)")
+    p.add_argument("--dc", type=float, default=0.0, help="DC offset [LSB] (default 0)")
+    p.add_argument("--seed", type=int, default=None, help="random seed (reproducible)")
     p.add_argument("--sat", type=_parse_sat, action="append",
-                   help="Satellit PRN[:DOPPLER[:CODEPHASE[:CN0]]], mehrfach möglich; "
-                        "ohne Angabe zufällige Konstellation")
-    p.add_argument("--anzahl", type=int, default=8, help="Anzahl zufälliger Satelliten (Standard 8)")
-    p.add_argument("--cn0-min", type=float, default=38.0, help="min. C/N0 zufällig [dB-Hz]")
-    p.add_argument("--cn0-max", type=float, default=50.0, help="max. C/N0 zufällig [dB-Hz]")
+                   help="satellite PRN[:DOPPLER[:CODEPHASE[:CN0]]], can be repeated; "
+                        "without it a random constellation")
+    p.add_argument("--count", type=int, default=8, help="number of random satellites (default 8)")
+    p.add_argument("--cn0-min", type=float, default=38.0, help="min. random C/N0 [dB-Hz]")
+    p.add_argument("--cn0-max", type=float, default=50.0, help="max. random C/N0 [dB-Hz]")
     p.add_argument("--tow", type=float, default=300628.0,
-                   help="Sendezeit am Dateianfang [s der GPS-Woche] (Standard 300628: "
-                        "Subframe 1 beginnt nach 2 s)")
-    p.add_argument("--woche", type=int, default=2448, help="GPS-Woche (Standard 2448)")
-    p.add_argument("--zufallsbits", action="store_true",
-                   help="Zufallsbits statt Navigationsnachricht")
-    p.add_argument("--ort", metavar="LOCATOR",
-                   help="bahnkonsistentes Signal für einen Empfänger an diesem Locator "
-                        "(Beispiel-Ephemeriden; --anzahl = höchstens so viele Satelliten)")
-    p.add_argument("--stoerer", type=_parse_stoerer, action="append", metavar="ART:JS[:F[:A[:E]]]",
-                   help="Störer: cw oder rauschen, J/S [dB], Frequenz, Beginn, Ende [s]; "
-                        "z. B. cw:25:200k:10 – mehrfach möglich")
+                   help="transmit time at the start of the file [s of GPS week] (default 300628: "
+                        "subframe 1 starts after 2 s)")
+    p.add_argument("--week", type=int, default=2448, help="GPS week (default 2448)")
+    p.add_argument("--random-bits", action="store_true",
+                   help="random bits instead of a navigation message")
+    p.add_argument("--locator", metavar="LOCATOR",
+                   help="orbit-consistent signal for a receiver at this locator "
+                        "(example ephemerides; --count = at most this many satellites)")
+    p.add_argument("--jammer", type=_parse_jammer, action="append", metavar="KIND:JS[:F[:S[:E]]]",
+                   help="jammer: cw or noise, J/S [dB], frequency, start, end [s]; "
+                        "e.g. cw:25:200k:10 – can be repeated")
     p.add_argument("--spoofer", type=_parse_spoofer, metavar="LOC[:START[:CN0[:DT]]]",
-                   help="Spoofer, der Position LOC (und Zeitversatz DT s) vortäuscht; "
-                        "nur mit --ort. Nur als Datei – niemals aussenden!")
+                   help="spoofer faking position LOC (and time offset DT s); "
+                        "only with --locator. File only – never transmit!")
     p.set_defaults(func=cmd_synth)
 
-    p = sub.add_parser("acq", help="Stufe 1: Satellitensuche (Acquisition)")
-    _gemeinsame_eingabe(p)
+    p = sub.add_parser("acq", help="stage 1: satellite search (acquisition)")
+    _common_input(p)
     p.add_argument("--ms", type=int, default=20,
-                   help="Anzahl 1-ms-Blöcke, nichtkohärent summiert (Standard 20)")
+                   help="number of 1 ms blocks, summed non-coherently (default 20)")
     p.add_argument("--skip", type=float, default=100,
-                   help="Am Anfang überspringen [ms] – Einschwingen (Standard 100)")
-    p.add_argument("--doppler", type=_zahl, default=10000,
-                   help="Doppler-Suchbereich ± [Hz] (Standard 10k für TCXO; ohne TCXO 40k)")
-    p.add_argument("--step", type=_zahl, default=250, help="Doppler-Schrittweite [Hz] (Standard 250)")
-    p.add_argument("--mitte", type=_zahl, default=0.0, help="Mitte des Suchbereichs [Hz] (Standard 0)")
-    p.add_argument("--schwelle", type=float, default=2.0,
-                   help="Mindestverhältnis Peak/Nebenpeak (Standard 2,0)")
-    p.add_argument("--signifikanz", type=float, default=10.0,
-                   help="Mindest-Signifikanz (Peak über Rauschen in σ), alternativ zur Schwelle "
-                        "(Standard 10)")
-    p.add_argument("--max-sat-doppler", type=_zahl, default=6000,
-                   help="Plausibilitätsgrenze Sat-Doppler ± [Hz] (Standard 6000)")
+                   help="skip at the beginning [ms] – settling (default 100)")
+    p.add_argument("--doppler", type=_number, default=10000,
+                   help="Doppler search range ± [Hz] (default 10k for a TCXO; without TCXO 40k)")
+    p.add_argument("--step", type=_number, default=250, help="Doppler step [Hz] (default 250)")
+    p.add_argument("--center", type=_number, default=0.0,
+                   help="centre of the search range [Hz] (default 0)")
+    p.add_argument("--threshold", type=float, default=2.0,
+                   help="minimum ratio peak/side peak (default 2.0)")
+    p.add_argument("--significance", type=float, default=10.0,
+                   help="minimum significance (peak above noise in σ), alternative to the "
+                        "threshold (default 10)")
+    p.add_argument("--max-sat-doppler", type=_number, default=6000,
+                   help="plausibility limit sat Doppler ± [Hz] (default 6000)")
     p.add_argument("--max-ppm", type=float, default=5.0,
-                   help="Plausibilitätsgrenze Quarzversatz [ppm] (Standard 5 für TCXO)")
-    p.add_argument("--prn", type=_prn_liste, default=list(range(1, 33)),
-                   help="PRN-Auswahl, z. B. 1-32 oder 3,7,12 (Standard alle)")
-    p.add_argument("--nachsuche", type=int, metavar="MS", default=0,
-                   help="zweiter Durchgang für nicht gefundene PRNs mit MS ms im schmalen "
-                        "Fenster um den Versatz (z. B. 80)")
-    p.add_argument("--ohne-code-doppler", action="store_true",
-                   help="Code-Doppler-Korrektur abschalten (zum Vergleich)")
-    p.add_argument("--json", metavar="DATEI", help="Ergebnis als JSON speichern (Übergabe ans Tracking)")
-    p.add_argument("--plot", action="store_true", help="Grafiken anzeigen")
-    p.add_argument("--bild", metavar="PNG", help="Grafik als Datei speichern")
-    p.add_argument("--flaeche", type=int, metavar="PRN",
-                   help="PRN für die Korrelationsfläche (Standard: stärkster)")
-    p.add_argument("--ohne-soll", action="store_true",
-                   help="keinen Sollwert-Vergleich mit DATEI.json ausgeben")
+                   help="plausibility limit crystal offset [ppm] (default 5 for a TCXO)")
+    p.add_argument("--prn", type=_prn_list, default=list(range(1, 33)),
+                   help="PRN selection, e.g. 1-32 or 3,7,12 (default all)")
+    p.add_argument("--refine", type=int, metavar="MS", default=0,
+                   help="second pass for PRNs not found, with MS ms in a narrow window "
+                        "around the offset (e.g. 80)")
+    p.add_argument("--no-code-doppler", action="store_true",
+                   help="switch off the code Doppler correction (for comparison)")
+    p.add_argument("--json", metavar="FILE",
+                   help="save the result as JSON (hand-over to tracking)")
+    p.add_argument("--plot", action="store_true", help="show plots")
+    p.add_argument("--save", metavar="PNG", help="save the plot to a file")
+    p.add_argument("--surface", type=int, metavar="PRN",
+                   help="PRN for the correlation surface (default: strongest)")
+    p.add_argument("--no-truth", action="store_true",
+                   help="no comparison with the expected values in FILE.json")
     p.set_defaults(func=cmd_acq)
 
-    p = sub.add_parser("track", help="Stufe 2: Satelliten verfolgen (Tracking)")
-    _gemeinsame_eingabe(p)
-    _tracking_optionen(p)
-    p.add_argument("--npz", metavar="DATEI", help="Spuren speichern (Übergabe an Stufe 3)")
-    p.add_argument("--plot", action="store_true", help="Grafiken anzeigen")
-    p.add_argument("--bild", metavar="PNG", help="Grafik als Datei speichern")
-    p.add_argument("--kanal", type=int, metavar="PRN", help="Detailansicht eines Kanals")
+    p = sub.add_parser("track", help="stage 2: follow satellites (tracking)")
+    _common_input(p)
+    _tracking_options(p)
+    p.add_argument("--npz", metavar="FILE", help="save the tracks (hand-over to stage 3)")
+    p.add_argument("--plot", action="store_true", help="show plots")
+    p.add_argument("--save", metavar="PNG", help="save the plot to a file")
+    p.add_argument("--channel", type=int, metavar="PRN", help="detailed view of one channel")
     p.set_defaults(func=cmd_track)
 
-    p = sub.add_parser("trackplot", help="gespeicherte Tracking-Spuren anzeigen")
-    p.add_argument("spur", help=".npz-Datei von 'gpslab track --npz'")
-    p.add_argument("--kanal", type=int, metavar="PRN", help="Detailansicht eines Kanals")
-    p.add_argument("--plot", action="store_true", help="Grafiken anzeigen (Standard ohne --bild)")
-    p.add_argument("--bild", metavar="PNG", help="Grafik als Datei speichern")
+    p = sub.add_parser("trackplot", help="show saved tracking results")
+    p.add_argument("tracks", help=".npz file from 'gpslab track --npz'")
+    p.add_argument("--channel", type=int, metavar="PRN", help="detailed view of one channel")
+    p.add_argument("--plot", action="store_true", help="show plots (default without --save)")
+    p.add_argument("--save", metavar="PNG", help="save the plot to a file")
     p.set_defaults(func=cmd_trackplot)
 
-    p = sub.add_parser("nav", help="Stufe 3: Navigationsnachricht dekodieren")
-    _gemeinsame_eingabe(p)
-    p.add_argument("--spur", metavar="NPZ",
-                   help="gespeicherte Spuren aus 'gpslab track --npz' (sonst wird verfolgt)")
-    _tracking_optionen(p)
-    p.add_argument("--json", metavar="DATEI", help="Ergebnis als JSON speichern (Übergabe an Stufe 4)")
-    p.add_argument("--plot", action="store_true", help="Bitstrom anzeigen")
-    p.add_argument("--bild", metavar="PNG", help="Grafik als Datei speichern")
-    p.add_argument("--ohne-soll", action="store_true",
-                   help="keinen Vergleich mit DATEI.json (synthetische Sollwerte)")
+    p = sub.add_parser("nav", help="stage 3: decode the navigation message")
+    _common_input(p)
+    p.add_argument("--tracks", metavar="NPZ",
+                   help="saved tracks from 'gpslab track --npz' (otherwise tracking runs)")
+    _tracking_options(p)
+    p.add_argument("--json", metavar="FILE", help="save the result as JSON (hand-over to stage 4)")
+    p.add_argument("--plot", action="store_true", help="show the bit stream")
+    p.add_argument("--save", metavar="PNG", help="save the plot to a file")
+    p.add_argument("--no-truth", action="store_true",
+                   help="no comparison with FILE.json (synthetic expected values)")
     p.set_defaults(func=cmd_nav)
 
-    p = sub.add_parser("pos", help="Stufe 4: Position bestimmen")
-    _gemeinsame_eingabe(p)
-    p.add_argument("--spur", metavar="NPZ",
-                   help="gespeicherte Spuren aus 'gpslab track --npz' (sonst wird verfolgt)")
-    _tracking_optionen(p)
-    p.add_argument("--intervall", type=float, default=1.0, help="Abstand der Epochen [s] (Standard 1)")
-    p.add_argument("--maske", type=float, default=5.0, help="Elevationsmaske [°] (Standard 5)")
-    p.add_argument("--ohne-iono", action="store_true", help="ohne Ionosphärenkorrektur")
-    p.add_argument("--ohne-tropo", action="store_true", help="ohne Troposphärenkorrektur")
-    p.add_argument("--referenz", default="JO31jf",
-                   help="Locator für die Plausibilitätsprüfung (Standard JO31jf, '' = keine)")
-    p.add_argument("--json", metavar="DATEI", help="Ergebnis als JSON speichern")
-    p.add_argument("--plot", action="store_true", help="Grafiken anzeigen")
-    p.add_argument("--bild", metavar="PNG", help="Grafik als Datei speichern")
+    p = sub.add_parser("pos", help="stage 4: determine the position")
+    _common_input(p)
+    p.add_argument("--tracks", metavar="NPZ",
+                   help="saved tracks from 'gpslab track --npz' (otherwise tracking runs)")
+    _tracking_options(p)
+    p.add_argument("--interval", type=float, default=1.0, help="epoch spacing [s] (default 1)")
+    p.add_argument("--mask", type=float, default=5.0, help="elevation mask [°] (default 5)")
+    p.add_argument("--no-iono", action="store_true", help="without ionosphere correction")
+    p.add_argument("--no-tropo", action="store_true", help="without troposphere correction")
+    p.add_argument("--reference", default="JO31jf",
+                   help="locator for the plausibility check (default JO31jf, '' = none)")
+    p.add_argument("--json", metavar="FILE", help="save the result as JSON")
+    p.add_argument("--plot", action="store_true", help="show plots")
+    p.add_argument("--save", metavar="PNG", help="save the plot to a file")
     p.set_defaults(func=cmd_pos)
     return ap
 
@@ -1027,7 +1028,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None):
     ap = build_parser()
     args = ap.parse_args(argv)
-    if not getattr(args, "befehl", None):
+    if not getattr(args, "command", None):
         ap.print_help()
         return 1
     args.func(args)

@@ -1,30 +1,29 @@
-"""Synthetischer GPS-L1-C/A-Signalgenerator (nur als Datei, wird nie ausgesendet).
+"""Synthetic GPS L1 C/A signal generator (file only, never transmitted).
 
-Erzeugt komplexe Basisband-Samples, wie sie ein SDR nach dem Heruntermischen
-auf 0 Hz liefern würde – inklusive der typischen Unzulänglichkeiten eines
-HackRF One:
+Produces complex baseband samples as an SDR would deliver them after mixing
+down to 0 Hz – including the typical imperfections of a HackRF One:
 
-  * mehrere Satelliten mit eigenem Doppler, eigener Codephase und C/N0
-  * Code-Doppler (Code wird mit dem Träger gestaucht/gestreckt, Faktor 1/1540)
-  * 50-bit/s-Navigationsbits (synchron zu den Codeperioden) – zufällig oder
-    als echte Navigationsnachricht mit Parität, TOW und Beispiel-Ephemeriden
-  * Quarzversatz des Empfängers in ppm – wirkt auf Mischfrequenz UND Abtastrate
-  * weißes Gaußsches Rauschen, Pegel in dBFS, int8-Quantisierung, DC-Offset
-  * Störer (Dauerträger oder Rauschen, zeitlich begrenzt) und zeitlich
-    begrenzte Satellitensignale – damit lassen sich Jamming- und
-    Spoofing-Szenarien für den Wächter (Stufe 6) als Datei nachstellen
+  * several satellites with their own Doppler, code phase and C/N0
+  * code Doppler (the code is compressed/stretched with the carrier, factor 1/1540)
+  * 50 bit/s navigation bits (synchronous to the code periods) – random or
+    as a real navigation message with parity, TOW and example ephemerides
+  * receiver crystal offset in ppm – affects mixing frequency AND sample rate
+  * white Gaussian noise, level in dBFS, int8 quantisation, DC offset
+  * jammers (continuous wave or noise, time-limited) and time-limited
+    satellite signals – for re-creating jamming and spoofing scenarios for
+    the guard (stage 6) as files
 
-Modell des Quarzversatzes ε (= ppm·1e-6): Der Empfänger zählt Samples mit der
-Rate fs·(1+ε) und mischt mit f_L1·(1+ε). Für Sample n gilt die wahre Zeit
-τ = n / (fs·(1+ε)). Im Basisband erscheint damit jeder Satellit bei etwa
-f_doppler − ε·f_L1; der gemeinsame Anteil −ε·f_L1 ist der "Quarzversatz",
-den die Acquisition schätzt.
+Crystal offset model ε (= ppm·1e-6): the receiver counts samples at rate
+fs·(1+ε) and mixes with f_L1·(1+ε). For sample n the true time is
+τ = n / (fs·(1+ε)). In baseband every satellite therefore appears at about
+f_doppler − ε·f_L1; the common part −ε·f_L1 is the "crystal offset" that
+the acquisition estimates.
 
-Konvention Codephase: `code_phase` [Chips] ist die Verzögerung des Codes –
-der Codebeginn (Chip 0) liegt bei Sample code_phase·fs/f_chip. Genau diesen
-Wert liefert die Acquisition als `code_phase_chips` zurück.
+Code phase convention: `code_phase` [chips] is the delay of the code – the
+code start (chip 0) lies at sample code_phase·fs/f_chip. The acquisition
+returns exactly this value as `code_phase_chips`.
 
-Die Sendung erzeugter Signale ist nicht vorgesehen und nicht erlaubt.
+Transmitting generated signals is neither intended nor permitted.
 """
 
 from __future__ import annotations
@@ -36,244 +35,245 @@ from typing import Optional, Sequence
 import numpy as np
 
 from .cacode import ca_code
+from .constants import BITRATE, CODE_LEN, CODES_PER_BIT, F_CHIP, F_L1
 from .iq import get_format, write_iq
-from .konstanten import BITRATE, CODE_LEN, CODES_PRO_BIT, F_CHIP, F_L1
 
 
 @dataclass
 class SatSignal:
-    """Parameter eines simulierten Satellitensignals."""
+    """Parameters of a simulated satellite signal."""
     prn: int
-    doppler: float = 0.0           # Satelliten-Doppler [Hz] (ohne Quarzversatz)
-    doppler_rate: float = 0.0      # Änderung des Dopplers [Hz/s] (real bis ca. ±1 Hz/s)
-    code_phase: float = 0.0        # Code-Verzögerung beim ersten Sample [Chips]
-    cn0: float = 45.0              # Träger-Rausch-Leistungsdichte [dB-Hz]
-    carrier_phase: float = 0.0     # Anfangsphase des Trägers [rad]
-    nav_bits: Optional[Sequence[int]] = None   # ±1-Folge; None = Nachricht oder zufällig
-    nav_tow_s: Optional[float] = None          # Navigationsnachricht: Sendezeit (Sekunde der
-                                               # GPS-Woche) am Beginn von Bit 0; None = Zufallsbits
-    nav_woche: int = 2448                      # GPS-Woche der Navigationsnachricht
-    bit_offset_ms: int = 0         # Wie viele ms das erste Bit schon läuft (0–19)
-    seed: Optional[int] = None     # für zufällige Navigationsbits
-    start_s: float = 0.0           # Signal erst ab dieser Zeit [s] (z. B. Spoofer)
-    ende_s: Optional[float] = None # Signal nur bis zu dieser Zeit [s]
+    doppler: float = 0.0           # satellite Doppler [Hz] (without crystal offset)
+    doppler_rate: float = 0.0      # change of the Doppler [Hz/s] (real up to about ±1 Hz/s)
+    code_phase: float = 0.0        # code delay at the first sample [chips]
+    cn0: float = 45.0              # carrier-to-noise density [dB-Hz]
+    carrier_phase: float = 0.0     # initial carrier phase [rad]
+    nav_bits: Optional[Sequence[int]] = None   # ±1 sequence; None = message or random
+    nav_tow_s: Optional[float] = None          # navigation message: transmit time (second of
+                                               # GPS week) at the start of bit 0; None = random bits
+    nav_week: int = 2448                       # GPS week of the navigation message
+    bit_offset_ms: int = 0         # how many ms the first bit has already been running (0–19)
+    seed: Optional[int] = None     # for random navigation bits
+    start_s: float = 0.0           # signal only from this time on [s] (e.g. spoofer)
+    end_s: Optional[float] = None  # signal only until this time [s]
 
 
 @dataclass
-class Stoerer:
-    """Störsignal (nur für synthetische Dateien).
+class Jammer:
+    """Interference signal (for synthetic files only).
 
-    art "cw": unmodulierter Träger bei `frequenz` (Basisband) – schmale Linie
-    art "rauschen": weißes Rauschen über das ganze Band – Pegel steigt
-    js_db: Leistung relativ zur Rauschleistung des Empfängers [dB]
+    kind "cw": unmodulated carrier at `frequency` (baseband) – narrow line
+    kind "noise": white noise over the whole band – level rises
+    js_db: power relative to the receiver noise power [dB]
     """
-    art: str = "cw"
+    kind: str = "cw"
     js_db: float = 20.0
-    frequenz: float = 0.0
+    frequency: float = 0.0
     start_s: float = 0.0
-    ende_s: Optional[float] = None
+    end_s: Optional[float] = None
 
 
 @dataclass
-class Szenario:
-    """Vollständige Beschreibung einer synthetischen Aufnahme."""
+class Scenario:
+    """Complete description of a synthetic recording."""
     fs: float = 4e6
-    ppm: float = 0.0               # Quarzversatz des Empfängers [ppm]
-    pegel_dbfs: float = -31.5      # Gesamtpegel (Rauschen + Signale) [dBFS]
-    dc: complex = 0j               # DC-Offset [LSB]
+    ppm: float = 0.0               # receiver crystal offset [ppm]
+    level_dbfs: float = -31.5      # total level (noise + signals) [dBFS]
+    dc: complex = 0j               # DC offset [LSB]
     seed: Optional[int] = None
     sats: list = field(default_factory=list)
-    stoerer: list = field(default_factory=list)
+    jammers: list = field(default_factory=list)
 
-    def gemessener_doppler(self, sat: SatSignal) -> float:
-        """Frequenz, unter der der Satellit im Basisband erscheint [Hz]."""
+    def measured_doppler(self, sat: SatSignal) -> float:
+        """Frequency at which the satellite appears in baseband [Hz]."""
         eps = self.ppm * 1e-6
         return (sat.doppler - eps * F_L1) / (1 + eps)
 
-    def versatz_hz(self) -> float:
-        """Gemeinsamer Frequenzversatz durch den Quarz [Hz]."""
+    def offset_hz(self) -> float:
+        """Common frequency offset caused by the crystal [Hz]."""
         eps = self.ppm * 1e-6
         return -eps * F_L1 / (1 + eps)
 
 
 class Generator:
-    """Erzeugt die Samples eines Szenarios blockweise mit stetiger Phase."""
+    """Produces the samples of a scenario block by block with continuous phase."""
 
-    def __init__(self, sz: Szenario, n_total: int):
+    def __init__(self, sz: Scenario, n_total: int):
         self.sz = sz
         self.rng = np.random.default_rng(sz.seed)
         eps = sz.ppm * 1e-6
-        self.dt = 1.0 / (sz.fs * (1 + eps))         # wahre Zeit pro Sample
-        # Rauschen mit Varianz 1 (komplex), Signalamplituden relativ dazu:
-        # C/N0 = A² / N0 mit N0 = σ²/fs  ->  A = sqrt(10^(cn0/10) / fs)
+        self.dt = 1.0 / (sz.fs * (1 + eps))         # true time per sample
+        # noise with variance 1 (complex), signal amplitudes relative to it:
+        # C/N0 = A² / N0 with N0 = σ²/fs  ->  A = sqrt(10^(cn0/10) / fs)
         self.amp = [np.sqrt(10 ** (s.cn0 / 10) / sz.fs) for s in sz.sats]
         p_total = 1.0 + sum(a * a for a in self.amp)
-        self.skala = 128.0 * 10 ** (sz.pegel_dbfs / 20) / np.sqrt(p_total)
-        # Navigationsbits vorbereiten (zufällig, falls nicht vorgegeben)
-        dauer = n_total * self.dt
-        n_bits = int(np.ceil(dauer * BITRATE * 1.01)) + 3
+        self.scale = 128.0 * 10 ** (sz.level_dbfs / 20) / np.sqrt(p_total)
+        # prepare navigation bits (random if not given)
+        duration = n_total * self.dt
+        n_bits = int(np.ceil(duration * BITRATE * 1.01)) + 3
         self.bits = []
         for s in sz.sats:
             if s.nav_bits is not None:
                 b = np.asarray(s.nav_bits, dtype=np.float32)
             elif s.nav_tow_s is not None:
-                from .navigation import kodiere_nachricht
-                nb = kodiere_nachricht(s.prn, s.nav_tow_s, n_bits, s.nav_woche)
-                b = (1.0 - 2.0 * nb).astype(np.float32)      # Bit 0 -> +1, Bit 1 -> −1
+                from .navigation import encode_message
+                nb = encode_message(s.prn, s.nav_tow_s, n_bits, s.nav_week)
+                b = (1.0 - 2.0 * nb).astype(np.float32)      # bit 0 -> +1, bit 1 -> −1
             else:
                 r = np.random.default_rng(s.seed if s.seed is not None else
                                           (None if sz.seed is None else sz.seed * 100 + s.prn))
                 b = r.choice(np.array([-1.0, 1.0], dtype=np.float32), n_bits)
             self.bits.append(b)
         self.codes = [ca_code(s.prn) for s in sz.sats]
-        # Störer: eigener Zufallsgenerator, damit das Grundrauschen unverändert bleibt
-        self.rng_stoer = np.random.default_rng(None if sz.seed is None else sz.seed + 7919)
+        # jammers: own random generator so that the base noise stays unchanged
+        self.rng_jam = np.random.default_rng(None if sz.seed is None else sz.seed + 7919)
 
-    def _doppler_zyklen(self, i: int, tau):
+    def _doppler_cycles(self, i: int, tau):
         s = self.sz.sats[i]
         return s.doppler * tau + 0.5 * s.doppler_rate * tau * tau
 
     def _chips(self, i: int, tau):
-        """Empfangene Codephase [Chips] zur wahren Zeit tau (Code wächst mit dem Doppler)."""
+        """Received code phase [chips] at true time tau (code grows with the Doppler)."""
         s = self.sz.sats[i]
-        return F_CHIP * (tau + self._doppler_zyklen(i, tau) / F_L1) - s.code_phase
+        return F_CHIP * (tau + self._doppler_cycles(i, tau) / F_L1) - s.code_phase
 
-    def _traeger_zyklen(self, i: int, tau):
-        return self._doppler_zyklen(i, tau) - self.sz.ppm * 1e-6 * F_L1 * tau
+    def _carrier_cycles(self, i: int, tau):
+        return self._doppler_cycles(i, tau) - self.sz.ppm * 1e-6 * F_L1 * tau
 
-    # --- Sollwerte für Tests (Index i = Position in sz.sats) ---
-    def soll_chips(self, i: int, sample) -> np.ndarray:
-        """Codephase [Chips, fortlaufend] an (gebrochenen) Sample-Positionen."""
+    # --- expected values for tests (index i = position in sz.sats) ---
+    def expected_chips(self, i: int, sample) -> np.ndarray:
+        """Code phase [chips, continuous] at (fractional) sample positions."""
         return self._chips(i, np.asarray(sample, dtype=np.float64) * self.dt)
 
-    def soll_doppler(self, i: int, sample) -> np.ndarray:
-        """Im Basisband gemessene Frequenz [Hz, pro Nominalsekunde] an Sample-Positionen."""
+    def expected_doppler(self, i: int, sample) -> np.ndarray:
+        """Frequency measured in baseband [Hz, per nominal second] at sample positions."""
         s = self.sz.sats[i]
         tau = np.asarray(sample, dtype=np.float64) * self.dt
         eps = self.sz.ppm * 1e-6
         return (s.doppler + s.doppler_rate * tau - eps * F_L1) / (1 + eps)
 
-    def soll_bit(self, i: int, sample) -> np.ndarray:
-        """Navigationsbit (±1), das an den Sample-Positionen gesendet wird."""
+    def expected_bit(self, i: int, sample) -> np.ndarray:
+        """Navigation bit (±1) transmitted at the sample positions."""
         s = self.sz.sats[i]
-        idx = np.floor(self.soll_chips(i, sample)).astype(np.int64)
-        periode = np.floor_divide(idx, CODE_LEN) + s.bit_offset_ms
+        idx = np.floor(self.expected_chips(i, sample)).astype(np.int64)
+        period = np.floor_divide(idx, CODE_LEN) + s.bit_offset_ms
         b = self.bits[i]
-        return b[np.floor_divide(periode, CODES_PRO_BIT) % len(b)]
+        return b[np.floor_divide(period, CODES_PER_BIT) % len(b)]
 
     def block(self, start: int, n: int) -> np.ndarray:
-        """Samples [start, start+n) als complex64 in LSB (noch nicht quantisiert)."""
+        """Samples [start, start+n) as complex64 in LSB (not yet quantised)."""
         sz = self.sz
         tau = (start + np.arange(n, dtype=np.float64)) * self.dt
         sig = np.zeros(n, dtype=np.complex128)
         for i, (s, a, code, bits) in enumerate(zip(sz.sats, self.amp, self.codes, self.bits)):
-            # Code: Chiprate inkl. Code-Doppler
+            # code: chip rate including code Doppler
             chips = self._chips(i, tau)
             code_idx = np.floor(chips).astype(np.int64)
             c = code[code_idx % CODE_LEN]
-            # Navigationsbit: wechselt nur an Codeperioden-Grenzen
-            periode = np.floor_divide(code_idx, CODE_LEN) + s.bit_offset_ms
-            bit_idx = np.floor_divide(periode, CODES_PRO_BIT)
+            # navigation bit: changes only at code period boundaries
+            period = np.floor_divide(code_idx, CODE_LEN) + s.bit_offset_ms
+            bit_idx = np.floor_divide(period, CODES_PER_BIT)
             d = bits[bit_idx % len(bits)]
-            # Träger: Basisbandphase = Doppler-Phase − Quarzversatz (in Zyklen, Modulo 1)
-            zyklen = np.mod(self._traeger_zyklen(i, tau), 1.0)
-            beitrag = a * c * d * np.exp(1j * (2 * np.pi * zyklen + s.carrier_phase))
-            sig += beitrag * _fenster(tau, s.start_s, s.ende_s)
-        for st in sz.stoerer:
-            an = _fenster(tau, st.start_s, st.ende_s)
-            if not np.any(an):
+            # carrier: baseband phase = Doppler phase − crystal offset (in cycles, modulo 1)
+            cycles = np.mod(self._carrier_cycles(i, tau), 1.0)
+            part = a * c * d * np.exp(1j * (2 * np.pi * cycles + s.carrier_phase))
+            sig += part * _window(tau, s.start_s, s.end_s)
+        for jm in sz.jammers:
+            on = _window(tau, jm.start_s, jm.end_s)
+            if not np.any(on):
                 continue
-            amp = 10 ** (st.js_db / 20)
-            if st.art == "cw":
-                sig += an * amp * np.exp(2j * np.pi * np.mod(st.frequenz * tau, 1.0))
-            elif st.art == "rauschen":
-                w = self.rng_stoer.standard_normal((n, 2))
-                sig += an * amp * (w[:, 0] + 1j * w[:, 1]) / np.sqrt(2)
+            amp = 10 ** (jm.js_db / 20)
+            if jm.kind == "cw":
+                sig += on * amp * np.exp(2j * np.pi * np.mod(jm.frequency * tau, 1.0))
+            elif jm.kind == "noise":
+                w = self.rng_jam.standard_normal((n, 2))
+                sig += on * amp * (w[:, 0] + 1j * w[:, 1]) / np.sqrt(2)
             else:
-                raise ValueError(f"unbekannte Störerart {st.art!r} (cw oder rauschen)")
-        # I und Q verschränkt ziehen: Ergebnis unabhängig von der Blockgröße
+                raise ValueError(f"unknown jammer kind {jm.kind!r} (cw or noise)")
+        # draw I and Q interleaved: result independent of the block size
         w = self.rng.standard_normal((n, 2))
         noise = (w[:, 0] + 1j * w[:, 1]) / np.sqrt(2)
-        out = (sig + noise) * self.skala + sz.dc
+        out = (sig + noise) * self.scale + sz.dc
         return out.astype(np.complex64)
 
 
-def _fenster(tau: np.ndarray, start: float, ende: Optional[float]):
-    """1 innerhalb [start, ende), sonst 0 (als float-Array)."""
-    an = tau >= start
-    if ende is not None:
-        an &= tau < ende
-    return an.astype(np.float64)
+def _window(tau: np.ndarray, start: float, end: Optional[float]):
+    """1 within [start, end), otherwise 0 (as float array)."""
+    on = tau >= start
+    if end is not None:
+        on &= tau < end
+    return on.astype(np.float64)
 
 
-def erzeuge(sz: Szenario, n: int, start: int = 0) -> np.ndarray:
-    """Erzeugt n Samples (complex64, LSB-Skala, nicht quantisiert)."""
+def generate(sz: Scenario, n: int, start: int = 0) -> np.ndarray:
+    """Produces n samples (complex64, LSB scale, not quantised)."""
     return Generator(sz, start + n).block(start, n)
 
 
-def quantisiere_int8(iq: np.ndarray) -> np.ndarray:
-    """Rundet auf int8 wie der HackRF (Wertebereich −128 … 127), Rückgabe complex64."""
+def quantize_int8(iq: np.ndarray) -> np.ndarray:
+    """Rounds to int8 like the HackRF (range −128 … 127), returns complex64."""
     i = np.clip(np.round(iq.real), -128, 127)
     q = np.clip(np.round(iq.imag), -128, 127)
     return (i + 1j * q).astype(np.complex64)
 
 
-def erzeuge_datei(path: str, sz: Szenario, dauer: float, fmt: str = "int8",
+def generate_file(path: str, sz: Scenario, duration: float, fmt: str = "int8",
                   block: int = 1 << 20, meta: bool = True) -> int:
-    """Schreibt eine synthetische Aufnahme blockweise in eine Datei.
+    """Writes a synthetic recording to a file block by block.
 
-    Für Formate außer float32 wird der Pegel in LSB des Zielformats skaliert.
-    Gibt die Anzahl geschriebener Samples zurück. Optional wird daneben eine
-    JSON-Datei mit allen Szenario-Parametern abgelegt (Sollwerte für Tests).
+    For formats other than float32 the level is scaled to LSB of the target
+    format. Returns the number of samples written. Optionally a JSON file
+    with all scenario parameters is written next to it (expected values for
+    tests).
     """
     f = get_format(fmt)
-    n_total = int(round(dauer * sz.fs))
+    n_total = int(round(duration * sz.fs))
     gen = Generator(sz, n_total)
-    faktor = f.vollaussteuerung / 128.0
+    factor = f.full_scale / 128.0
     pos = 0
     while pos < n_total:
         n = min(block, n_total - pos)
-        write_iq(path, gen.block(pos, n) * faktor, fmt, append=pos > 0)
+        write_iq(path, gen.block(pos, n) * factor, fmt, append=pos > 0)
         pos += n
     if meta:
         with open(path + ".json", "w", encoding="utf-8") as fh:
-            json.dump(szenario_als_dict(sz, dauer, fmt), fh, indent=2, ensure_ascii=False)
+            json.dump(scenario_as_dict(sz, duration, fmt), fh, indent=2, ensure_ascii=False)
     return n_total
 
 
-def szenario_als_dict(sz: Szenario, dauer: float, fmt: str) -> dict:
+def scenario_as_dict(sz: Scenario, duration: float, fmt: str) -> dict:
     sats = []
     for s in sz.sats:
         d = asdict(s)
         d["nav_bits"] = None if s.nav_bits is None else [int(b) for b in s.nav_bits]
-        d["gemessener_doppler"] = sz.gemessener_doppler(s)
+        d["measured_doppler"] = sz.measured_doppler(s)
         sats.append(d)
     return {
-        "hinweis": "Synthetische GPS-Aufnahme von gpslab – nur zur Auswertung, niemals aussenden.",
-        "fs": sz.fs, "dauer_s": dauer, "format": fmt, "ppm": sz.ppm,
-        "versatz_hz": sz.versatz_hz(), "pegel_dbfs": sz.pegel_dbfs,
-        "dc": [sz.dc.real, sz.dc.imag], "seed": sz.seed, "satelliten": sats,
-        "stoerer": [asdict(st) for st in sz.stoerer],
+        "note": "Synthetic GPS recording from gpslab – for analysis only, never transmit.",
+        "fs": sz.fs, "duration_s": duration, "format": fmt, "ppm": sz.ppm,
+        "offset_hz": sz.offset_hz(), "level_dbfs": sz.level_dbfs,
+        "dc": [sz.dc.real, sz.dc.imag], "seed": sz.seed, "satellites": sats,
+        "jammers": [asdict(jm) for jm in sz.jammers],
     }
 
 
-def zufalls_szenario(anzahl: int = 8, fs: float = 4e6, ppm: float = 0.0,
-                     cn0_bereich=(38.0, 50.0), seed: Optional[int] = None,
-                     pegel_dbfs: float = -31.5, nav_tow_s: Optional[float] = None,
-                     nav_woche: int = 2448) -> Szenario:
-    """Zufällige, realistische Satellitenkonstellation (Doppler ±4,5 kHz).
+def random_scenario(count: int = 8, fs: float = 4e6, ppm: float = 0.0,
+                    cn0_range=(38.0, 50.0), seed: Optional[int] = None,
+                    level_dbfs: float = -31.5, nav_tow_s: Optional[float] = None,
+                    nav_week: int = 2448) -> Scenario:
+    """Random, realistic satellite constellation (Doppler ±4.5 kHz).
 
-    nav_tow_s: Sendezeit für echte Navigationsnachrichten (alle Satelliten
-    gemeinsam); None = Zufallsbits.
+    nav_tow_s: transmit time for real navigation messages (common to all
+    satellites); None = random bits.
     """
     rng = np.random.default_rng(seed)
-    prns = sorted(rng.choice(np.arange(1, 33), anzahl, replace=False).tolist())
+    prns = sorted(rng.choice(np.arange(1, 33), count, replace=False).tolist())
     sats = [SatSignal(prn=int(p),
                       doppler=float(rng.uniform(-4500, 4500)),
                       code_phase=float(rng.uniform(0, CODE_LEN)),
-                      cn0=float(rng.uniform(*cn0_bereich)),
+                      cn0=float(rng.uniform(*cn0_range)),
                       carrier_phase=float(rng.uniform(0, 2 * np.pi)),
-                      bit_offset_ms=int(rng.integers(0, CODES_PRO_BIT)),
-                      nav_tow_s=nav_tow_s, nav_woche=nav_woche)
+                      bit_offset_ms=int(rng.integers(0, CODES_PER_BIT)),
+                      nav_tow_s=nav_tow_s, nav_week=nav_week)
             for p in prns]
-    return Szenario(fs=fs, ppm=ppm, pegel_dbfs=pegel_dbfs, seed=seed, sats=sats)
+    return Scenario(fs=fs, ppm=ppm, level_dbfs=level_dbfs, seed=seed, sats=sats)

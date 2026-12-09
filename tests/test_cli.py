@@ -1,4 +1,4 @@
-"""Ende-zu-Ende-Tests der Kommandozeile (synth -> info -> acq)."""
+"""End-to-end tests of the command line (synth -> info -> acq)."""
 
 import json
 
@@ -8,67 +8,67 @@ from gpslab.cli import main
 
 
 def test_synth_info_acq(tmp_path, capsys):
-    datei = str(tmp_path / "syn.bin")
-    assert main(["synth", datei, "--dauer", "0.15", "--seed", "3",
+    path = str(tmp_path / "syn.bin")
+    assert main(["synth", path, "--duration", "0.15", "--seed", "3",
                  "--sat", "4:1200:100:47", "--sat", "11:-2500:700.5:46",
                  "--sat", "22:300:20:45", "--ppm", "1"]) == 0
-    assert main(["info", datei, "--abschnitt", "0.05"]) == 0
-    aus = capsys.readouterr().out
-    assert "dBFS" in aus
+    assert main(["info", path, "--section", "0.05"]) == 0
+    out = capsys.readouterr().out
+    assert "dBFS" in out
 
     js = str(tmp_path / "acq.json")
-    bild = str(tmp_path / "acq.png")
-    assert main(["acq", datei, "--json", js, "--bild", bild]) == 0
-    aus = capsys.readouterr().out
-    assert "Gefunden: 3 Satelliten: 4, 11, 22" in aus
-    assert "Fehlalarme: keine" in aus
+    img = str(tmp_path / "acq.png")
+    assert main(["acq", path, "--json", js, "--save", img]) == 0
+    out = capsys.readouterr().out
+    assert "Found: 3 satellites: 4, 11, 22" in out
+    assert "false alarms: none" in out
     d = json.loads(open(js, encoding="utf-8").read())
-    assert d["gefunden"] == [4, 11, 22]
+    assert d["found"] == [4, 11, 22]
     assert (tmp_path / "acq.png").stat().st_size > 10000
 
 
-def test_datei_fehlt():
+def test_file_missing():
     with pytest.raises(SystemExit):
-        main(["acq", "/gibt/es/nicht.bin"])
+        main(["acq", "/does/not/exist.bin"])
 
 
-def test_zu_kurz(tmp_path):
-    datei = str(tmp_path / "k.bin")
-    main(["synth", datei, "--dauer", "0.05", "--anzahl", "2"])
-    with pytest.raises(SystemExit, match="zu kurz"):
-        main(["acq", datei])
+def test_too_short(tmp_path):
+    path = str(tmp_path / "k.bin")
+    main(["synth", path, "--duration", "0.05", "--count", "2"])
+    with pytest.raises(SystemExit, match="too short"):
+        main(["acq", path])
 
 
-def test_track_und_trackplot(tmp_path, capsys):
-    datei = str(tmp_path / "syn.bin")
-    main(["synth", datei, "--dauer", "2.5", "--seed", "5",
+def test_track_and_trackplot(tmp_path, capsys):
+    path = str(tmp_path / "syn.bin")
+    main(["synth", path, "--duration", "2.5", "--seed", "5",
           "--sat", "4:1200:100:44", "--sat", "11:-2500:700.5:40"])
     js = str(tmp_path / "acq.json")
-    main(["acq", datei, "--json", js])
-    npz = str(tmp_path / "spur.npz")
-    assert main(["track", datei, "--acq", js, "--npz", npz, "--bild",
-                 str(tmp_path / "t.png"), "--prozesse", "1"]) == 0
-    aus = capsys.readouterr().out
-    assert aus.count("verfolgt") >= 4
-    assert main(["trackplot", npz, "--kanal", "11", "--bild", str(tmp_path / "k.png")]) == 0
+    main(["acq", path, "--json", js])
+    npz = str(tmp_path / "tracks.npz")
+    assert main(["track", path, "--acq", js, "--npz", npz, "--save",
+                 str(tmp_path / "t.png"), "--processes", "1"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("– tracking") == 2
+    assert main(["trackplot", npz, "--channel", "11", "--save", str(tmp_path / "k.png")]) == 0
     assert (tmp_path / "k.png").stat().st_size > 10000
 
 
 def test_nav(tmp_path, capsys):
-    datei = str(tmp_path / "nav.bin")
-    assert main(["synth", datei, "--dauer", "10.5", "--fs", "2e6", "--seed", "8",
+    path = str(tmp_path / "nav.bin")
+    assert main(["synth", path, "--duration", "10.5", "--fs", "2e6", "--seed", "8",
                  "--tow", "300626", "--sat", "4:1200:100:44", "--sat", "11:-2500:700.5:42"]) == 0
-    sz = json.loads(open(datei + ".json", encoding="utf-8").read())
-    assert sz["satelliten"][0]["nav_tow_s"] == 300626.0
+    sz = json.loads(open(path + ".json", encoding="utf-8").read())
+    assert sz["satellites"][0]["nav_tow_s"] == 300626.0
     js = str(tmp_path / "nav.json")
-    assert main(["nav", datei, "--fs", "2e6", "--prozesse", "1", "--json", js,
-                 "--bild", str(tmp_path / "nav.png")]) == 0
-    aus = capsys.readouterr().out
-    assert aus.count("Woche ok; Sendezeit ok") == 2
-    assert "2026-12-09 11:30:30 GPS" in aus
+    assert main(["nav", path, "--fs", "2e6", "--processes", "1", "--json", js,
+                 "--save", str(tmp_path / "nav.png")]) == 0
+    out = capsys.readouterr().out
+    assert out.count("week ok; transmit time ok") == 2
+    assert "2026-12-09 11:30:30 GPS" in out
     d = json.loads(open(js, encoding="utf-8").read())
-    for k in d["kanaele"]:
+    for k in d["channels"]:
         sf1 = [sf for sf in k["subframes"] if sf["id"] == 1]
-        assert sf1 and all(sf1[0]["paritaet"]) and k["woche"] == 2448
-        assert sf1[0]["felder"]["woche_10bit"] == 2448 % 1024
+        assert sf1 and all(sf1[0]["parity"]) and k["week"] == 2448
+        assert sf1[0]["fields"]["week_10bit"] == 2448 % 1024
     assert (tmp_path / "nav.png").stat().st_size > 10000

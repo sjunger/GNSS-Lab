@@ -1,8 +1,8 @@
 @echo off
-rem Startet die GPS-Lab-Oberflaeche (Windows). Optional: Pfad einer Aufnahme.
+rem Starts the GPS-Lab user interface (Windows). Optional: path of a recording.
 cd /d "%~dp0"
 if not exist ".venv\Scripts\pythonw.exe" (
-  echo GPS-Lab ist noch nicht installiert - bitte zuerst installieren.bat ausfuehren.
+  echo GPS-Lab is not installed yet - please run install.bat first.
   pause
   exit /b 1
 )

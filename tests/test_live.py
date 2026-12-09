@@ -1,7 +1,6 @@
-"""Tests der Stufe 5: Ringpuffer, Quellen, Zwischenspeicher, Live-Empfänger."""
+"""Tests of stage 5: ring buffer, sources, ephemeris cache, live receiver."""
 
 import json
-import os
 import stat
 import sys
 
@@ -11,133 +10,133 @@ import pytest
 from gpslab import hackrf, live
 from gpslab import navigation as nv
 from gpslab import position as po
-from gpslab.tracking import DatenVerloren, KanalStart, Kanalverfolger, TrackParameter, verfolge
+from gpslab.tracking import ChannelStart, ChannelTracker, DataLost, TrackParams, track_channel
 
 T_START = 300626.0
-WOCHE = 2448
+WEEK = 2448
 
 
-def test_ringpuffer():
-    r = live.Ringpuffer(1000, 1.0)                   # 1000 Samples
+def test_ring_buffer():
+    r = live.RingBuffer(1000, 1.0)                   # 1000 samples
     a = (np.arange(700) + 1j).astype(np.complex64)
-    r.schreibe(0, a)
-    assert r.ende == 700 and r.anfang == 0
+    r.write(0, a)
+    assert r.end == 700 and r.begin == 0
     np.testing.assert_allclose(r.get(10, 5) - r.get(10, 5).mean(), a[10:15] - a[10:15].mean())
-    r.schreibe(700, a)                               # Überlauf: Ring wickelt um
-    assert r.ende == 1400 and r.anfang == 400
-    x = r.get(950, 100)                              # über die Ringgrenze
+    r.write(700, a)                                  # overflow: the ring wraps around
+    assert r.end == 1400 and r.begin == 400
+    x = r.get(950, 100)                              # across the ring boundary
     assert x.size == 100 and np.allclose(np.diff(x.real)[:49], 1)
-    with pytest.raises(DatenVerloren):
+    with pytest.raises(DataLost):
         r.get(399, 10)
-    with pytest.raises(DatenVerloren):
+    with pytest.raises(DataLost):
         r.get(1395, 10)
-    r.schreibe(1500, a[:100])                        # Lücke von 100 Samples
-    assert r.luecken == 100 and r.ende == 1600
+    r.write(1500, a[:100])                           # gap of 100 samples
+    assert r.gaps == 100 and r.end == 1600
     assert np.all(r.get(1400, 100) == 0)
 
 
-def test_befehl_live():
-    par = hackrf.AufnahmeParameter(dauer=None)
-    b = hackrf.befehl("-", par)
+def test_command_live():
+    par = hackrf.RecordParams(duration=None)
+    b = hackrf.command("-", par)
     assert b[1:3] == ["-r", "-"] and "-n" not in b
-    with pytest.raises(hackrf.SendeVerbot):
-        hackrf.pruefe_nur_empfang(b + ["-x", "20"])
+    with pytest.raises(hackrf.TransmitForbidden):
+        hackrf.check_receive_only(b + ["-x", "20"])
 
 
-def test_zwischenspeicher(tmp_path):
-    pfad = str(tmp_path / "unter" / "eph.json")
-    sp = live.Ephemeridenspeicher(pfad)
-    eph = nv.beispiel_ephemeride(7, nv.toe_fuer(T_START), WOCHE)
-    eph["woche"] = WOCHE
-    sp.merke(7, eph)
-    sp.merke_iono(dict(nv.BEISPIEL_IONO_UTC))
-    neu = live.Ephemeridenspeicher(pfad)
-    t = WOCHE * nv.WOCHE_S + eph["toe"]
-    assert neu.gueltige(t - 3600)[7]["sqrt_a"] == pytest.approx(eph["sqrt_a"])
-    assert neu.gueltige(t + 3 * 3600) == {}
-    assert neu.iono_utc["alpha0"] == pytest.approx(nv.BEISPIEL_IONO_UTC["alpha0"])
-    assert live.Ephemeridenspeicher(str(tmp_path / "fehlt.json")).ephemeriden == {}
+def test_cache(tmp_path):
+    path = str(tmp_path / "sub" / "eph.json")
+    c = live.EphemerisCache(path)
+    eph = nv.example_ephemeris(7, nv.toe_for(T_START), WEEK)
+    eph["week"] = WEEK
+    c.remember(7, eph)
+    c.remember_iono(dict(nv.EXAMPLE_IONO_UTC))
+    new = live.EphemerisCache(path)
+    t = WEEK * nv.WEEK_S + eph["toe"]
+    assert new.valid(t - 3600)[7]["sqrt_a"] == pytest.approx(eph["sqrt_a"])
+    assert new.valid(t + 3 * 3600) == {}
+    assert new.iono_utc["alpha0"] == pytest.approx(nv.EXAMPLE_IONO_UTC["alpha0"])
+    assert live.EphemerisCache(str(tmp_path / "missing.json")).ephemerides == {}
 
 
 @pytest.fixture(scope="module")
-def live_datei(tmp_path_factory):
-    """Bahnkonsistentes Signal, 25 s, 2 MS/s: Subframe 1–3 ab 4 s."""
-    from gpslab.signalgen import erzeuge_datei
-    f = po.maidenhead_feld("JO31jf")
-    sz, empf = po.szenario_aus_bahnen(f["lat"] + 0.01, f["lon"] - 0.02, 75.0, T_START, 25.0,
-                                      fs=2e6, max_sats=5, ppm=0.5, seed=4)
-    pfad = str(tmp_path_factory.mktemp("live") / "live.bin")
-    erzeuge_datei(pfad, sz, 25.0)
-    return pfad, sz, empf
+def live_file(tmp_path_factory):
+    """Orbit-consistent signal, 25 s, 2 MS/s: subframes 1–3 from 4 s."""
+    from gpslab.signalgen import generate_file
+    f = po.maidenhead_square("JO31jf")
+    sz, rx = po.scenario_from_orbits(f["lat"] + 0.01, f["lon"] - 0.02, 75.0, T_START, 25.0,
+                                     fs=2e6, max_sats=5, ppm=0.5, seed=4)
+    path = str(tmp_path_factory.mktemp("live") / "live.bin")
+    generate_file(path, sz, 25.0)
+    return path, sz, rx
 
 
-def test_verfolger_stueckweise(live_datei):
-    """Blockweise mit begrenztem Fenster ergibt dieselben Werte wie am Stück."""
-    from gpslab.tracking import _Leser
-    pfad, sz, _ = live_datei
+def test_tracker_piecewise(live_file):
+    """Block by block with a limited window gives the same values as in one piece."""
+    from gpslab.tracking import _Reader
+    path, sz, _ = live_file
     s = sz.sats[0]
-    start = KanalStart(s.prn, sz.gemessener_doppler(s), s.code_phase * sz.fs / 1.023e6)
-    par = TrackParameter(fs=sz.fs, dauer=14.0)
-    ganz = verfolge(pfad, start, par)
-    v = Kanalverfolger(_Leser(pfad, "int8", int(0.25 * sz.fs)), start, par, fenster_ms=2000)
-    ende = start.code_start_sample + 14.0 * sz.fs
+    start = ChannelStart(s.prn, sz.measured_doppler(s), s.code_phase * sz.fs / 1.023e6)
+    par = TrackParams(fs=sz.fs, duration=14.0)
+    whole = track_channel(path, start, par)
+    v = ChannelTracker(_Reader(path, "int8", int(0.25 * sz.fs)), start, par, window_ms=2000)
+    end = start.code_start_sample + 14.0 * sz.fs
     e = 0
-    while e + 77777 < ende:
+    while e + 77777 < end:
         e += 77777
-        v.weiter(e)
-    st = v.spur()
-    assert v.k0 > 0 and st.bitgrenze == (ganz.bitgrenze - v.k0) % 20
-    n = len(st)
-    for f in ("sample", "ip", "qp", "f_traeger", "traegerphase", "modus"):
-        np.testing.assert_array_equal(st.daten[f], ganz.daten[f][v.k0:v.k0 + n])
+        v.advance(e)
+    tr = v.track()
+    assert v.k0 > 0 and tr.bit_boundary == (whole.bit_boundary - v.k0) % 20
+    n = len(tr)
+    for f in ("sample", "ip", "qp", "f_carrier", "carrier_phase", "mode"):
+        np.testing.assert_array_equal(tr.data[f], whole.data[f][v.k0:v.k0 + n])
 
 
 def _gps_unix(tow):
-    return nv.GPS_EPOCHE.timestamp() + WOCHE * nv.WOCHE_S + tow - po.SCHALTSEKUNDEN_STANDARD
+    return nv.GPS_EPOCH.timestamp() + WEEK * nv.WEEK_S + tow - po.DEFAULT_LEAP_SECONDS
 
 
-def test_live_kalt_und_warm(live_datei, tmp_path, capsys):
+def test_live_cold_and_warm(live_file, tmp_path, capsys):
     from gpslab.cli import main
-    pfad, sz, empf = live_datei
+    path, sz, rx = live_file
     eph = str(tmp_path / "eph.json")
     js = str(tmp_path / "live.json")
-    # Kaltstart über die Kommandozeile; Ephemeriden in den Zwischenspeicher
-    assert main(["live", "--datei", pfad, "--fs", "2e6", "--tempo", "0", "--speicher", eph,
-                 "--json", js, "--takt", "100"]) == 0
-    aus = capsys.readouterr().out
-    assert "Erste Position nach 2" in aus and "✗" not in aus, aus
+    # cold start via the command line; ephemerides into the cache
+    assert main(["live", "--file", path, "--fs", "2e6", "--speed", "0", "--cache", eph,
+                 "--json", js, "--status-every", "100"]) == 0
+    out = capsys.readouterr().out
+    assert "First position after 2" in out and "✗" not in out, out
     d = json.loads(open(js, encoding="utf-8").read())
-    assert len(d["epochen"]) >= 1
-    assert np.linalg.norm(np.array(d["zusammenfassung"]["ecef"]) - empf) < 10.0
-    assert len(json.loads(open(eph, encoding="utf-8").read())["ephemeriden"]) == 5
+    assert len(d["epochs"]) >= 1
+    assert np.linalg.norm(np.array(d["summary"]["ecef"]) - rx) < 10.0
+    assert len(json.loads(open(eph, encoding="utf-8").read())["ephemerides"]) == 5
 
-    # Warmstart: Ephemeriden aus dem Speicher -> Position nach der ersten Zeitmarke
-    q = live.DateiQuelle(pfad, sz.fs, tempo=0, referenzzeit=_gps_unix(T_START + 20))
-    meld = []
-    e = live.LiveEmpfaenger(q, live.LiveParameter(fs=sz.fs, speicher=eph, warte_auf_suche=True),
-                            meldung=meld.append)
-    z = e.lauf()
-    assert z["erste_position_s"] < 9.0, meld
-    assert len(e.loesungen) >= 15
-    fehler = [np.linalg.norm(l.ecef - empf) for l in e.loesungen]
-    assert np.median(fehler) < 6.0
-    zz = z["zusammenfassung"]
-    assert zz["uhrdrift_ppm"] == pytest.approx(0.5, abs=0.02)
-    assert zz["doppler"]["quarz_ppm"] == pytest.approx(0.5, abs=0.01)
-    assert all(p["ok"] for p in zz["pruefung"])
-    assert {k["ephemeride"] for k in z["kanaele"]} == {"empfangen"}
-    assert any("Zwischenspeicher" in m for m in meld)
-    assert z["verworfen_s"] == 0 and z["luecken_s"] == 0
+    # warm start: ephemerides from the cache -> position after the first time mark
+    q = live.FileSource(path, sz.fs, speed=0, reference_time=_gps_unix(T_START + 20))
+    msgs = []
+    r = live.LiveReceiver(q, live.LiveParams(fs=sz.fs, cache=eph, wait_for_search=True),
+                          message=msgs.append)
+    z = r.run()
+    assert z["first_fix_s"] < 9.0, msgs
+    assert len(r.solutions) >= 15
+    errors = [np.linalg.norm(s.ecef - rx) for s in r.solutions]
+    assert np.median(errors) < 6.0
+    zz = z["summary"]
+    assert zz["clock_drift_ppm"] == pytest.approx(0.5, abs=0.02)
+    assert zz["doppler"]["crystal_ppm"] == pytest.approx(0.5, abs=0.01)
+    assert all(p["ok"] for p in zz["checks"])
+    assert {k["ephemeris"] for k in z["channels"]} == {"received"}
+    assert any("cache" in m for m in msgs)
+    assert z["dropped_s"] == 0 and z["gaps_s"] == 0
 
 
-ERSATZ_LIVE = r'''#!{python}
-# Ersatz für hackrf_transfer im Live-Betrieb: gibt eine Datei auf stdout aus, sendet nichts.
+STAND_IN_LIVE = r'''#!{python}
+# Stand-in for hackrf_transfer in live operation: writes a file to stdout, transmits nothing.
 import os, sys, time
 a = sys.argv[1:]
 assert "-t" not in a and a[a.index("-r") + 1] == "-" and "-n" not in a
-daten = open(os.environ["GPSLAB_ERSATZ_DATEI"], "rb").read()
-for i in range(0, len(daten), 200000):
-    sys.stdout.buffer.write(daten[i:i + 200000])
+data = open(os.environ["GPSLAB_STAND_IN_FILE"], "rb").read()
+for i in range(0, len(data), 200000):
+    sys.stdout.buffer.write(data[i:i + 200000])
     sys.stdout.buffer.flush()
     print("0.2 MB / 0.025 sec = 8.0 MB/second, average power -34.5 dBfs", file=sys.stderr,
           flush=True)
@@ -145,62 +144,62 @@ for i in range(0, len(daten), 200000):
 '''
 
 
-@pytest.mark.skipif(sys.platform.startswith("win"), reason="Ersatzskript braucht ein Unix-Shebang")
-def test_hackrf_quelle(tmp_path, monkeypatch):
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="stand-in script needs a Unix shebang")
+def test_hackrf_source(tmp_path, monkeypatch):
     prog = tmp_path / "hackrf_transfer"
-    prog.write_text(ERSATZ_LIVE.replace("{python}", sys.executable))
+    prog.write_text(STAND_IN_LIVE.replace("{python}", sys.executable))
     prog.chmod(prog.stat().st_mode | stat.S_IXUSR)
-    roh = (np.random.default_rng(3).standard_normal(2 * 300000) * 10).astype(np.int8)
-    datei = tmp_path / "ein.bin"
-    roh.tofile(datei)
-    monkeypatch.setenv("GPSLAB_ERSATZ_DATEI", str(datei))
-    mit = str(tmp_path / "mitschnitt.bin")
-    q = live.HackRFQuelle(hackrf.AufnahmeParameter(fs=2e6), mitschnitt=mit, programm=str(prog))
-    assert "-n" not in q.befehl and q.befehl[1:3] == ["-r", "-"]
+    raw = (np.random.default_rng(3).standard_normal(2 * 300000) * 10).astype(np.int8)
+    infile = tmp_path / "in.bin"
+    raw.tofile(infile)
+    monkeypatch.setenv("GPSLAB_STAND_IN_FILE", str(infile))
+    cap = str(tmp_path / "capture.bin")
+    q = live.HackRFSource(hackrf.RecordParams(fs=2e6), capture=cap, program=str(prog))
+    assert "-n" not in q.command and q.command[1:3] == ["-r", "-"]
     q.start()
-    q.warte(20)
-    bloecke = q.hole(10000)
-    assert q.fehler is None
-    iq = np.concatenate([b for _, b in bloecke])
-    assert iq.size == 300000 and bloecke[1][0] == bloecke[0][1].size
-    np.testing.assert_array_equal(iq.real, roh[0::2])
+    q.wait(20)
+    blocks = q.fetch(10000)
+    assert q.error is None
+    iq = np.concatenate([b for _, b in blocks])
+    assert iq.size == 300000 and blocks[1][0] == blocks[0][1].size
+    np.testing.assert_array_equal(iq.real, raw[0::2])
     assert q.info.get("dbfs") == -34.5
-    assert open(mit, "rb").read() == datei.read_bytes()
+    assert open(cap, "rb").read() == infile.read_bytes()
 
 
-class _MitAusfall(live.DateiQuelle):
-    """Spielt die Datei ab und liefert danach nur noch Rauschen (Antenne abgedeckt)."""
+class _WithOutage(live.FileSource):
+    """Replays the file and then delivers only noise (antenna covered)."""
 
-    def _lauf(self):
-        super()._lauf()
+    def _run(self):
+        super()._run()
         rng = np.random.default_rng(5)
         for _ in range(int(15.0 / 0.05)):
-            if self._stopp.is_set():
+            if self._stop.is_set():
                 return
-            self._liefere((rng.standard_normal(self.block) * 8
+            self._deliver((rng.standard_normal(self.block) * 8
                            + 1j * rng.standard_normal(self.block) * 8).astype(np.complex64))
 
 
-def test_ausfall_und_diagnose(live_datei, tmp_path):
-    """Warmstart aus selbst gefülltem Speicher, dann Signalausfall: Diagnose und veraltete Position."""
-    pfad, sz, empf = live_datei
+def test_outage_and_diagnosis(live_file, tmp_path):
+    """Warm start from a self-filled cache, then signal outage: diagnosis and stale position."""
+    path, sz, rx = live_file
     eph = str(tmp_path / "eph.json")
-    sp = live.Ephemeridenspeicher(eph)
+    c = live.EphemerisCache(eph)
     for s in sz.sats:
-        e = nv.beispiel_ephemeride(s.prn, nv.toe_fuer(T_START), WOCHE)
-        e["woche"] = WOCHE
-        sp.merke(s.prn, e)
-    q = _MitAusfall(pfad, sz.fs, tempo=0, dauer=14.0, referenzzeit=_gps_unix(T_START + 10))
-    meld = []
-    e = live.LiveEmpfaenger(q, live.LiveParameter(fs=sz.fs, speicher=eph, warte_auf_suche=True,
-                                                  nachsuche_alle_s=1000),
-                            meldung=meld.append)
-    z = e.lauf()
-    text = "\n".join(meld)
-    assert z["erste_position_s"] < 9.0, text
-    assert z["kanaele"] == [] and len(z["verloren"]) == 5, text
-    assert "C/N0 zuletzt" in text and "Satellitenverluste" in text
-    l = z["loesung"]
-    assert l["alter_s"] > 4.0 and z["hinweis"].startswith("0 von 4")
-    assert l["uhrzeit_utc"] == live._uhrzeit(l and e.loesungen[-1].t_gps - 18)
-    assert e.woche == WOCHE and l["gps_zeit"].startswith("2026-12-09")
+        e = nv.example_ephemeris(s.prn, nv.toe_for(T_START), WEEK)
+        e["week"] = WEEK
+        c.remember(s.prn, e)
+    q = _WithOutage(path, sz.fs, speed=0, duration=14.0, reference_time=_gps_unix(T_START + 10))
+    msgs = []
+    r = live.LiveReceiver(q, live.LiveParams(fs=sz.fs, cache=eph, wait_for_search=True,
+                                             research_every_s=1000),
+                          message=msgs.append)
+    z = r.run()
+    text = "\n".join(msgs)
+    assert z["first_fix_s"] < 9.0, text
+    assert z["channels"] == [] and len(z["lost"]) == 5, text
+    assert "C/N0 last" in text and "Satellite losses" in text
+    s = z["solution"]
+    assert s["age_s"] > 4.0 and z["note"].startswith("0 of 4")
+    assert s["time_utc"] == live._clock_text(s and r.solutions[-1].t_gps - 18)
+    assert r.week == WEEK and s["gps_time"].startswith("2026-12-09")

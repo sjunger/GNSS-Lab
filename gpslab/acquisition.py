@@ -1,42 +1,41 @@
-"""Stufe 1 – Acquisition: Suche nach GPS-Satelliten in einer IQ-Aufnahme.
+"""Stage 1 – Acquisition: searching for GPS satellites in an IQ recording.
 
-Verfahren: Parallel Code Phase Search (PCPS)
--------------------------------------------
-Für jede Doppler-Hypothese f_d wird ein 1-ms-Block der Aufnahme mit
-exp(−j2π·f_d·t) heruntergemischt und per FFT mit dem C/A-Code korreliert:
+Method: Parallel Code Phase Search (PCPS)
+-----------------------------------------
+For each Doppler hypothesis f_d, a 1 ms block of the recording is mixed down
+with exp(−j2π·f_d·t) and correlated with the C/A code via FFT:
 
     r[k] = IFFT( FFT(x·e^{−j2πf_d t}) · conj(FFT(code)) )[k]
 
-Damit erhält man die Korrelation für alle Codephasen k auf einmal. Die
-Beträge |r|² mehrerer 1-ms-Blöcke werden aufaddiert (nichtkohärente
-Summation) – das erhöht die Empfindlichkeit und ist unempfindlich gegen
-Bitwechsel der Navigationsdaten.
+This gives the correlation for all code phases k at once. The magnitudes
+|r|² of several 1 ms blocks are summed (non-coherent integration) – this
+increases sensitivity and is insensitive to navigation data bit changes.
 
-Beschleunigungen
-----------------
-* Ein Frequenzversatz um ganze FFT-Bins (bei 1-ms-Blöcken: Vielfache von
-  1 kHz) entspricht einer zyklischen Verschiebung des Spektrums. Gemischt
-  und transformiert wird daher nur für die wenigen Nachkommaanteile
-  (bei 250-Hz-Schritten: 4 Stück), der Rest ist ein np.roll.
-* Alle PRNs werden gemeinsam (vektorisiert) korreliert.
-* Ist SciPy installiert, rechnet die FFT auf allen CPU-Kernen.
+Speed-ups
+---------
+* A frequency offset by whole FFT bins (for 1 ms blocks: multiples of
+  1 kHz) is a cyclic shift of the spectrum. Mixing and transforming is
+  therefore only done for the few fractional parts (with 250 Hz steps: 4),
+  the rest is an np.roll.
+* All PRNs are correlated together (vectorised).
+* If SciPy is installed, the FFT runs on all CPU cores.
 
-Code-Doppler
+Code Doppler
 ------------
-Der Code wird mit demselben relativen Faktor gestaucht wie der Träger
-(f_d / f_L1, inkl. Quarzversatz). Bei ±40 kHz wandert die Codephase um
-ca. 0,026 Chips pro ms; über viele Millisekunden verschmiert das den Peak.
-Jeder Block wird daher im Frequenzbereich um den passenden Bruchteil eines
-Samples zurückgeschoben (Phasenrampe).
+The code is compressed by the same relative factor as the carrier
+(f_d / f_L1, including crystal offset). At ±40 kHz the code phase drifts by
+about 0.026 chips per ms; over many milliseconds this smears the peak.
+Each block is therefore shifted back by the matching fraction of a sample in
+the frequency domain (phase ramp).
 
-Quarzversatz
-------------
-Ohne TCXO hat der HackRF ±20 ppm (bis ±30 kHz bei L1, Suchbereich ±40 kHz
-nötig); mit dem TCXO des PortaPack sind es ±0,5…2 ppm (≤ ±3 kHz), daher
-der Standard-Suchbereich ±10 kHz. Alle Satelliten erscheinen um denselben Betrag −ε·f_L1 verschoben (ε =
-Quarzfehler des HackRF). Dieser gemeinsame Versatz wird als Median der
-gefundenen Doppler geschätzt und abgezogen; übrig bleibt der eigentliche
-Satelliten-Doppler (realistisch etwa ±5 kHz).
+Crystal offset
+--------------
+Without TCXO the HackRF has ±20 ppm (up to ±30 kHz at L1, search range
+±40 kHz needed); with the PortaPack TCXO it is ±0.5…2 ppm (≤ ±3 kHz), hence
+the default search range ±10 kHz. All satellites appear shifted by the same
+amount −ε·f_L1 (ε = crystal error of the HackRF). This common offset is
+estimated as the median of the found Dopplers and subtracted; what remains
+is the actual satellite Doppler (realistically about ±5 kHz).
 """
 
 from __future__ import annotations
@@ -48,9 +47,9 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 
 from .cacode import sampled_code
-from .konstanten import CODE_LEN, F_CHIP, F_L1, PRNS
+from .constants import CODE_LEN, F_CHIP, F_L1, PRNS
 
-try:  # SciPy ist optional: mehrkernige FFT
+try:  # SciPy is optional: multi-core FFT
     import scipy.fft as _sfft
 
     def _fft(a, axis=-1):
@@ -67,127 +66,127 @@ except ImportError:  # pragma: no cover
 
 
 @dataclass
-class AcqParameter:
-    """Einstellungen der Acquisition (Standardwerte für HackRF bei 4 MS/s)."""
-    fs: float = 4e6                 # Abtastrate [Hz]
-    ms: int = 20                    # Anzahl nichtkohärent summierter 1-ms-Blöcke
-    doppler_max: float = 10000.0    # Suchbereich ± [Hz] um doppler_mitte (TCXO: ±10 kHz genügt)
-    doppler_step: float = 250.0     # Schrittweite [Hz]
-    doppler_mitte: float = 0.0      # Mitte des Suchbereichs [Hz]
-    schwelle: float = 2.0           # Mindestverhältnis Peak/Nebenpeak
-    z_schwelle: float = 10.0        # Mindest-Signifikanz (Peak über Rauschen in σ)
-    max_sat_doppler: float = 6000.0  # Plausibilitätsgrenze |Sat-Doppler| [Hz]
-    max_ppm: float = 5.0            # Plausibilitätsgrenze Quarzversatz [ppm] (TCXO ±0,5…2 ppm)
-    code_doppler: bool = True       # Code-Doppler-Korrektur über die Blöcke
+class AcqParams:
+    """Acquisition settings (defaults for a HackRF at 4 MS/s)."""
+    fs: float = 4e6                 # sample rate [Hz]
+    ms: int = 20                    # number of non-coherently summed 1 ms blocks
+    doppler_max: float = 10000.0    # search range ± [Hz] around doppler_center (TCXO: ±10 kHz suffices)
+    doppler_step: float = 250.0     # step [Hz]
+    doppler_center: float = 0.0     # centre of the search range [Hz]
+    threshold: float = 2.0          # minimum ratio peak/second peak
+    z_threshold: float = 10.0       # minimum significance (peak above noise in σ)
+    max_sat_doppler: float = 6000.0  # plausibility limit |sat Doppler| [Hz]
+    max_ppm: float = 5.0            # plausibility limit crystal offset [ppm] (TCXO ±0.5…2 ppm)
+    code_doppler: bool = True       # code Doppler correction across blocks
     prns: Sequence[int] = PRNS
 
     def dopplers(self) -> np.ndarray:
         d = np.arange(-self.doppler_max, self.doppler_max + self.doppler_step / 2,
                       self.doppler_step)
-        return self.doppler_mitte + d
+        return self.doppler_center + d
 
 
 @dataclass
-class AcqKanal:
-    """Ergebnis der Suche für einen Satelliten (PRN)."""
+class AcqChannel:
+    """Search result for one satellite (PRN)."""
     prn: int
-    doppler: float                  # gemessener Doppler (inkl. Quarzversatz) [Hz]
-    code_phase_samples: float       # Codebeginn im Suchfenster [Samples, interpoliert]
-    code_phase_chips: float         # Code-Verzögerung [Chips]
-    ratio: float                    # Peak / Nebenpeak
-    snr_db: float                   # Peak / mittlerer Rauschboden [dB]
-    signifikanz: float              # (Peak − Mittel) / Standardabweichung des Rauschens
-    cn0_dbhz: float                 # geschätztes C/N0 [dB-Hz]
-    peak: float                     # Korrelationsleistung (absolut)
-    gefunden: bool = False          # Schwelle überschritten
-    plausibel: bool = True          # Plausibilitätsprüfung bestanden
-    sat_doppler: Optional[float] = None  # Doppler minus Quarzversatz [Hz]
-    hinweis: str = ""
-    nachsuche: bool = False         # erst in der Nachsuche gefunden
+    doppler: float                  # measured Doppler (incl. crystal offset) [Hz]
+    code_phase_samples: float       # code start in the search window [samples, interpolated]
+    code_phase_chips: float         # code delay [chips]
+    ratio: float                    # peak / second peak
+    snr_db: float                   # peak / mean noise floor [dB]
+    significance: float             # (peak − mean) / standard deviation of the noise
+    cn0_dbhz: float                 # estimated C/N0 [dB-Hz]
+    peak: float                     # correlation power (absolute)
+    detected: bool = False          # threshold exceeded
+    plausible: bool = True          # plausibility check passed
+    sat_doppler: Optional[float] = None  # Doppler minus crystal offset [Hz]
+    note: str = ""
+    refined: bool = False           # found only in the refinement pass
 
     @property
     def ok(self) -> bool:
-        return self.gefunden and self.plausibel
+        return self.detected and self.plausible
 
     @property
     def status(self) -> str:
-        if not self.gefunden:
+        if not self.detected:
             return ""
-        return "GEFUNDEN" if self.plausibel else "UNPLAUSIBEL"
+        return "FOUND" if self.plausible else "IMPLAUSIBLE"
 
 
 @dataclass
-class AcqErgebnis:
-    parameter: AcqParameter
-    kanaele: List[AcqKanal]
+class AcqResult:
+    params: AcqParams
+    channels: List[AcqChannel]
     dopplers: np.ndarray
-    doppler_profil: Dict[int, np.ndarray]     # je PRN: Maximum über Codephase je Doppler
+    doppler_profile: Dict[int, np.ndarray]    # per PRN: maximum over code phase per Doppler
     start_sample: int = 0
-    rechenzeit: float = 0.0
-    versatz_hz: Optional[float] = None
-    versatz_ppm: Optional[float] = None
-    versatz_sicher: bool = False              # mind. 3 Satelliten -> Schätzung belastbar
-    hinweise: List[str] = field(default_factory=list)
-    flaechen: Dict[int, np.ndarray] = field(default_factory=dict)  # [doppler, codephase]
+    compute_time: float = 0.0
+    offset_hz: Optional[float] = None
+    offset_ppm: Optional[float] = None
+    offset_reliable: bool = False             # at least 3 satellites -> estimate trustworthy
+    notes: List[str] = field(default_factory=list)
+    surfaces: Dict[int, np.ndarray] = field(default_factory=dict)  # [doppler, code phase]
 
-    def kanal(self, prn: int) -> AcqKanal:
-        return next(k for k in self.kanaele if k.prn == prn)
+    def channel(self, prn: int) -> AcqChannel:
+        return next(k for k in self.channels if k.prn == prn)
 
-    def gefunden(self) -> List[AcqKanal]:
-        return sorted([k for k in self.kanaele if k.ok], key=lambda k: k.prn)
+    def found(self) -> List[AcqChannel]:
+        return sorted([k for k in self.channels if k.ok], key=lambda k: k.prn)
 
-    def als_dict(self) -> dict:
-        """JSON-taugliche Darstellung (z. B. als Übergabe an das Tracking)."""
-        p = self.parameter
+    def as_dict(self) -> dict:
+        """JSON-compatible representation (e.g. as hand-over to tracking)."""
+        p = self.params
         return {
-            "stufe": "acquisition",
-            "parameter": {
+            "stage": "acquisition",
+            "params": {
                 "fs": p.fs, "ms": p.ms, "doppler_max": p.doppler_max,
-                "doppler_step": p.doppler_step, "doppler_mitte": p.doppler_mitte,
-                "schwelle": p.schwelle, "z_schwelle": p.z_schwelle, "max_sat_doppler": p.max_sat_doppler,
-                "max_ppm": p.max_ppm,
+                "doppler_step": p.doppler_step, "doppler_center": p.doppler_center,
+                "threshold": p.threshold, "z_threshold": p.z_threshold,
+                "max_sat_doppler": p.max_sat_doppler, "max_ppm": p.max_ppm,
                 "code_doppler": p.code_doppler,
             },
             "start_sample": self.start_sample,
-            "rechenzeit_s": round(self.rechenzeit, 3),
-            "versatz_hz": self.versatz_hz,
-            "versatz_ppm": self.versatz_ppm,
-            "versatz_sicher": self.versatz_sicher,
-            "hinweise": self.hinweise,
-            "gefunden": [k.prn for k in self.gefunden()],
-            "kanaele": [{
+            "compute_time_s": round(self.compute_time, 3),
+            "offset_hz": self.offset_hz,
+            "offset_ppm": self.offset_ppm,
+            "offset_reliable": self.offset_reliable,
+            "notes": self.notes,
+            "found": [k.prn for k in self.found()],
+            "channels": [{
                 "prn": k.prn, "status": k.status, "doppler_hz": round(k.doppler, 1),
                 "sat_doppler_hz": None if k.sat_doppler is None else round(k.sat_doppler, 1),
                 "code_phase_chips": round(k.code_phase_chips, 3),
                 "code_phase_samples": round(k.code_phase_samples, 3),
-                "code_start_sample_absolut": round(self.start_sample + k.code_phase_samples, 3),
+                "code_start_sample_absolute": round(self.start_sample + k.code_phase_samples, 3),
                 "ratio": round(k.ratio, 3), "snr_db": round(k.snr_db, 2),
-                "signifikanz": round(k.signifikanz, 2),
-                "cn0_dbhz": round(k.cn0_dbhz, 1), "nachsuche": k.nachsuche,
-                "hinweis": k.hinweis,
-            } for k in sorted(self.kanaele, key=lambda k: k.prn)],
+                "significance": round(k.significance, 2),
+                "cn0_dbhz": round(k.cn0_dbhz, 1), "refined": k.refined,
+                "note": k.note,
+            } for k in sorted(self.channels, key=lambda k: k.prn)],
         }
 
 
-def samples_pro_ms(fs: float) -> int:
+def samples_per_ms(fs: float) -> int:
     n = int(round(fs / 1000.0))
     if n < CODE_LEN:
-        raise ValueError(f"Abtastrate {fs/1e6:.3f} MS/s zu niedrig (mind. 1,023 MS/s)")
+        raise ValueError(f"Sample rate {fs/1e6:.3f} MS/s too low (at least 1.023 MS/s)")
     return n
 
 
-def korrelation(iq: np.ndarray, fs: float, ms: int, dopplers: np.ndarray,
-                prns: Sequence[int], code_doppler: bool = True,
-                flaechen_prns: Sequence[int] = (), max_elemente: int = 1 << 22):
-    """Kern der PCPS-Suche.
+def correlate(iq: np.ndarray, fs: float, ms: int, dopplers: np.ndarray,
+              prns: Sequence[int], code_doppler: bool = True,
+              surface_prns: Sequence[int] = (), max_elements: int = 1 << 22):
+    """Core of the PCPS search.
 
-    iq: mindestens ms·n Samples (n = Samples pro ms), DC bereits entfernt.
-    Rückgabe: dict mit je PRN den Kennwerten des besten Peaks sowie
-    Doppler-Profil und (auf Wunsch) vollständiger Korrelationsfläche.
+    iq: at least ms·n samples (n = samples per ms), DC already removed.
+    Returns a dict with, per PRN, the figures of the best peak plus the
+    Doppler profile and (on request) the complete correlation surface.
     """
-    n = samples_pro_ms(fs)
+    n = samples_per_ms(fs)
     if iq.size < n * ms:
-        raise ValueError(f"Zu wenige Samples: {iq.size} < {n * ms}")
+        raise ValueError(f"Too few samples: {iq.size} < {n * ms}")
     prns = list(prns)
     P, D = len(prns), len(dopplers)
     blocks = np.ascontiguousarray(iq[: n * ms].reshape(ms, n), dtype=np.complex64)
@@ -195,291 +194,292 @@ def korrelation(iq: np.ndarray, fs: float, ms: int, dopplers: np.ndarray,
     codes_f = np.conj(_fft(np.stack([sampled_code(p, fs, n) for p in prns]), axis=1)
                       ).astype(np.complex64)                          # [P, n]
 
-    bin_hz = fs / n                       # Frequenzauflösung eines 1-ms-Blocks
+    bin_hz = fs / n                       # frequency resolution of a 1 ms block
     t = np.arange(n) / fs
-    kk = np.fft.fftfreq(n) * n            # vorzeichenbehaftete FFT-Indizes
+    kk = np.fft.fftfreq(n) * n            # signed FFT indices
     m_idx = np.arange(ms)
 
-    # Ergebnis-Puffer
-    profil = np.zeros((P, D), dtype=np.float32)
+    # result buffers
+    profile = np.zeros((P, D), dtype=np.float32)
     best_val = np.full(P, -1.0)
     best_row = np.zeros((P, n), dtype=np.float32)
     best_di = np.zeros(P, dtype=np.int64)
-    summe = np.zeros(P, dtype=np.float64)
-    flaechen = {p: np.zeros((D, n), dtype=np.float32) for p in flaechen_prns}
-    fl_idx = {i: p for i, p in enumerate(prns) if p in flaechen}
+    total = np.zeros(P, dtype=np.float64)
+    surfaces = {p: np.zeros((D, n), dtype=np.float32) for p in surface_prns}
+    sf_idx = {i: p for i, p in enumerate(prns) if p in surfaces}
 
-    # PRNs in Gruppen aufteilen, damit das Zwischenergebnis [Pc, ms, n] klein bleibt
-    pc = max(1, min(P, max_elemente // (ms * n)))
+    # split PRNs into groups so that the intermediate result [Pc, ms, n] stays small
+    pc = max(1, min(P, max_elements // (ms * n)))
 
-    # Doppler nach Nachkommaanteil (bezogen auf bin_hz) gruppieren
+    # group Dopplers by fractional part (relative to bin_hz)
     q_all = np.round(dopplers / bin_hz).astype(np.int64)
     r_all = np.round(dopplers - q_all * bin_hz, 6)
     for r in np.unique(r_all):
         mix = np.exp(-2j * np.pi * r * t).astype(np.complex64)
         X = _fft(blocks * mix, axis=1)                                # [ms, n]
         for di in np.nonzero(r_all == r)[0]:
-            Xs = np.roll(X, -q_all[di], axis=1)                       # Verschiebung um q Bins
+            Xs = np.roll(X, -q_all[di], axis=1)                       # shift by q bins
             if code_doppler:
-                # Codebeginn wandert pro Block um n·f_d/f_L1 Samples nach vorn
-                s = m_idx * n * dopplers[di] / F_L1                   # [ms] Samples
+                # code start moves forward by n·f_d/f_L1 samples per block
+                s = m_idx * n * dopplers[di] / F_L1                   # [ms] samples
                 Xs = Xs * np.exp(-2j * np.pi * np.outer(s, kk) / n).astype(np.complex64)
             for p0 in range(0, P, pc):
                 p1 = min(P, p0 + pc)
                 c = _ifft(Xs[None, :, :] * codes_f[p0:p1, None, :], axis=2)
                 pw = (c.real ** 2 + c.imag ** 2).sum(axis=1)          # [Pc, n]
                 mx = pw.max(axis=1)
-                profil[p0:p1, di] = mx
-                summe[p0:p1] += pw.sum(axis=1)
-                besser = mx > best_val[p0:p1]
-                for j in np.nonzero(besser)[0]:
+                profile[p0:p1, di] = mx
+                total[p0:p1] += pw.sum(axis=1)
+                better = mx > best_val[p0:p1]
+                for j in np.nonzero(better)[0]:
                     best_val[p0 + j] = mx[j]
                     best_row[p0 + j] = pw[j]
                     best_di[p0 + j] = di
                 for j in range(p0, p1):
-                    if j in fl_idx:
-                        flaechen[fl_idx[j]][di] = pw[j - p0]
-    mittel = summe / (D * n)
+                    if j in sf_idx:
+                        surfaces[sf_idx[j]][di] = pw[j - p0]
+    mean = total / (D * n)
     return {
-        "n": n, "profil": profil, "best_row": best_row, "best_di": best_di,
-        "best_val": best_val, "mittel": mittel, "flaechen": flaechen,
+        "n": n, "profile": profile, "best_row": best_row, "best_di": best_di,
+        "best_val": best_val, "mean": mean, "surfaces": surfaces,
     }
 
 
-def _parabel(ym, y0, yp) -> float:
-    """Lage des Scheitels einer Parabel durch drei Punkte (−1, 0, +1)."""
-    nenner = ym - 2 * y0 + yp
-    if nenner >= 0:
+def _parabola(ym, y0, yp) -> float:
+    """Vertex position of a parabola through three points (−1, 0, +1)."""
+    denom = ym - 2 * y0 + yp
+    if denom >= 0:
         return 0.0
-    return float(np.clip(0.5 * (ym - yp) / nenner, -0.5, 0.5))
+    return float(np.clip(0.5 * (ym - yp) / denom, -0.5, 0.5))
 
 
-def kennwerte(roh: dict, prns: Sequence[int], dopplers: np.ndarray, fs: float,
-              ms: int, schwelle: float, z_schwelle: float) -> List[AcqKanal]:
-    """Bewertet die Korrelationsergebnisse je PRN (Peak, Nebenpeak, SNR, C/N0).
+def evaluate_peaks(raw: dict, prns: Sequence[int], dopplers: np.ndarray, fs: float,
+                   ms: int, threshold: float, z_threshold: float) -> List[AcqChannel]:
+    """Evaluates the correlation results per PRN (peak, second peak, SNR, C/N0).
 
-    Zwei Erkennungsmaße, von denen eines reichen muss:
-      * Peak/Nebenpeak ≥ schwelle – anschaulich, aber nach oben durch
-        C/N0·1 ms + 1 begrenzt: schwache Signale erreichen es nie, egal wie
-        lange integriert wird.
-      * Signifikanz z = (Peak − Mittel)/σ der Dopplerzeile ≥ z_schwelle –
-        wächst mit der Wurzel der Integrationszeit und findet daher bei
-        langer Integration auch schwache Satelliten. Reines Rauschen erreicht
-        (32 PRNs, ±10 kHz) bei 20 ms höchstens z ≈ 8, bei 100 ms ≈ 6,5.
+    Two detection measures, one of which must be met:
+      * peak/second peak ≥ threshold – intuitive, but bounded above by
+        C/N0·1 ms + 1: weak signals never reach it, however long the
+        integration.
+      * significance z = (peak − mean)/σ of the Doppler row ≥ z_threshold –
+        grows with the square root of the integration time and therefore also
+        finds weak satellites with long integration. Pure noise reaches
+        (32 PRNs, ±10 kHz) at most z ≈ 8 at 20 ms, ≈ 6.5 at 100 ms.
     """
-    n = roh["n"]
-    chips_pro_sample = F_CHIP / fs
-    excl = int(np.ceil(1.5 / chips_pro_sample))      # ±1,5 Chips um den Peak ausblenden
-    t_koh = n / fs                                    # kohärente Integrationszeit (1 ms)
+    n = raw["n"]
+    chips_per_sample = F_CHIP / fs
+    excl = int(np.ceil(1.5 / chips_per_sample))      # blank ±1.5 chips around the peak
+    t_coh = n / fs                                    # coherent integration time (1 ms)
     step = dopplers[1] - dopplers[0] if len(dopplers) > 1 else 0.0
     out = []
     for i, prn in enumerate(prns):
-        row = roh["best_row"][i]
-        di = int(roh["best_di"][i])
+        row = raw["best_row"][i]
+        di = int(raw["best_di"][i])
         ci = int(np.argmax(row))
         peak = float(row[ci])
-        # Nebenpeak: Maximum derselben Dopplerzeile außerhalb ±1,5 Chips
+        # second peak: maximum of the same Doppler row outside ±1.5 chips
         r2 = row.copy()
         r2[np.arange(ci - excl, ci + excl + 1) % n] = 0
         second = float(r2.max())
-        maske = np.ones(n, dtype=bool)
-        maske[np.arange(ci - excl, ci + excl + 1) % n] = False
-        rausch = row[maske].astype(np.float64)
-        sigma = float(rausch.std())
-        z = (peak - float(rausch.mean())) / sigma if sigma > 0 else 0.0
-        mittel = float(roh["mittel"][i])
-        # Feinschätzung von Codephase und Doppler durch Parabel-Interpolation
-        dc = _parabel(row[(ci - 1) % n], row[ci], row[(ci + 1) % n])
-        prof = roh["profil"][i]
+        mask = np.ones(n, dtype=bool)
+        mask[np.arange(ci - excl, ci + excl + 1) % n] = False
+        noise = row[mask].astype(np.float64)
+        sigma = float(noise.std())
+        z = (peak - float(noise.mean())) / sigma if sigma > 0 else 0.0
+        mean = float(raw["mean"][i])
+        # fine estimate of code phase and Doppler by parabolic interpolation
+        dc = _parabola(row[(ci - 1) % n], row[ci], row[(ci + 1) % n])
+        prof = raw["profile"][i]
         dd = 0.0
         if 0 < di < len(dopplers) - 1:
-            dd = _parabel(prof[di - 1], prof[di], prof[di + 1])
+            dd = _parabola(prof[di - 1], prof[di], prof[di + 1])
         cp_samples = (ci + dc) % n
-        verh = peak / mittel if mittel > 0 else 0.0
-        out.append(AcqKanal(
+        rel = peak / mean if mean > 0 else 0.0
+        out.append(AcqChannel(
             prn=prn,
             doppler=float(dopplers[di] + dd * step),
             code_phase_samples=float(cp_samples),
-            code_phase_chips=float((cp_samples * chips_pro_sample) % CODE_LEN),
+            code_phase_chips=float((cp_samples * chips_per_sample) % CODE_LEN),
             ratio=peak / second if second > 0 else float("inf"),
-            snr_db=float(10 * np.log10(max(verh, 1e-12))),
-            signifikanz=float(z),
-            cn0_dbhz=float(10 * np.log10(max(verh - 1.0, 1e-3) / t_koh)),
+            snr_db=float(10 * np.log10(max(rel, 1e-12))),
+            significance=float(z),
+            cn0_dbhz=float(10 * np.log10(max(rel - 1.0, 1e-3) / t_coh)),
             peak=peak,
-            gefunden=bool(peak / max(second, 1e-30) >= schwelle or z >= z_schwelle),
+            detected=bool(peak / max(second, 1e-30) >= threshold or z >= z_threshold),
         ))
     return out
 
 
-def schaetze_versatz(kanaele: List[AcqKanal], max_sat_doppler: float):
-    """Robuste Schätzung des gemeinsamen Frequenzversatzes (Median, iterativ).
+def estimate_offset(channels: List[AcqChannel], max_sat_doppler: float):
+    """Robust estimate of the common frequency offset (median, iterative).
 
-    Rückgabe: (versatz_hz oder None, Liste der zum Versatz passenden PRNs)
+    Returns: (offset_hz or None, list of PRNs consistent with the offset)
     """
-    kand = [k for k in kanaele if k.gefunden]
-    if not kand:
+    cand = [k for k in channels if k.detected]
+    if not cand:
         return None, []
-    # Stärkste Kandidaten zuerst: Startwert ist der Median aller Funde
-    versatz = float(np.median([k.doppler for k in kand]))
-    passend = kand
+    # start value is the median of all detections
+    offset = float(np.median([k.doppler for k in cand]))
+    matching = cand
     for _ in range(10):
-        passend = [k for k in kand if abs(k.doppler - versatz) <= max_sat_doppler]
-        if not passend:
-            # kein Satellit passt zum Median: stärksten Fund als Anker nehmen
-            anker = max(kand, key=lambda k: k.ratio)
-            versatz = anker.doppler
+        matching = [k for k in cand if abs(k.doppler - offset) <= max_sat_doppler]
+        if not matching:
+            # no satellite fits the median: use the strongest detection as anchor
+            anchor = max(cand, key=lambda k: k.ratio)
+            offset = anchor.doppler
             continue
-        neu = float(np.median([k.doppler for k in passend]))
-        if abs(neu - versatz) < 1e-6:
+        new = float(np.median([k.doppler for k in matching]))
+        if abs(new - offset) < 1e-6:
             break
-        versatz = neu
-    return versatz, [k.prn for k in passend]
+        offset = new
+    return offset, [k.prn for k in matching]
 
 
-def plausibilitaet(erg: AcqErgebnis) -> None:
-    """Versatz schätzen, Sat-Doppler berechnen und auffällige Funde markieren."""
-    p = erg.parameter
-    versatz, passend = schaetze_versatz(erg.kanaele, p.max_sat_doppler)
-    erg.hinweise = []
-    if versatz is None:
-        erg.versatz_hz = erg.versatz_ppm = None
-        erg.versatz_sicher = False
+def check_plausibility(res: AcqResult) -> None:
+    """Estimate the offset, compute satellite Dopplers and flag suspicious detections."""
+    p = res.params
+    offset, matching = estimate_offset(res.channels, p.max_sat_doppler)
+    res.notes = []
+    if offset is None:
+        res.offset_hz = res.offset_ppm = None
+        res.offset_reliable = False
         return
-    erg.versatz_hz = versatz
-    # Basisbandversatz = −ε·f_L1  ->  ε = −versatz / f_L1
-    erg.versatz_ppm = -versatz / F_L1 * 1e6
-    erg.versatz_sicher = len(passend) >= 3
-    if not erg.versatz_sicher:
-        erg.hinweise.append(
-            f"Nur {len(passend)} Satellit(en) für die Versatzschätzung – Wert unsicher.")
-    if abs(erg.versatz_ppm) > p.max_ppm:
-        erg.hinweise.append(
-            f"Quarzversatz {erg.versatz_ppm:+.1f} ppm größer als erwartet (±{p.max_ppm:g} ppm) – "
-            "TCXO aktiv? Sonst --max-ppm anpassen.")
+    res.offset_hz = offset
+    # baseband offset = −ε·f_L1  ->  ε = −offset / f_L1
+    res.offset_ppm = -offset / F_L1 * 1e6
+    res.offset_reliable = len(matching) >= 3
+    if not res.offset_reliable:
+        res.notes.append(
+            f"Only {len(matching)} satellite(s) for the offset estimate – value uncertain.")
+    if abs(res.offset_ppm) > p.max_ppm:
+        res.notes.append(
+            f"Crystal offset {res.offset_ppm:+.1f} ppm larger than expected (±{p.max_ppm:g} ppm) – "
+            "TCXO active? Otherwise adjust --max-ppm.")
 
-    for k in erg.kanaele:
-        k.sat_doppler = k.doppler - versatz if k.gefunden else None
-        k.plausibel = True
-        k.hinweis = ""
-        if k.gefunden and abs(k.sat_doppler) > p.max_sat_doppler:
-            k.plausibel = False
-            k.hinweis = (f"Sat-Doppler {k.sat_doppler:+.0f} Hz außerhalb "
-                         f"±{p.max_sat_doppler:.0f} Hz")
+    for k in res.channels:
+        k.sat_doppler = k.doppler - offset if k.detected else None
+        k.plausible = True
+        k.note = ""
+        if k.detected and abs(k.sat_doppler) > p.max_sat_doppler:
+            k.plausible = False
+            k.note = (f"sat Doppler {k.sat_doppler:+.0f} Hz outside "
+                      f"±{p.max_sat_doppler:.0f} Hz")
 
-    # Kreuzkorrelation: schwacher Fund im Doppler-Raster (Vielfache von 1 kHz)
-    # eines sehr starken Satelliten (≥ 20 dB stärker) ist verdächtig.
-    gef = [k for k in erg.kanaele if k.gefunden and k.plausibel]
-    for schwach in gef:
-        for stark in gef:
-            if stark is schwach:
+    # Cross-correlation: a weak detection on the Doppler grid (multiples of
+    # 1 kHz) of a very strong satellite (≥ 20 dB stronger) is suspicious.
+    det = [k for k in res.channels if k.detected and k.plausible]
+    for weak in det:
+        for strong in det:
+            if strong is weak:
                 continue
-            delta = schwach.doppler - stark.doppler
-            nahe = abs(delta - 1000 * round(delta / 1000)) <= p.doppler_step
-            if nahe and stark.peak > 100 * schwach.peak:
-                schwach.plausibel = False
-                schwach.hinweis = f"mögliche Kreuzkorrelation mit PRN {stark.prn}"
+            delta = weak.doppler - strong.doppler
+            near = abs(delta - 1000 * round(delta / 1000)) <= p.doppler_step
+            if near and strong.peak > 100 * weak.peak:
+                weak.plausible = False
+                weak.note = f"possible cross-correlation with PRN {strong.prn}"
                 break
 
 
-def lade_fenster(path: str, fmt: str, fs: float, ms: int, skip_ms: float) -> tuple:
-    """Liest das Suchfenster aus der Datei (DC entfernt). Rückgabe (iq, start_sample)."""
+def load_window(path: str, fmt: str, fs: float, ms: int, skip_ms: float) -> tuple:
+    """Reads the search window from the file (DC removed). Returns (iq, start_sample)."""
     from .iq import read_iq
-    n = samples_pro_ms(fs)
+    n = samples_per_ms(fs)
     start = int(round(skip_ms * fs / 1000.0))
     iq = read_iq(path, fmt, start, n * ms, remove_dc=True)
     return iq, start
 
 
-def acquire(iq: np.ndarray, par: AcqParameter, start_sample: int = 0,
-            flaechen_prns: Sequence[int] = ()) -> AcqErgebnis:
-    """Komplette Acquisition auf einem Signalausschnitt (complex64, DC-frei)."""
+def acquire(iq: np.ndarray, par: AcqParams, start_sample: int = 0,
+            surface_prns: Sequence[int] = ()) -> AcqResult:
+    """Complete acquisition on a signal section (complex64, DC-free)."""
     t0 = time.time()
     dopplers = par.dopplers()
     prns = list(par.prns)
-    roh = korrelation(iq, par.fs, par.ms, dopplers, prns, par.code_doppler, flaechen_prns)
-    kan = kennwerte(roh, prns, dopplers, par.fs, par.ms, par.schwelle, par.z_schwelle)
-    erg = AcqErgebnis(
-        parameter=par, kanaele=kan, dopplers=dopplers,
-        doppler_profil={p: roh["profil"][i] for i, p in enumerate(prns)},
-        start_sample=start_sample, flaechen=roh["flaechen"],
+    raw = correlate(iq, par.fs, par.ms, dopplers, prns, par.code_doppler, surface_prns)
+    chans = evaluate_peaks(raw, prns, dopplers, par.fs, par.ms, par.threshold, par.z_threshold)
+    res = AcqResult(
+        params=par, channels=chans, dopplers=dopplers,
+        doppler_profile={p: raw["profile"][i] for i, p in enumerate(prns)},
+        start_sample=start_sample, surfaces=raw["surfaces"],
     )
-    plausibilitaet(erg)
-    erg.rechenzeit = time.time() - t0
-    return erg
+    check_plausibility(res)
+    res.compute_time = time.time() - t0
+    return res
 
 
-def nachsuche(erg: AcqErgebnis, iq: np.ndarray, ms: int) -> List[int]:
-    """Zweiter, empfindlicherer Durchgang für bisher nicht gefundene PRNs.
+def refine(res: AcqResult, iq: np.ndarray, ms: int) -> List[int]:
+    """Second, more sensitive pass for PRNs not yet found.
 
-    Nur sinnvoll, wenn der Quarzversatz sicher geschätzt ist: dann genügt ein
-    schmales Doppler-Fenster (Versatz ± max_sat_doppler), was längere
-    Integration (ms) bei gleicher Rechenzeit erlaubt.
-    `iq` muss mindestens ms·n Samples ab demselben Startsample enthalten.
-    Rückgabe: Liste der neu gefundenen PRNs.
+    Only useful if the crystal offset is reliably estimated: then a narrow
+    Doppler window (offset ± max_sat_doppler) suffices, which allows longer
+    integration (ms) at the same computing time.
+    `iq` must contain at least ms·n samples from the same start sample.
+    Returns: list of newly found PRNs.
     """
-    if erg.versatz_hz is None or not erg.versatz_sicher:
+    if res.offset_hz is None or not res.offset_reliable:
         return []
-    p = erg.parameter
-    rest = [k.prn for k in erg.kanaele if not k.ok]
+    p = res.params
+    rest = [k.prn for k in res.channels if not k.ok]
     if not rest:
         return []
-    par2 = AcqParameter(fs=p.fs, ms=ms, doppler_max=p.max_sat_doppler,
-                        doppler_step=p.doppler_step, doppler_mitte=erg.versatz_hz,
-                        schwelle=p.schwelle, z_schwelle=p.z_schwelle,
-                        max_sat_doppler=p.max_sat_doppler, max_ppm=p.max_ppm, code_doppler=p.code_doppler, prns=rest)
+    par2 = AcqParams(fs=p.fs, ms=ms, doppler_max=p.max_sat_doppler,
+                     doppler_step=p.doppler_step, doppler_center=res.offset_hz,
+                     threshold=p.threshold, z_threshold=p.z_threshold,
+                     max_sat_doppler=p.max_sat_doppler, max_ppm=p.max_ppm,
+                     code_doppler=p.code_doppler, prns=rest)
     t0 = time.time()
     dopplers = par2.dopplers()
-    roh = korrelation(iq, p.fs, ms, dopplers, rest, p.code_doppler)
-    neu_kan = kennwerte(roh, rest, dopplers, p.fs, ms, p.schwelle, p.z_schwelle)
-    neu = []
-    alt = {k.prn: i for i, k in enumerate(erg.kanaele)}
-    for k in neu_kan:
-        if k.gefunden:
-            k.nachsuche = True
-            erg.kanaele[alt[k.prn]] = k
-            erg.doppler_profil[k.prn] = roh["profil"][rest.index(k.prn)]
-            neu.append(k.prn)
-    # Versatz nicht neu schätzen (bleibt aus dem ersten Durchgang), aber prüfen
-    versatz = erg.versatz_hz
-    for k in erg.kanaele:
-        if k.prn in neu:
-            k.sat_doppler = k.doppler - versatz
+    raw = correlate(iq, p.fs, ms, dopplers, rest, p.code_doppler)
+    new_chans = evaluate_peaks(raw, rest, dopplers, p.fs, ms, p.threshold, p.z_threshold)
+    new = []
+    old = {k.prn: i for i, k in enumerate(res.channels)}
+    for k in new_chans:
+        if k.detected:
+            k.refined = True
+            res.channels[old[k.prn]] = k
+            res.doppler_profile[k.prn] = raw["profile"][rest.index(k.prn)]
+            new.append(k.prn)
+    # do not re-estimate the offset (kept from the first pass), but check it
+    offset = res.offset_hz
+    for k in res.channels:
+        if k.prn in new:
+            k.sat_doppler = k.doppler - offset
             if abs(k.sat_doppler) > p.max_sat_doppler:
-                k.plausibel = False
-                k.hinweis = "Sat-Doppler außerhalb des Bereichs"
-    erg.rechenzeit += time.time() - t0
-    return neu
+                k.plausible = False
+                k.note = "sat Doppler out of range"
+    res.compute_time += time.time() - t0
+    return new
 
 
-def suche_gestuft(path: str, fmt: str, par: AcqParameter, skip_ms: float = 100,
-                  nachsuche_ms: int = 400, lang_ms: int = 200, min_sats: int = 4,
-                  meldung=print) -> tuple:
-    """Satellitensuche, die bei wenigen Funden automatisch länger integriert.
+def staged_search(path: str, fmt: str, par: AcqParams, skip_ms: float = 100,
+                  refine_ms: int = 400, long_ms: int = 200, min_sats: int = 4,
+                  report=print) -> tuple:
+    """Satellite search that integrates longer automatically if few are found.
 
-    1. Schnelle Suche mit par.ms (Standard 20 ms) und – wenn der Quarzversatz
-       sicher ist – Nachsuche mit nachsuche_ms im schmalen Fenster.
-    2. Weniger als min_sats gefunden: erneute Suche mit lang_ms über den
-       vollen Doppler-Bereich (≈10·log10(lang_ms/par.ms) dB empfindlicher),
-       danach wieder Nachsuche.
-    Rückgabe (AcqErgebnis, iq-Ausschnitt).
+    1. Fast search with par.ms (default 20 ms) and – if the crystal offset is
+       reliable – refinement with refine_ms in the narrow window.
+    2. Fewer than min_sats found: search again with long_ms over the full
+       Doppler range (≈10·log10(long_ms/par.ms) dB more sensitive), then
+       refine again.
+    Returns (AcqResult, iq section).
     """
     from dataclasses import replace
     from .iq import read_iq
-    n = samples_pro_ms(par.fs)
+    n = samples_per_ms(par.fs)
     start = int(round(skip_ms * par.fs / 1000))
-    ms_lesen = max(par.ms, nachsuche_ms or 0, lang_ms or 0)
-    iq = read_iq(path, fmt, start, ms_lesen * n, remove_dc=True)
+    ms_read = max(par.ms, refine_ms or 0, long_ms or 0)
+    iq = read_iq(path, fmt, start, ms_read * n, remove_dc=True)
     if iq.size < par.ms * n:
-        raise ValueError("Aufnahme zu kurz für die Satellitensuche")
-    erg = acquire(iq, par, start_sample=start)
-    if nachsuche_ms and iq.size >= nachsuche_ms * n:
-        nachsuche(erg, iq, nachsuche_ms)
-    if len(erg.gefunden()) < min_sats and lang_ms and lang_ms > par.ms and iq.size >= lang_ms * n:
-        meldung(f"  nur {len(erg.gefunden())} Satellit(en) mit {par.ms} ms – suche mit "
-                f"{lang_ms} ms Integration erneut …")
-        erg2 = acquire(iq, replace(par, ms=lang_ms), start_sample=start)
-        if nachsuche_ms and nachsuche_ms > lang_ms and iq.size >= nachsuche_ms * n:
-            nachsuche(erg2, iq, nachsuche_ms)
-        if len(erg2.gefunden()) > len(erg.gefunden()):
-            erg = erg2
-    return erg, iq
+        raise ValueError("Recording too short for the satellite search")
+    res = acquire(iq, par, start_sample=start)
+    if refine_ms and iq.size >= refine_ms * n:
+        refine(res, iq, refine_ms)
+    if len(res.found()) < min_sats and long_ms and long_ms > par.ms and iq.size >= long_ms * n:
+        report(f"  only {len(res.found())} satellite(s) with {par.ms} ms – searching again "
+               f"with {long_ms} ms integration …")
+        res2 = acquire(iq, replace(par, ms=long_ms), start_sample=start)
+        if refine_ms and refine_ms > long_ms and iq.size >= refine_ms * n:
+            refine(res2, iq, refine_ms)
+        if len(res2.found()) > len(res.found()):
+            res = res2
+    return res, iq

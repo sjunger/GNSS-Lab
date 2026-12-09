@@ -1,0 +1,150 @@
+# Stage 6A – Guard against jamming and spoofing
+
+GPS signals arrive on the ground at about −130 dBm, i.e. below the noise.
+That makes them easy to **jam**: a transmitter drowns them out. They can also
+be **spoofed**: a transmitter imitates them and so fakes position or time. The
+guard continuously checks whether what is received fits real satellites.
+
+It runs in live operation (`gpslab live`, tab **6 · Live**) and can be applied
+to recordings with `gpslab guard`.
+
+> **Receive only.** `gpslab synth` generates the jamming and spoofing signals
+> for tests as files only. They are never transmitted. Transmitting them
+> would be illegal anyway.
+
+## Checks
+
+Every check has three levels: **normal**, **suspicious** and **alarm**.
+A level only drops after nothing has been noticed for 10 s. Short outliers
+therefore do not make the display flicker. The column “Highest” shows what
+happened in between.
+
+### Jamming
+
+| Check | What it detects | suspicious / alarm |
+|---|---|---|
+| Level | total power rises compared to the first 10 s (broadband jammer) | +3 / +6 dB |
+| Spectrum | narrow line that was not present in the first 10 s (continuous wave) | +10 / +20 dB above the reference |
+| Common C/N0 | C/N0 of all satellites drops at the same time (median of the drops) | 4 / 8 dB |
+| Satellite losses | 3 satellites lost within 15 s | suspicious |
+
+Level and spectrum together distinguish a jammer from shadowing. A jammer
+**raises** the power and lowers the C/N0. Shadowing, e.g. a person in front of
+the window, only lowers the C/N0. The findings say so.
+
+About the spectrum: the HackRF has its own fixed lines. In the recordings so
+far they are at +213, −86 and +910 kHz, about 10 dB above the noise. The guard
+therefore compares with the spectrum of the first 10 s and only reports
+**new** lines. A line more than 25 dB above the median is always reported.
+
+### Spoofing
+
+| Check | What it detects | suspicious / alarm |
+|---|---|---|
+| Double peaks | second correlation peak of the same PRN at another code phase | z ≥ 9 / at most 6 dB weaker |
+| C/N0 pattern | above 53 dB-Hz, or all ≥ 4 satellites almost equally strong (< 0.5 dB spread above 40 dB-Hz) | suspicious |
+| Distance to reference | position far from the locator (setting “reference”) | 10 / 50 km |
+| Position jump | 3 solutions in a row > 300 m from the median of the last 60 s | alarm |
+| Receiver clock | clock error deviates from the linear prediction | 1 km (3.3 µs) / 10 km |
+| Doppler/orbit | measured Dopplers do not fit position and orbits (stage 4) | spread 30 / 80 Hz |
+| Time/computer clock | GPS time against the computer clock at the first sample | 5 / 30 s |
+| Ephemeris | received ephemeris deviates from the cache or orbit radius impossible | 200 m / 5 km |
+
+**Double peaks:** every 30 s the background process recomputes the
+correlation surface of every tracked PRN, over 40 ms and ±4 kHz around the
+tracked Doppler. This takes about 0.03 s. A real satellite produces one peak.
+A spoofer transmitting next to the real signal produces a second one at
+another code phase. Multipath lies within ±1.5 chips of the main peak and is
+masked out. If the receiver follows the weaker of the two peaks, the finding
+says so. Without a spoofer the second peak reaches at most z ≈ 5.5 in the
+noise; the alarm starts at 9.
+
+**C/N0 pattern:** real satellites arrive with different strengths depending on
+elevation, most recently 29–36 dB-Hz here. A spoofer transmits all PRNs from
+one antenna, so they are usually equally strong and often stronger than real
+ones.
+
+**Time:** in HackRF operation the guard takes the computer clock at the first
+data block. For recordings it takes the time from the file name
+(`gps_live_YYYYMMDD_HHMMSS.bin`, as the capture writes it) or from
+`--start-time`. Otherwise the time is not checked. The computer clock must be
+synchronised for this (macOS and Linux do this via NTP).
+
+### Consequences of jamming
+
+A jammer also corrupts the measurements: position jumps, wrong Doppler,
+equally weak C/N0. If position jump, receiver clock, Doppler/orbit or C/N0
+pattern only become suspicious after a detected jamming has started, they
+count as a **consequence of the jamming** and not as spoofing. The traffic
+light then shows “Jamming … – measurements corrupted by it”.
+
+## Traffic light
+
+| Colour | Meaning |
+|---|---|
+| green | all checks normal |
+| orange | at least one check suspicious |
+| red | at least one alarm |
+
+The text names the kind: “Jamming”, “Spoofing” or both. A single check proves
+nothing. You can only rely on it when several checks fit together, for example
+a distant position, a wrong time and double peaks.
+
+## Commands
+
+```bash
+gpslab guard RECORDING.bin [--fs 4M] [--reference JO31jf] [--start-time "2026-12-09 18:25:33"]
+                           [--cache eph.json] [--save g.png] [--show] [--json finding.json]
+gpslab live [--no-guard]          # guard events in the log, traffic light in the status line
+```
+
+`gpslab guard` plays the recording through the live receiver as fast as
+possible. It prints the events and a table with the current and the highest
+state of every check. The plot shows level, new lines, mean C/N0 and the
+distance to the reference location over time, with the events as vertical
+lines.
+
+### Test scenarios (files only)
+
+```bash
+# continuous wave 25 dB above the noise at +200 kHz, from 12 s
+gpslab synth jam.bin --locator JO31jf --fs 2M --duration 20 --jammer cw:25:200k:12
+# noise jammer +8 dB from 10 to 15 s
+gpslab synth noise.bin --locator JO31jf --fs 2M --duration 20 --jammer noise:8::10:15
+# spoofer: fakes JO31nr, 48 dB-Hz, time +60 s, from the start
+gpslab synth spoof.bin --locator JO31jf --fs 2M --duration 20 --spoofer JO31nr:0:48:60
+# spoofer appears only after 8 s next to the real signals
+gpslab synth later.bin --locator JO31jf --fs 2M --duration 20 --spoofer JO31nr:8:48
+gpslab guard spoof.bin --fs 2M      # without --start-time: time check off
+```
+
+`--locator` generates an orbit-consistent signal for a receiver at this
+locator, with the example ephemerides from TOW `--tow`. The spoofer is a second
+such signal for another location and, optionally, another time, with the same
+PRNs and the same C/N0 for all. It thus corresponds to a GPS simulator with
+one transmit antenna.
+
+## Results with synthetic scenarios (2 MS/s, 5 satellites)
+
+| Scenario | detected |
+|---|---|
+| no jamming, 30 s | everything normal |
+| continuous wave 25 dB from 15 s | after 1 s: level +25 dB, new line +213 kHz; C/N0 −7 dB; position and Doppler disturbed (as a consequence) |
+| noise jammer +9 dB from 15 s | after 1 s: level +9 dB; after 7 s: C/N0 −9 dB |
+| spoofer from the start, JO31nr, +60 s | distance 59 km, time +60 s, equal C/N0, double peaks (real signal 2–3 dB weaker) |
+| spoofer from 8 s | double peaks, “the weaker one is being tracked”; position still correct |
+
+## Limits
+
+* **Reference from the first 10 s:** if a jammer is already present at the
+  start, it is part of the reference. Then only the absolute line check
+  (> 25 dB) reports, and the C/N0 is low from the beginning.
+* **Well-made spoofer:** a spoofer that first replicates the real signals
+  (code phase and Doppler aligned) and then slowly pulls away shows double
+  peaks within ±1.5 chips only briefly. The guard masks those as multipath.
+  It is only noticed via jumps, clock and time, if at all.
+* **No antenna direction:** professional receivers detect spoofers because all
+  signals come from one direction. That would need several antennas.
+* **Real recordings:** the thresholds are tuned to synthetic data and to the
+  recordings so far (fixed HackRF lines about 10 dB, C/N0 29–36 dB-Hz). False
+  alarms in long-term operation have not been checked yet.

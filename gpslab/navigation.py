@@ -1,33 +1,33 @@
-"""Stufe 3 – Navigationsnachricht: Bits, Subframes, Parität, Ephemeriden.
+"""Stage 3 – Navigation message: bits, subframes, parity, ephemerides.
 
-Aufbau der Nachricht (IS-GPS-200)
----------------------------------
-Jeder Satellit sendet mit 50 bit/s (ein Bit = 20 Codeperioden) eine
-Nachricht aus Subframes zu je 300 Bit (6 s). Ein Subframe besteht aus
-10 Wörtern zu 30 Bit: 24 Datenbits + 6 Paritätsbits (Hamming-Code).
+Structure of the message (IS-GPS-200)
+-------------------------------------
+Each satellite transmits at 50 bit/s (one bit = 20 code periods) a message
+made of subframes of 300 bits each (6 s). A subframe consists of 10 words of
+30 bits: 24 data bits + 6 parity bits (Hamming code).
 
-* Wort 1 – TLM: Präambel 10001011, Telemetrienachricht
-* Wort 2 – HOW: TOW-Zähler (Sendezeit des nächsten Subframes in 6-s-
-  Schritten), Subframe-Nummer 1–5
-* Subframe 1: Wochennummer, Gesundheit, Uhrkorrektur (a_f0, a_f1, a_f2,
+* Word 1 – TLM: preamble 10001011, telemetry message
+* Word 2 – HOW: TOW count (transmit time of the next subframe in 6 s
+  steps), subframe number 1–5
+* Subframe 1: week number, health, clock correction (a_f0, a_f1, a_f2,
   t_oc, T_GD)
-* Subframe 2 und 3: Ephemeriden (Bahnelemente) – zusammen mit Subframe 1
-  genügen sie zur Berechnung von Satellitenposition und -uhr
-* Subframe 4 und 5: 25 Seiten im Wechsel (Almanach, Ionosphäre, UTC …)
+* Subframes 2 and 3: ephemeris (orbital elements) – together with subframe
+  1 they suffice to compute satellite position and clock
+* Subframes 4 and 5: 25 pages in rotation (almanac, ionosphere, UTC …)
 
-Ein vollständiger Satz Subframe 1–3 braucht 18 s – je nach Startpunkt bis
-zu 30 s Aufnahme.
+A complete set of subframes 1–3 takes 18 s – depending on the starting point
+up to 30 s of recording.
 
-Polarität
----------
-Der Costas-Diskriminator im Tracking rastet um 180° mehrdeutig ein: Alle
-Bits können invertiert sein. Die Präambel löst das auf (10001011 oder
-01110100). Die Paritätsprüfung selbst ist unempfindlich dagegen: Das
-letzte Paritätsbit des Vorgängerworts (D30*) gibt an, ob die Datenbits
-eines Worts invertiert übertragen wurden.
+Polarity
+--------
+The Costas discriminator in tracking locks with a 180° ambiguity: all bits
+may be inverted. The preamble resolves this (10001011 or 01110100). The
+parity check itself is insensitive to it: the last parity bit of the
+previous word (D30*) indicates whether the data bits of a word were
+transmitted inverted.
 
-Dekoder und Kodierer (für synthetische Tests) arbeiten mit derselben
-Feldtabelle, damit Bitpositionen und Skalierungen an einer Stelle stehen.
+Decoder and encoder (for synthetic tests) work with the same field table,
+so that bit positions and scalings are defined in one place.
 """
 
 from __future__ import annotations
@@ -41,32 +41,32 @@ from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 
-from .konstanten import CODES_PRO_BIT
+from .constants import CODES_PER_BIT
 
-PRAEAMBEL = np.array([1, 0, 0, 0, 1, 0, 1, 1], dtype=np.uint8)
-BITS_PRO_WORT = 30
-WOERTER = 10
-BITS_PRO_SUBFRAME = BITS_PRO_WORT * WOERTER
+PREAMBLE = np.array([1, 0, 0, 0, 1, 0, 1, 1], dtype=np.uint8)
+BITS_PER_WORD = 30
+WORDS = 10
+BITS_PER_SUBFRAME = BITS_PER_WORD * WORDS
 SUBFRAME_S = 6.0
-WOCHE_S = 604800.0
-GPS_EPOCHE = datetime(1980, 1, 6, tzinfo=timezone.utc)
+WEEK_S = 604800.0
+GPS_EPOCH = datetime(1980, 1, 6, tzinfo=timezone.utc)
 
-MU = 3.986005e14                 # Gravitationsparameter der Erde (WGS-84, GPS) [m³/s²]
-OMEGA_E = 7.2921151467e-5        # Erddrehrate [rad/s]
-F_REL = -4.442807633e-10         # Relativistische Konstante [s/√m]
+MU = 3.986005e14                 # Earth's gravitational parameter (WGS-84, GPS) [m³/s²]
+OMEGA_E = 7.2921151467e-5        # Earth rotation rate [rad/s]
+F_REL = -4.442807633e-10         # relativistic constant [s/√m]
 
 # ---------------------------------------------------------------------------
-# Feldtabelle: Name -> (Abschnitte [(Wort, erstes Bit, Bitanzahl)], vorzeichenbehaftet,
-#                       Skalierung, in Halbkreisen?, Einheit)
-# Wort 1–10, Bit 1–24 (Datenbits; 25–30 sind Parität).
+# Field table: name -> (sections [(word, first bit, bit count)], signed,
+#                       scale, in semicircles?, unit)
+# Words 1–10, bits 1–24 (data bits; 25–30 are parity).
 # ---------------------------------------------------------------------------
 _F = Dict[str, tuple]
 
-FELDER_SF1: _F = {
-    "woche_10bit": ([(3, 1, 10)], False, 1, False, ""),
+FIELDS_SF1: _F = {
+    "week_10bit":  ([(3, 1, 10)], False, 1, False, ""),
     "l2_code":     ([(3, 11, 2)], False, 1, False, ""),
     "ura_index":   ([(3, 13, 4)], False, 1, False, ""),
-    "gesundheit":  ([(3, 17, 6)], False, 1, False, ""),
+    "health":      ([(3, 17, 6)], False, 1, False, ""),
     "iodc":        ([(3, 23, 2), (8, 1, 8)], False, 1, False, ""),
     "l2_p":        ([(4, 1, 1)], False, 1, False, ""),
     "tgd":         ([(7, 17, 8)], True, 2.0 ** -31, False, "s"),
@@ -75,7 +75,7 @@ FELDER_SF1: _F = {
     "af1":         ([(9, 9, 16)], True, 2.0 ** -43, False, "s/s"),
     "af0":         ([(10, 1, 22)], True, 2.0 ** -31, False, "s"),
 }
-FELDER_SF2: _F = {
+FIELDS_SF2: _F = {
     "iode":        ([(3, 1, 8)], False, 1, False, ""),
     "crs":         ([(3, 9, 16)], True, 2.0 ** -5, False, "m"),
     "delta_n":     ([(4, 1, 16)], True, 2.0 ** -43, True, "rad/s"),
@@ -88,7 +88,7 @@ FELDER_SF2: _F = {
     "fit_flag":    ([(10, 17, 1)], False, 1, False, ""),
     "aodo":        ([(10, 18, 5)], False, 1, False, ""),
 }
-FELDER_SF3: _F = {
+FIELDS_SF3: _F = {
     "cic":         ([(3, 1, 16)], True, 2.0 ** -29, False, "rad"),
     "omega0":      ([(3, 17, 8), (4, 1, 24)], True, 2.0 ** -31, True, "rad"),
     "cis":         ([(5, 1, 16)], True, 2.0 ** -29, False, "rad"),
@@ -99,21 +99,21 @@ FELDER_SF3: _F = {
     "iode":        ([(10, 1, 8)], False, 1, False, ""),
     "idot":        ([(10, 9, 14)], True, 2.0 ** -43, True, "rad/s"),
 }
-# Subframe 4/5: Kennung der Seite (Data-ID, SV-ID); Seite 18 von Subframe 4 = SV-ID 56
-FELDER_SEITE: _F = {
+# Subframes 4/5: page identification (data ID, SV ID); page 18 of subframe 4 = SV ID 56
+FIELDS_PAGE: _F = {
     "data_id":     ([(3, 1, 2)], False, 1, False, ""),
     "sv_id":       ([(3, 3, 6)], False, 1, False, ""),
 }
-# Ionosphäre (Klobuchar) und UTC – Subframe 4, Seite 18
-FELDER_IONO_UTC: _F = {
+# Ionosphere (Klobuchar) and UTC – subframe 4, page 18
+FIELDS_IONO_UTC: _F = {
     "alpha0":      ([(3, 9, 8)], True, 2.0 ** -30, False, "s"),
-    "alpha1":      ([(3, 17, 8)], True, 2.0 ** -27, False, "s/Halbkreis"),
-    "alpha2":      ([(4, 1, 8)], True, 2.0 ** -24, False, "s/Halbkreis²"),
-    "alpha3":      ([(4, 9, 8)], True, 2.0 ** -24, False, "s/Halbkreis³"),
+    "alpha1":      ([(3, 17, 8)], True, 2.0 ** -27, False, "s/semicircle"),
+    "alpha2":      ([(4, 1, 8)], True, 2.0 ** -24, False, "s/semicircle²"),
+    "alpha3":      ([(4, 9, 8)], True, 2.0 ** -24, False, "s/semicircle³"),
     "beta0":       ([(4, 17, 8)], True, 2.0 ** 11, False, "s"),
-    "beta1":       ([(5, 1, 8)], True, 2.0 ** 14, False, "s/Halbkreis"),
-    "beta2":       ([(5, 9, 8)], True, 2.0 ** 16, False, "s/Halbkreis²"),
-    "beta3":       ([(5, 17, 8)], True, 2.0 ** 16, False, "s/Halbkreis³"),
+    "beta1":       ([(5, 1, 8)], True, 2.0 ** 14, False, "s/semicircle"),
+    "beta2":       ([(5, 9, 8)], True, 2.0 ** 16, False, "s/semicircle²"),
+    "beta3":       ([(5, 17, 8)], True, 2.0 ** 16, False, "s/semicircle³"),
     "a1":          ([(6, 1, 24)], True, 2.0 ** -50, False, "s/s"),
     "a0":          ([(7, 1, 24), (8, 1, 8)], True, 2.0 ** -30, False, "s"),
     "tot":         ([(8, 9, 8)], False, 2.0 ** 12, False, "s"),
@@ -124,10 +124,10 @@ FELDER_IONO_UTC: _F = {
     "dt_lsf":      ([(10, 1, 8)], True, 1, False, "s"),
 }
 SV_ID_IONO = 56
-FELDER_SF = {1: FELDER_SF1, 2: FELDER_SF2, 3: FELDER_SF3}
+FIELDS_SF = {1: FIELDS_SF1, 2: FIELDS_SF2, 3: FIELDS_SF3}
 
-# Bitlisten der Paritätsgleichungen (IS-GPS-200, Tabelle 20-XIV), d1…d24
-_PARITAET = (
+# Bit lists of the parity equations (IS-GPS-200, table 20-XIV), d1…d24
+_PARITY = (
     (29, (1, 2, 3, 5, 6, 10, 11, 12, 13, 14, 17, 18, 20, 23)),
     (30, (2, 3, 4, 6, 7, 11, 12, 13, 14, 15, 18, 19, 21, 24)),
     (29, (1, 3, 4, 5, 7, 8, 12, 13, 14, 15, 16, 19, 20, 22)),
@@ -138,456 +138,455 @@ _PARITAET = (
 
 
 # ---------------------------------------------------------------------------
-# Parität
+# Parity
 # ---------------------------------------------------------------------------
-def paritaet_bits(d: Sequence[int], d29s: int, d30s: int) -> np.ndarray:
-    """Die 6 Paritätsbits D25…D30 zu den Quelldatenbits d1…d24."""
+def parity_bits(d: Sequence[int], d29s: int, d30s: int) -> np.ndarray:
+    """The 6 parity bits D25…D30 for the source data bits d1…d24."""
     d = np.asarray(d, dtype=np.uint8)
     out = np.zeros(6, dtype=np.uint8)
-    for j, (stern, idx) in enumerate(_PARITAET):
-        v = d29s if stern == 29 else d30s
+    for j, (star, idx) in enumerate(_PARITY):
+        v = d29s if star == 29 else d30s
         for i in idx:
             v ^= int(d[i - 1])
         out[j] = v
     return out
 
 
-def pruefe_wort(wort: Sequence[int], d29s: int, d30s: int):
-    """Prüft ein 30-Bit-Wort. Rückgabe (Parität ok, Quelldatenbits d1…d24).
+def check_word(word: Sequence[int], d29s: int, d30s: int):
+    """Checks a 30-bit word. Returns (parity ok, source data bits d1…d24).
 
-    Die übertragenen Bits D1…D24 sind die Datenbits d1…d24, invertiert,
-    wenn das letzte Bit des Vorgängerworts (D30*) gesetzt ist.
+    The transmitted bits D1…D24 are the data bits d1…d24, inverted if the
+    last bit of the previous word (D30*) is set.
     """
-    w = np.asarray(wort, dtype=np.uint8)
+    w = np.asarray(word, dtype=np.uint8)
     d = w[:24] ^ np.uint8(d30s)
-    return bool(np.array_equal(paritaet_bits(d, d29s, d30s), w[24:30])), d
+    return bool(np.array_equal(parity_bits(d, d29s, d30s), w[24:30])), d
 
 
-def kodiere_wort(d: Sequence[int], d29s: int, d30s: int, loese_t: bool = False) -> np.ndarray:
-    """Erzeugt ein 30-Bit-Wort aus 24 Datenbits.
+def encode_word(d: Sequence[int], d29s: int, d30s: int, solve_t: bool = False) -> np.ndarray:
+    """Creates a 30-bit word from 24 data bits.
 
-    loese_t: Die Bits 23/24 so wählen, dass D29 = D30 = 0 wird (Wörter 2 und 10).
+    solve_t: choose bits 23/24 so that D29 = D30 = 0 (words 2 and 10).
     """
     d = np.array(d, dtype=np.uint8)
-    if loese_t:
+    if solve_t:
         for b23 in (0, 1):
             for b24 in (0, 1):
                 d[22], d[23] = b23, b24
-                p = paritaet_bits(d, d29s, d30s)
+                p = parity_bits(d, d29s, d30s)
                 if p[4] == 0 and p[5] == 0:
                     return np.concatenate([d ^ np.uint8(d30s), p])
-        raise RuntimeError("t-Bits nicht lösbar")  # kann nicht auftreten
-    return np.concatenate([d ^ np.uint8(d30s), paritaet_bits(d, d29s, d30s)])
+        raise RuntimeError("t bits not solvable")  # cannot happen
+    return np.concatenate([d ^ np.uint8(d30s), parity_bits(d, d29s, d30s)])
 
 
 # ---------------------------------------------------------------------------
-# Felder lesen und schreiben
+# Reading and writing fields
 # ---------------------------------------------------------------------------
-def _bits_zu_int(bits) -> int:
+def _bits_to_int(bits) -> int:
     v = 0
     for b in bits:
         v = (v << 1) | int(b)
     return v
 
 
-def lies_felder(daten: np.ndarray, tabelle: _F, gueltig: Optional[Sequence[bool]] = None) -> dict:
-    """Liest Felder aus den Datenbits eines Subframes (Form 10×24) in SI-Einheiten.
+def read_fields(data: np.ndarray, table: _F, valid: Optional[Sequence[bool]] = None) -> dict:
+    """Reads fields from the data bits of a subframe (shape 10×24) in SI units.
 
-    gueltig: je Wort, ob es vorhanden ist und die Parität stimmt; Felder aus
-    ungültigen Wörtern werden ausgelassen.
+    valid: per word, whether it is present and its parity is correct;
+    fields from invalid words are skipped.
     """
     out = {}
-    for name, (abschnitte, vz, skala, halbkreis, _einheit) in tabelle.items():
-        if gueltig is not None and not all(w <= len(gueltig) and gueltig[w - 1]
-                                           for w, _, _ in abschnitte):
+    for name, (sections, signed, scale, semicircle, _unit) in table.items():
+        if valid is not None and not all(w <= len(valid) and valid[w - 1]
+                                         for w, _, _ in sections):
             continue
-        bits = np.concatenate([daten[w - 1, b - 1:b - 1 + n] for w, b, n in abschnitte])
-        v = _bits_zu_int(bits)
-        if vz and bits[0]:
+        bits = np.concatenate([data[w - 1, b - 1:b - 1 + n] for w, b, n in sections])
+        v = _bits_to_int(bits)
+        if signed and bits[0]:
             v -= 1 << len(bits)
-        wert = v * skala
-        if halbkreis:
-            wert *= math.pi
-        out[name] = int(wert) if (skala == 1 and not halbkreis) else float(wert)
+        value = v * scale
+        if semicircle:
+            value *= math.pi
+        out[name] = int(value) if (scale == 1 and not semicircle) else float(value)
     return out
 
 
-def schreibe_felder(daten: np.ndarray, werte: dict, tabelle: _F) -> None:
-    """Gegenstück zu lies_felder (für den Kodierer): Werte runden und eintragen."""
-    for name, (abschnitte, vz, skala, halbkreis, _einheit) in tabelle.items():
-        if name not in werte:
+def write_fields(data: np.ndarray, values: dict, table: _F) -> None:
+    """Counterpart of read_fields (for the encoder): round and insert values."""
+    for name, (sections, signed, scale, semicircle, _unit) in table.items():
+        if name not in values:
             continue
-        wert = float(werte[name])
-        if halbkreis:
-            wert /= math.pi
-        n_ges = sum(n for _, _, n in abschnitte)
-        v = int(round(wert / skala))
-        lo, hi = (-(1 << (n_ges - 1)), (1 << (n_ges - 1)) - 1) if vz else (0, (1 << n_ges) - 1)
+        value = float(values[name])
+        if semicircle:
+            value /= math.pi
+        n_tot = sum(n for _, _, n in sections)
+        v = int(round(value / scale))
+        lo, hi = (-(1 << (n_tot - 1)), (1 << (n_tot - 1)) - 1) if signed else (0, (1 << n_tot) - 1)
         if not lo <= v <= hi:
-            raise ValueError(f"{name}={werte[name]} passt nicht in {n_ges} Bit")
-        v &= (1 << n_ges) - 1
-        bits = [(v >> (n_ges - 1 - i)) & 1 for i in range(n_ges)]
+            raise ValueError(f"{name}={values[name]} does not fit into {n_tot} bits")
+        v &= (1 << n_tot) - 1
+        bits = [(v >> (n_tot - 1 - i)) & 1 for i in range(n_tot)]
         pos = 0
-        for w, b, n in abschnitte:
-            daten[w - 1, b - 1:b - 1 + n] = bits[pos:pos + n]
+        for w, b, n in sections:
+            data[w - 1, b - 1:b - 1 + n] = bits[pos:pos + n]
             pos += n
 
 
 # ---------------------------------------------------------------------------
-# Bits aus dem Tracking
+# Bits from tracking
 # ---------------------------------------------------------------------------
 @dataclass
-class Bitstrom:
-    """Navigationsbits eines Kanals."""
+class BitStream:
+    """Navigation bits of a channel."""
     prn: int
-    weich: np.ndarray          # Summe Prompt-I über 20 Codeperioden (Vorzeichen = Bit)
-    sample: np.ndarray         # Sample, an dem die erste Codeperiode des Bits beginnt
-    periode: np.ndarray        # Index dieser Codeperiode in der Spur
-    gueltig: np.ndarray        # alle 20 Perioden im PLL-Betrieb
+    soft: np.ndarray           # sum of prompt I over 20 code periods (sign = bit)
+    sample: np.ndarray         # sample at which the first code period of the bit begins
+    period: np.ndarray         # index of this code period in the track
+    valid: np.ndarray          # all 20 periods in PLL mode
 
     @property
-    def hart(self) -> np.ndarray:
-        return (self.weich > 0).astype(np.uint8)
+    def hard(self) -> np.ndarray:
+        return (self.soft > 0).astype(np.uint8)
 
     def __len__(self):
-        return len(self.weich)
+        return len(self.soft)
 
 
-def bits_aus_spur(sp) -> Bitstrom:
-    """Fasst Prompt-I einer Tracking-Spur zu Navigationsbits (20 ms) zusammen.
+def bits_from_track(tr) -> BitStream:
+    """Combines prompt I of a tracking result into navigation bits (20 ms).
 
-    Es werden nur Bits im PLL-Betrieb gebildet; davor dreht die Phase noch.
+    Bits are only formed in PLL mode; before that the phase still rotates.
     """
-    from .tracking import MODUS_PLL
-    d = sp.daten
+    from .tracking import MODE_PLL
+    d = tr.data
     n = len(d["ip"])
-    if sp.bitgrenze is None or n < CODES_PRO_BIT:
-        leer = np.zeros(0)
-        return Bitstrom(sp.prn, leer, leer, leer.astype(np.int64), leer.astype(bool))
-    pll = d["modus"] == MODUS_PLL
-    erste = int(np.argmax(pll)) if pll.any() else n
-    k0 = erste + ((sp.bitgrenze - erste) % CODES_PRO_BIT)
-    nb = (n - k0) // CODES_PRO_BIT
-    sl = slice(k0, k0 + nb * CODES_PRO_BIT)
-    ip = d["ip"][sl].astype(np.float64).reshape(nb, CODES_PRO_BIT)
-    ok = pll[sl].reshape(nb, CODES_PRO_BIT).all(axis=1)
-    per = k0 + CODES_PRO_BIT * np.arange(nb)
-    return Bitstrom(sp.prn, ip.sum(axis=1), d["sample"][per].astype(np.float64), per, ok)
+    if tr.bit_boundary is None or n < CODES_PER_BIT:
+        empty = np.zeros(0)
+        return BitStream(tr.prn, empty, empty, empty.astype(np.int64), empty.astype(bool))
+    pll = d["mode"] == MODE_PLL
+    first = int(np.argmax(pll)) if pll.any() else n
+    k0 = first + ((tr.bit_boundary - first) % CODES_PER_BIT)
+    nb = (n - k0) // CODES_PER_BIT
+    sl = slice(k0, k0 + nb * CODES_PER_BIT)
+    ip = d["ip"][sl].astype(np.float64).reshape(nb, CODES_PER_BIT)
+    ok = pll[sl].reshape(nb, CODES_PER_BIT).all(axis=1)
+    per = k0 + CODES_PER_BIT * np.arange(nb)
+    return BitStream(tr.prn, ip.sum(axis=1), d["sample"][per].astype(np.float64), per, ok)
 
 
 # ---------------------------------------------------------------------------
-# Subframes suchen und dekodieren
+# Finding and decoding subframes
 # ---------------------------------------------------------------------------
 @dataclass
 class Subframe:
     prn: int
-    bit: int                       # Index des ersten Präambel-Bits im Bitstrom
-    sample: float                  # Sample, an dem dieses Bit (Codeperiode) beginnt
-    invertiert: bool               # Bits waren invertiert (Costas-Mehrdeutigkeit)
-    id: int                        # Subframe-Nummer 1–5 (0 = unbekannt)
-    tow_zaehler: int               # TOW-Zähler aus dem HOW (Beginn des NÄCHSTEN Subframes / 6 s)
-    paritaet: List[bool]           # Paritätsergebnis je Wort (nur vorhandene Wörter)
-    vollstaendig: bool             # alle 10 Wörter empfangen
-    felder: dict = field(default_factory=dict)
+    bit: int                       # index of the first preamble bit in the bit stream
+    sample: float                  # sample at which this bit (code period) begins
+    inverted: bool                 # bits were inverted (Costas ambiguity)
+    id: int                        # subframe number 1–5 (0 = unknown)
+    tow_count: int                 # TOW count from the HOW (start of the NEXT subframe / 6 s)
+    parity: List[bool]             # parity result per word (present words only)
+    complete: bool                 # all 10 words received
+    fields: dict = field(default_factory=dict)
     tlm: int = 0
-    alarm: int = 0
+    alert: int = 0
     anti_spoofing: int = 0
 
     @property
     def tow_s(self) -> float:
-        """GPS-Sendezeit (Sekunde der Woche) am Beginn dieses Subframes."""
-        return (self.tow_zaehler * SUBFRAME_S - SUBFRAME_S) % WOCHE_S
+        """GPS transmit time (second of week) at the start of this subframe."""
+        return (self.tow_count * SUBFRAME_S - SUBFRAME_S) % WEEK_S
 
     @property
     def ok(self) -> bool:
-        return self.vollstaendig and all(self.paritaet)
+        return self.complete and all(self.parity)
 
-    def als_dict(self) -> dict:
+    def as_dict(self) -> dict:
         return {
             "id": self.id, "bit": self.bit, "sample": round(self.sample, 3),
-            "tow_s": self.tow_s, "tow_zaehler": self.tow_zaehler,
-            "invertiert": self.invertiert, "vollstaendig": self.vollstaendig,
-            "paritaet": self.paritaet, "tlm": self.tlm, "alarm": self.alarm,
-            "anti_spoofing": self.anti_spoofing, "felder": self.felder,
+            "tow_s": self.tow_s, "tow_count": self.tow_count,
+            "inverted": self.inverted, "complete": self.complete,
+            "parity": self.parity, "tlm": self.tlm, "alert": self.alert,
+            "anti_spoofing": self.anti_spoofing, "fields": self.fields,
         }
 
 
-def _dekodiere_ab(x: np.ndarray, p: int, prn: int, invertiert: bool, strom: Bitstrom,
-                  streng: bool = True) -> Optional[Subframe]:
-    """Dekodiert einen Subframe ab Bit p (x = polaritätskorrigierte Bits).
+def _decode_at(x: np.ndarray, p: int, prn: int, inverted: bool, stream: BitStream,
+               strict: bool = True) -> Optional[Subframe]:
+    """Decodes a subframe starting at bit p (x = polarity-corrected bits).
 
-    streng: TLM (mit Präambel) und HOW müssen stimmen. Sonst genügt das
-    HOW – für Subframes, deren Lage aus dem 300-Bit-Raster bekannt ist.
+    strict: TLM (with preamble) and HOW must be correct. Otherwise the HOW
+    suffices – for subframes whose position is known from the 300-bit grid.
     """
-    n_w = min(WOERTER, (len(x) - p) // BITS_PRO_WORT)
+    n_w = min(WORDS, (len(x) - p) // BITS_PER_WORD)
     if p < 0 or n_w < 2:
         return None
     d29s, d30s = (int(x[p - 2]), int(x[p - 1])) if p >= 2 else (0, 0)
-    daten = np.zeros((WOERTER, 24), dtype=np.uint8)
+    data = np.zeros((WORDS, 24), dtype=np.uint8)
     par = []
     for w in range(n_w):
-        wort = x[p + w * BITS_PRO_WORT:p + (w + 1) * BITS_PRO_WORT]
-        ok, d = pruefe_wort(wort, d29s, d30s)
+        word = x[p + w * BITS_PER_WORD:p + (w + 1) * BITS_PER_WORD]
+        ok, d = check_word(word, d29s, d30s)
         par.append(ok)
-        daten[w] = d
-        d29s, d30s = int(wort[28]), int(wort[29])
+        data[w] = d
+        d29s, d30s = int(word[28]), int(word[29])
     if not par[1]:
         return None
-    if streng and not (par[0] and np.array_equal(daten[0, :8], PRAEAMBEL)):
+    if strict and not (par[0] and np.array_equal(data[0, :8], PREAMBLE)):
         return None
-    sf_id = _bits_zu_int(daten[1, 19:22])
+    sf_id = _bits_to_int(data[1, 19:22])
     if not 1 <= sf_id <= 5:
         return None
-    sf = Subframe(prn=prn, bit=p, sample=float(strom.sample[p]), invertiert=invertiert,
-                  id=sf_id, tow_zaehler=_bits_zu_int(daten[1, :17]), paritaet=par,
-                  vollstaendig=n_w == WOERTER,
-                  tlm=_bits_zu_int(daten[0, 8:22]) if par[0] else 0,
-                  alarm=int(daten[1, 17]), anti_spoofing=int(daten[1, 18]))
-    if sf_id in FELDER_SF:
-        sf.felder = lies_felder(daten, FELDER_SF[sf_id], par)
+    sf = Subframe(prn=prn, bit=p, sample=float(stream.sample[p]), inverted=inverted,
+                  id=sf_id, tow_count=_bits_to_int(data[1, :17]), parity=par,
+                  complete=n_w == WORDS,
+                  tlm=_bits_to_int(data[0, 8:22]) if par[0] else 0,
+                  alert=int(data[1, 17]), anti_spoofing=int(data[1, 18]))
+    if sf_id in FIELDS_SF:
+        sf.fields = read_fields(data, FIELDS_SF[sf_id], par)
     else:
-        sf.felder = lies_felder(daten, FELDER_SEITE, par)
-        if sf_id == 4 and sf.felder.get("sv_id") == SV_ID_IONO:
-            sf.felder.update(lies_felder(daten, FELDER_IONO_UTC, par))
+        sf.fields = read_fields(data, FIELDS_PAGE, par)
+        if sf_id == 4 and sf.fields.get("sv_id") == SV_ID_IONO:
+            sf.fields.update(read_fields(data, FIELDS_IONO_UTC, par))
     return sf
 
 
-def finde_subframes(strom: Bitstrom) -> List[Subframe]:
-    """Sucht Präambeln (beide Polaritäten) und dekodiert die Subframes.
+def find_subframes(stream: BitStream) -> List[Subframe]:
+    """Searches for preambles (both polarities) and decodes the subframes.
 
-    Ein Treffer zählt nur, wenn TLM- und HOW-Wort die Paritätsprüfung
-    bestehen und die Subframe-Nummer gültig ist – die Präambel allein
-    kommt in zufälligen Daten etwa alle 128 Bit vor. Steht das Raster
-    fest, werden Subframes mit gestörter Präambel (z. B. ein Bitfehler
-    direkt nach dem Einrasten) über ihr HOW-Wort nachgeholt, wenn
-    Nummer und TOW zum Nachbarn passen.
+    A hit only counts if the TLM and HOW words pass the parity check and the
+    subframe number is valid – the preamble alone occurs in random data
+    about every 128 bits. Once the grid is established, subframes with a
+    corrupted preamble (e.g. a bit error right after lock) are recovered via
+    their HOW word if number and TOW match the neighbour.
     """
-    h = strom.hart
+    h = stream.hard
     n = len(h)
-    gefunden: Dict[int, Subframe] = {}
+    found: Dict[int, Subframe] = {}
     p = 0
-    while p + 2 * BITS_PRO_WORT <= n:
-        fenster = h[p:p + 8]
-        treffer = None
+    while p + 2 * BITS_PER_WORD <= n:
+        window = h[p:p + 8]
+        hit = None
         for inv in (False, True):
-            if np.array_equal(fenster ^ np.uint8(inv), PRAEAMBEL) and strom.gueltig[p]:
-                treffer = _dekodiere_ab(h ^ np.uint8(inv), p, strom.prn, inv, strom)
-                if treffer is not None:
+            if np.array_equal(window ^ np.uint8(inv), PREAMBLE) and stream.valid[p]:
+                hit = _decode_at(h ^ np.uint8(inv), p, stream.prn, inv, stream)
+                if hit is not None:
                     break
-        if treffer is not None:
-            gefunden[p] = treffer
-            p += BITS_PRO_SUBFRAME
+        if hit is not None:
+            found[p] = hit
+            p += BITS_PER_SUBFRAME
         else:
             p += 1
-    # Raster vor und zurück fortsetzen
-    neu = True
-    while neu:
-        neu = False
-        for p0, sf in sorted(gefunden.items()):
-            for schritt in (-1, 1):
-                q = p0 + schritt * BITS_PRO_SUBFRAME
-                if q in gefunden or q < 0 or q + 2 * BITS_PRO_WORT > n:
+    # continue the grid forwards and backwards
+    new = True
+    while new:
+        new = False
+        for p0, sf in sorted(found.items()):
+            for step in (-1, 1):
+                q = p0 + step * BITS_PER_SUBFRAME
+                if q in found or q < 0 or q + 2 * BITS_PER_WORD > n:
                     continue
-                kand = _dekodiere_ab(h ^ np.uint8(sf.invertiert), q, strom.prn, sf.invertiert,
-                                     strom, streng=False)
-                if kand is None:
+                cand = _decode_at(h ^ np.uint8(sf.inverted), q, stream.prn, sf.inverted,
+                                  stream, strict=False)
+                if cand is None:
                     continue
-                if kand.id == (sf.id - 1 + schritt) % 5 + 1 and \
-                        kand.tow_zaehler == (sf.tow_zaehler + schritt) % 100800:
-                    gefunden[q] = kand
-                    neu = True
-    return [gefunden[k] for k in sorted(gefunden)]
+                if cand.id == (sf.id - 1 + step) % 5 + 1 and \
+                        cand.tow_count == (sf.tow_count + step) % 100800:
+                    found[q] = cand
+                    new = True
+    return [found[k] for k in sorted(found)]
 
 
 # ---------------------------------------------------------------------------
-# Ephemeriden und Uhr
+# Ephemeris and clock
 # ---------------------------------------------------------------------------
-def volle_woche(woche_10bit: int, referenz: Optional[float] = None) -> int:
-    """Löst den 1024-Wochen-Überlauf mit Hilfe eines Referenzzeitpunkts (Unix-Zeit)."""
-    if referenz is None:
-        referenz = _time.time()
-    ref_woche = (referenz - GPS_EPOCHE.timestamp()) / WOCHE_S
-    k = round((ref_woche - woche_10bit) / 1024)
-    return int(woche_10bit + 1024 * k)
+def full_week(week_10bit: int, reference: Optional[float] = None) -> int:
+    """Resolves the 1024-week rollover using a reference time (Unix time)."""
+    if reference is None:
+        reference = _time.time()
+    ref_week = (reference - GPS_EPOCH.timestamp()) / WEEK_S
+    k = round((ref_week - week_10bit) / 1024)
+    return int(week_10bit + 1024 * k)
 
 
-def _zeitdiff(t: float, t_ref: float) -> float:
-    """t − t_ref mit Korrektur über den Wochenwechsel."""
+def _time_diff(t: float, t_ref: float) -> float:
+    """t − t_ref, corrected across the week boundary."""
     d = t - t_ref
-    if d > WOCHE_S / 2:
-        d -= WOCHE_S
-    elif d < -WOCHE_S / 2:
-        d += WOCHE_S
+    if d > WEEK_S / 2:
+        d -= WEEK_S
+    elif d < -WEEK_S / 2:
+        d += WEEK_S
     return d
 
 
-def exzentrische_anomalie(eph: dict, t: float) -> float:
-    """Löst die Kepler-Gleichung M = E − e·sin E zur Sendezeit t [s der Woche]."""
+def eccentric_anomaly(eph: dict, t: float) -> float:
+    """Solves Kepler's equation M = E − e·sin E at transmit time t [s of week]."""
     a = eph["sqrt_a"] ** 2
     n = math.sqrt(MU / a ** 3) + eph["delta_n"]
-    m = eph["m0"] + n * _zeitdiff(t, eph["toe"])
+    m = eph["m0"] + n * _time_diff(t, eph["toe"])
     e = m
     for _ in range(20):
-        neu = m + eph["e"] * math.sin(e)
-        if abs(neu - e) < 1e-13:
-            return neu
-        e = neu
+        new = m + eph["e"] * math.sin(e)
+        if abs(new - e) < 1e-13:
+            return new
+        e = new
     return e
 
 
-def uhrkorrektur(eph: dict, t: float, mit_tgd: bool = True) -> float:
-    """Uhrfehler des Satelliten Δt_SV [s] zur Sendezeit t (Sekunde der Woche).
+def clock_correction(eph: dict, t: float, with_tgd: bool = True) -> float:
+    """Satellite clock error Δt_SV [s] at transmit time t (second of week).
 
     Δt_SV = a_f0 + a_f1·Δt + a_f2·Δt² + Δt_r − T_GD
-    mit dem relativistischen Anteil Δt_r = F·e·√A·sin E (Bahnexzentrizität).
-    Die GPS-Systemzeit ist t_GPS = t_SV − Δt_SV.
+    with the relativistic term Δt_r = F·e·√A·sin E (orbital eccentricity).
+    GPS system time is t_GPS = t_SV − Δt_SV.
     """
-    dt = _zeitdiff(t, eph["toc"])
+    dt = _time_diff(t, eph["toc"])
     d = eph["af0"] + eph["af1"] * dt + eph["af2"] * dt * dt
-    d += F_REL * eph["e"] * eph["sqrt_a"] * math.sin(exzentrische_anomalie(eph, t))
-    if mit_tgd:
+    d += F_REL * eph["e"] * eph["sqrt_a"] * math.sin(eccentric_anomaly(eph, t))
+    if with_tgd:
         d -= eph["tgd"]
     return d
 
 
 @dataclass
-class NavKanal:
-    """Ergebnis der Stufe 3 für einen Satelliten."""
+class NavChannel:
+    """Result of stage 3 for one satellite."""
     prn: int
-    strom: Bitstrom
+    stream: BitStream
     subframes: List[Subframe]
-    ephemeride: Optional[dict] = None
+    ephemeris: Optional[dict] = None
     iono_utc: Optional[dict] = None
-    woche: Optional[int] = None
-    hinweis: str = ""
+    week: Optional[int] = None
+    note: str = ""
 
     @property
-    def paritaetsfehler(self) -> int:
-        return sum(not p for sf in self.subframes for p in sf.paritaet)
+    def parity_errors(self) -> int:
+        return sum(not p for sf in self.subframes for p in sf.parity)
 
     @property
-    def woerter(self) -> int:
-        return sum(len(sf.paritaet) for sf in self.subframes)
+    def words(self) -> int:
+        return sum(len(sf.parity) for sf in self.subframes)
 
-    def zeitmarke(self) -> Optional[dict]:
-        """Erster gültiger Subframe: Sample ↔ GPS-Sendezeit (Grundlage für Stufe 4)."""
+    def time_mark(self) -> Optional[dict]:
+        """First valid subframe: sample ↔ GPS transmit time (basis for stage 4)."""
         for sf in self.subframes:
-            if sf.paritaet[1]:
+            if sf.parity[1]:
                 return {"sample": sf.sample, "tow_s": sf.tow_s, "bit": sf.bit,
-                        "periode": int(self.strom.periode[sf.bit])}
+                        "period": int(self.stream.period[sf.bit])}
         return None
 
-    def als_dict(self) -> dict:
+    def as_dict(self) -> dict:
         return {
             "prn": self.prn,
-            "bits": len(self.strom),
-            "subframes": [sf.als_dict() for sf in self.subframes],
-            "woerter": self.woerter,
-            "paritaetsfehler": self.paritaetsfehler,
-            "woche": self.woche,
-            "zeitmarke": self.zeitmarke(),
-            "ephemeride": self.ephemeride,
+            "bits": len(self.stream),
+            "subframes": [sf.as_dict() for sf in self.subframes],
+            "words": self.words,
+            "parity_errors": self.parity_errors,
+            "week": self.week,
+            "time_mark": self.time_mark(),
+            "ephemeris": self.ephemeris,
             "iono_utc": self.iono_utc,
-            "hinweis": self.hinweis,
+            "note": self.note,
         }
 
 
-def stelle_ephemeride_zusammen(subframes: Sequence[Subframe]) -> Optional[dict]:
-    """Neuester zusammenpassender Satz aus Subframe 1, 2 und 3 (IODC = IODE)."""
+def assemble_ephemeris(subframes: Sequence[Subframe]) -> Optional[dict]:
+    """Newest matching set of subframes 1, 2 and 3 (IODC = IODE)."""
     sf1 = [s for s in subframes if s.ok and s.id == 1]
     sf2 = [s for s in subframes if s.ok and s.id == 2]
     sf3 = [s for s in subframes if s.ok and s.id == 3]
     for a in reversed(sf1):
         for b in reversed(sf2):
             for c in reversed(sf3):
-                iod = a.felder["iodc"] & 0xFF
-                if b.felder["iode"] == iod and c.felder["iode"] == iod:
+                iod = a.fields["iodc"] & 0xFF
+                if b.fields["iode"] == iod and c.fields["iode"] == iod:
                     e = {}
-                    e.update(a.felder)
-                    e.update(b.felder)
-                    e.update(c.felder)
+                    e.update(a.fields)
+                    e.update(b.fields)
+                    e.update(c.fields)
                     return e
     return None
 
 
-def dekodiere_kanal(sp, referenz: Optional[float] = None) -> NavKanal:
-    """Komplette Stufe 3 für eine Tracking-Spur."""
-    strom = bits_aus_spur(sp)
-    sfs = finde_subframes(strom)
-    k = NavKanal(prn=sp.prn, strom=strom, subframes=sfs)
-    sf1 = [s for s in sfs if s.id == 1 and "woche_10bit" in s.felder]
+def decode_channel(tr, reference: Optional[float] = None) -> NavChannel:
+    """Complete stage 3 for one tracking result."""
+    stream = bits_from_track(tr)
+    sfs = find_subframes(stream)
+    k = NavChannel(prn=tr.prn, stream=stream, subframes=sfs)
+    sf1 = [s for s in sfs if s.id == 1 and "week_10bit" in s.fields]
     if sf1:
-        k.woche = volle_woche(sf1[-1].felder["woche_10bit"], referenz)
-    k.ephemeride = stelle_ephemeride_zusammen(sfs)
-    if k.ephemeride is not None:
-        k.ephemeride["woche"] = k.woche
+        k.week = full_week(sf1[-1].fields["week_10bit"], reference)
+    k.ephemeris = assemble_ephemeris(sfs)
+    if k.ephemeris is not None:
+        k.ephemeris["week"] = k.week
     for s in sfs:
-        if s.ok and s.id == 4 and "dt_lsf" in s.felder:
-            k.iono_utc = {key: v for key, v in s.felder.items() if key in FELDER_IONO_UTC}
-    if strom.weich.size == 0:
-        k.hinweis = "keine Bits (kein PLL-Betrieb oder keine Bitgrenze)"
+        if s.ok and s.id == 4 and "dt_lsf" in s.fields:
+            k.iono_utc = {key: v for key, v in s.fields.items() if key in FIELDS_IONO_UTC}
+    if stream.soft.size == 0:
+        k.note = "no bits (no PLL mode or no bit boundary)"
     elif not sfs:
-        k.hinweis = (f"keine Präambel mit gültiger Parität in {len(strom)} Bits "
-                     f"({len(strom) / 50:.1f} s)")
-    elif k.ephemeride is None:
-        fehlt = sorted({1, 2, 3} - {s.id for s in sfs if s.ok})
-        k.hinweis = ("Ephemeride unvollständig, es fehlt Subframe " + ", ".join(map(str, fehlt))
-                     if fehlt else "Ephemeride: IODE/IODC passen nicht zusammen")
+        k.note = (f"no preamble with valid parity in {len(stream)} bits "
+                  f"({len(stream) / 50:.1f} s)")
+    elif k.ephemeris is None:
+        missing = sorted({1, 2, 3} - {s.id for s in sfs if s.ok})
+        k.note = ("ephemeris incomplete, missing subframe " + ", ".join(map(str, missing))
+                  if missing else "ephemeris: IODE/IODC do not match")
     else:
-        k.hinweis = "Ephemeride vollständig"
-    # Folgekontrolle: TOW muss je Subframe um 1 wachsen
+        k.note = "ephemeris complete"
+    # sequence check: TOW must increase by 1 per subframe
     for a, b in zip(sfs, sfs[1:]):
-        if b.bit - a.bit == BITS_PRO_SUBFRAME and b.tow_zaehler != a.tow_zaehler + 1 \
-                and not (a.tow_zaehler == 100799 and b.tow_zaehler == 0):
-            k.hinweis += f"; TOW-Sprung {a.tow_zaehler}→{b.tow_zaehler}"
+        if b.bit - a.bit == BITS_PER_SUBFRAME and b.tow_count != a.tow_count + 1 \
+                and not (a.tow_count == 100799 and b.tow_count == 0):
+            k.note += f"; TOW jump {a.tow_count}→{b.tow_count}"
     return k
 
 
-def dekodiere(spuren: Sequence, referenz: Optional[float] = None) -> List[NavKanal]:
-    return [dekodiere_kanal(sp, referenz) for sp in spuren]
+def decode(tracks: Sequence, reference: Optional[float] = None) -> List[NavChannel]:
+    return [decode_channel(tr, reference) for tr in tracks]
 
 
-def referenz_aus_datei(path: Optional[str]) -> float:
-    """Zeitpunkt der Aufnahme ≈ Änderungszeit der Datei (für den Wochenüberlauf)."""
+def reference_from_file(path: Optional[str]) -> float:
+    """Time of the recording ≈ modification time of the file (for the week rollover)."""
     try:
         return os.path.getmtime(path) if path else _time.time()
     except OSError:
         return _time.time()
 
 
-def gps_zeit_text(woche: Optional[int], tow_s: float) -> str:
-    """GPS-Zeit als lesbares Datum (ohne Schaltsekunden-Korrektur = GPS-Zeit)."""
-    if woche is None:
-        tage = int(tow_s // 86400)
-        rest = tow_s - 86400 * tage
-        wt = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"][tage % 7]
-        return f"{wt} {int(rest // 3600):02d}:{int(rest % 3600 // 60):02d}:{rest % 60:06.3f} (Woche ?)"
-    ts = GPS_EPOCHE.timestamp() + woche * WOCHE_S + tow_s
+def gps_time_text(week: Optional[int], tow_s: float) -> str:
+    """GPS time as a readable date (without leap second correction = GPS time)."""
+    if week is None:
+        days = int(tow_s // 86400)
+        rest = tow_s - 86400 * days
+        wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][days % 7]
+        return f"{wd} {int(rest // 3600):02d}:{int(rest % 3600 // 60):02d}:{rest % 60:06.3f} (week ?)"
+    ts = GPS_EPOCH.timestamp() + week * WEEK_S + tow_s
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S GPS")
 
 
-def ergebnis_dict(kanaele: Sequence[NavKanal], quelle: str = "") -> dict:
+def result_dict(channels: Sequence[NavChannel], source: str = "") -> dict:
     return {
-        "stufe": "navigation",
-        "quelle": quelle,
-        "kanaele": [k.als_dict() for k in kanaele],
+        "stage": "navigation",
+        "source": source,
+        "channels": [k.as_dict() for k in channels],
     }
 
 
 # ---------------------------------------------------------------------------
-# Kodierer: Navigationsnachricht für synthetische Signale
+# Encoder: navigation message for synthetic signals
 # ---------------------------------------------------------------------------
-def toe_fuer(tow_s: float) -> float:
-    """Bezugszeit t_oe der Beispiel-Ephemeriden: nächste volle 2-Stunden-Marke."""
-    return (math.floor(tow_s / 7200) * 7200 + 7200) % WOCHE_S
+def toe_for(tow_s: float) -> float:
+    """Reference time t_oe of the example ephemerides: next full 2-hour mark."""
+    return (math.floor(tow_s / 7200) * 7200 + 7200) % WEEK_S
 
 
-def beispiel_ephemeride(prn: int, toe: float, woche: int) -> dict:
-    """Plausible, reproduzierbare Bahn- und Uhrparameter für einen Satelliten."""
+def example_ephemeris(prn: int, toe: float, week: int) -> dict:
+    """Plausible, reproducible orbit and clock parameters for one satellite."""
     r = np.random.default_rng(1000 + prn)
     iod = int(r.integers(0, 256))
     return {
-        "woche_10bit": woche % 1024, "l2_code": 1, "ura_index": 0, "gesundheit": 0,
+        "week_10bit": week % 1024, "l2_code": 1, "ura_index": 0, "health": 0,
         "iodc": iod, "l2_p": 0,
         "tgd": float(r.uniform(-1e-8, 1e-8)), "toc": toe,
         "af2": 0.0, "af1": float(r.uniform(-1e-11, 1e-11)), "af0": float(r.uniform(-5e-4, 5e-4)),
@@ -602,7 +601,7 @@ def beispiel_ephemeride(prn: int, toe: float, woche: int) -> dict:
     }
 
 
-BEISPIEL_IONO_UTC = {
+EXAMPLE_IONO_UTC = {
     "alpha0": 1.0244548320770e-08, "alpha1": 1.4901161193848e-08,
     "alpha2": -5.9604644775391e-08, "alpha3": -5.9604644775391e-08,
     "beta0": 86016.0, "beta1": 98304.0, "beta2": -65536.0, "beta3": -327680.0,
@@ -611,58 +610,59 @@ BEISPIEL_IONO_UTC = {
 }
 
 
-def kodiere_subframe(sf_id: int, tow_zaehler: int, werte: dict, d29s: int = 0, d30s: int = 0,
-                     tlm: int = 0, fuellung: Optional[np.ndarray] = None) -> np.ndarray:
-    """Ein Subframe (300 Bit, 0/1). tow_zaehler = TOW des NÄCHSTEN Subframes / 6 s.
+def encode_subframe(sf_id: int, tow_count: int, values: dict, d29s: int = 0, d30s: int = 0,
+                    tlm: int = 0, filler: Optional[np.ndarray] = None) -> np.ndarray:
+    """One subframe (300 bits, 0/1). tow_count = TOW of the NEXT subframe / 6 s.
 
-    fuellung: Datenbits (10×24) für alle nicht belegten Felder, z. B. als
-    Ersatz für Almanachdaten.
+    filler: data bits (10×24) for all unused fields, e.g. as a stand-in for
+    almanac data.
     """
-    daten = np.zeros((WOERTER, 24), dtype=np.uint8)
-    if fuellung is not None:
-        daten[:] = fuellung
-    daten[0, :8] = PRAEAMBEL
-    daten[0, 8:22] = [(tlm >> (13 - i)) & 1 for i in range(14)]
-    daten[1, :17] = [(tow_zaehler >> (16 - i)) & 1 for i in range(17)]
-    daten[1, 19:22] = [(sf_id >> (2 - i)) & 1 for i in range(3)]
-    if sf_id in FELDER_SF:
-        schreibe_felder(daten, werte, FELDER_SF[sf_id])
+    data = np.zeros((WORDS, 24), dtype=np.uint8)
+    if filler is not None:
+        data[:] = filler
+    data[0, :8] = PREAMBLE
+    data[0, 8:22] = [(tlm >> (13 - i)) & 1 for i in range(14)]
+    data[1, :17] = [(tow_count >> (16 - i)) & 1 for i in range(17)]
+    data[1, 19:22] = [(sf_id >> (2 - i)) & 1 for i in range(3)]
+    if sf_id in FIELDS_SF:
+        write_fields(data, values, FIELDS_SF[sf_id])
     else:
-        schreibe_felder(daten, werte, FELDER_SEITE)
-        if sf_id == 4 and werte.get("sv_id") == SV_ID_IONO:
-            schreibe_felder(daten, werte, FELDER_IONO_UTC)
+        write_fields(data, values, FIELDS_PAGE)
+        if sf_id == 4 and values.get("sv_id") == SV_ID_IONO:
+            write_fields(data, values, FIELDS_IONO_UTC)
     bits = []
-    for w in range(WOERTER):
-        wort = kodiere_wort(daten[w], d29s, d30s, loese_t=w in (1, 9))
-        bits.append(wort)
-        d29s, d30s = int(wort[28]), int(wort[29])
+    for w in range(WORDS):
+        word = encode_word(data[w], d29s, d30s, solve_t=w in (1, 9))
+        bits.append(word)
+        d29s, d30s = int(word[28]), int(word[29])
     return np.concatenate(bits)
 
 
-def kodiere_nachricht(prn: int, tow_start_s: float, n_bits: int, woche: int,
-                      eph: Optional[dict] = None, iono_utc: Optional[dict] = None) -> np.ndarray:
-    """Bitfolge (0/1) der Navigationsnachricht ab Sendezeit tow_start_s (Vielfaches von 20 ms).
+def encode_message(prn: int, tow_start_s: float, n_bits: int, week: int,
+                   eph: Optional[dict] = None, iono_utc: Optional[dict] = None) -> np.ndarray:
+    """Bit sequence (0/1) of the navigation message from transmit time tow_start_s
+    (multiple of 20 ms).
 
-    Subframe 4 trägt vereinfacht immer Seite 18 (Ionosphäre/UTC), Subframe 5
-    eine Almanachseite mit Zufallsinhalt. (Wichtig für das Tracking: Lange
-    Nullfolgen ohne Bitwechsel erschweren die Bitsynchronisation.)
+    Subframe 4 always carries page 18 (ionosphere/UTC) for simplicity,
+    subframe 5 an almanac page with random content. (Important for tracking:
+    long runs of zeros without bit changes make bit synchronisation harder.)
     """
-    erstes_sf = int(math.floor(tow_start_s / SUBFRAME_S))
-    vor = int(round((tow_start_s - erstes_sf * SUBFRAME_S) * 50))
-    anzahl = int(math.ceil((vor + n_bits) / BITS_PRO_SUBFRAME)) + 1
+    first_sf = int(math.floor(tow_start_s / SUBFRAME_S))
+    before = int(round((tow_start_s - first_sf * SUBFRAME_S) * 50))
+    count = int(math.ceil((before + n_bits) / BITS_PER_SUBFRAME)) + 1
     if eph is None:
-        eph = beispiel_ephemeride(prn, toe_fuer(tow_start_s), woche)
-    iono = dict(BEISPIEL_IONO_UTC if iono_utc is None else iono_utc, sv_id=SV_ID_IONO, data_id=1)
-    teile = []
+        eph = example_ephemeris(prn, toe_for(tow_start_s), week)
+    iono = dict(EXAMPLE_IONO_UTC if iono_utc is None else iono_utc, sv_id=SV_ID_IONO, data_id=1)
+    parts = []
     d29s = d30s = 0
-    for j in range(anzahl):
-        sf_nr = erstes_sf + j
-        sf_id = sf_nr % 5 + 1
-        werte = eph if sf_id <= 3 else (iono if sf_id == 4 else
-                                         {"data_id": 1, "sv_id": sf_nr // 5 % 24 + 1})
-        fuell = np.random.default_rng([prn, sf_nr]).integers(0, 2, (WOERTER, 24)).astype(np.uint8)
-        fuell[:2] = 0
-        b = kodiere_subframe(sf_id, (sf_nr + 1) % 100800, werte, d29s, d30s, fuellung=fuell)
-        teile.append(b)
+    for j in range(count):
+        sf_no = first_sf + j
+        sf_id = sf_no % 5 + 1
+        values = eph if sf_id <= 3 else (iono if sf_id == 4 else
+                                         {"data_id": 1, "sv_id": sf_no // 5 % 24 + 1})
+        fill = np.random.default_rng([prn, sf_no]).integers(0, 2, (WORDS, 24)).astype(np.uint8)
+        fill[:2] = 0
+        b = encode_subframe(sf_id, (sf_no + 1) % 100800, values, d29s, d30s, filler=fill)
+        parts.append(b)
         d29s, d30s = int(b[-2]), int(b[-1])
-    return np.concatenate(teile)[vor:vor + n_bits]
+    return np.concatenate(parts)[before:before + n_bits]

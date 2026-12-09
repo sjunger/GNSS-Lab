@@ -1,14 +1,14 @@
-"""Desktop-Verknüpfung für die GPS-Lab-Oberfläche anlegen oder entfernen.
+"""Create or remove a desktop shortcut for the GPS-Lab user interface.
 
-  python -m gpslab.desktop              Verknüpfung auf dem Schreibtisch (+ Startmenü/Programme)
-  python -m gpslab.desktop --entfernen  wieder entfernen
+  python -m gpslab.desktop            shortcut on the desktop (+ start menu/applications)
+  python -m gpslab.desktop --remove   remove it again
 
-macOS   : GPS-Lab.app auf dem Schreibtisch (kleines App-Bundle, startet die Oberfläche)
-Linux   : gpslab.desktop im Anwendungsmenü und auf dem Schreibtisch
-Windows : GPS-Lab.lnk auf dem Desktop und im Startmenü (über PowerShell)
+macOS   : GPS-Lab.app on the desktop (small app bundle that starts the interface)
+Linux   : gpslab.desktop in the application menu and on the desktop
+Windows : GPS-Lab.lnk on the desktop and in the start menu (via PowerShell)
 
-Gestartet wird immer der Python-Interpreter, mit dem dieses Skript läuft –
-also der der virtuellen Umgebung des Installationsskripts.
+The shortcut always starts the Python interpreter that runs this script –
+that is, the one of the virtual environment of the install script.
 """
 
 from __future__ import annotations
@@ -24,12 +24,12 @@ from pathlib import Path
 
 from . import __version__
 
-RESSOURCEN = Path(__file__).resolve().parent / "ressourcen"
+RESOURCES = Path(__file__).resolve().parent / "resources"
 NAME = "GPS-Lab"
 
 
-def schreibtisch() -> Path:
-    """Pfad des Schreibtischs (berücksichtigt xdg-user-dirs bzw. OneDrive unter Windows)."""
+def desktop_dir() -> Path:
+    """Path of the desktop (honours xdg-user-dirs, or OneDrive on Windows)."""
     if sys.platform.startswith("win"):
         try:
             out = subprocess.run(
@@ -52,7 +52,7 @@ def schreibtisch() -> Path:
 
 
 def python_gui() -> Path:
-    """Interpreter für den Start ohne Konsolenfenster (Windows: pythonw.exe)."""
+    """Interpreter for starting without a console window (Windows: pythonw.exe)."""
     exe = Path(sys.executable)
     if sys.platform.startswith("win"):
         w = exe.with_name("pythonw.exe")
@@ -63,20 +63,20 @@ def python_gui() -> Path:
 
 # ---------------------------------------------------------------- macOS
 
-def macos_app(ziel_ordner: Path, python: Path) -> Path:
-    """Erzeugt ein minimales App-Bundle, das die Oberfläche startet."""
-    app = ziel_ordner / f"{NAME}.app"
+def macos_app(target_dir: Path, python: Path) -> Path:
+    """Creates a minimal app bundle that starts the user interface."""
+    app = target_dir / f"{NAME}.app"
     if app.exists():
         shutil.rmtree(app)
     (app / "Contents" / "MacOS").mkdir(parents=True)
     (app / "Contents" / "Resources").mkdir(parents=True)
-    start = app / "Contents" / "MacOS" / NAME
-    start.write_text(
+    launcher = app / "Contents" / "MacOS" / NAME
+    launcher.write_text(
         "#!/bin/bash\n"
-        "# Startet die GPS-Lab-Oberfläche (erzeugt von gpslab.desktop)\n"
+        "# Starts the GPS-Lab user interface (created by gpslab.desktop)\n"
         f'exec "{python}" -m gpslab.gui "$@"\n', encoding="utf-8")
-    start.chmod(start.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    icns = RESSOURCEN / "gpslab.icns"
+    launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    icns = RESOURCES / "gpslab.icns"
     if icns.exists():
         shutil.copy(icns, app / "Contents" / "Resources" / "gpslab.icns")
     info = {
@@ -95,119 +95,119 @@ def macos_app(ziel_ordner: Path, python: Path) -> Path:
 
 # ---------------------------------------------------------------- Linux
 
-def linux_desktop_eintrag(python: Path) -> str:
+def linux_desktop_entry(python: Path) -> str:
     return (
         "[Desktop Entry]\n"
         "Type=Application\n"
         f"Name={NAME}\n"
-        "Comment=GPS-Empfänger in Software für HackRF-Aufnahmen\n"
+        "Comment=GPS software receiver for HackRF recordings\n"
         f'Exec="{python}" -m gpslab.gui %f\n'
-        f"Icon={RESSOURCEN / 'gpslab.png'}\n"
+        f"Icon={RESOURCES / 'gpslab.png'}\n"
         "Terminal=false\n"
         "Categories=Science;Education;HamRadio;\n"
         "StartupWMClass=GPS-Lab\n")
 
 
-def linux_installieren(python: Path, desktop: Path, menue: Path) -> list:
-    inhalt = linux_desktop_eintrag(python)
-    erstellt = []
-    for ordner in (menue, desktop):
+def linux_install(python: Path, desktop: Path, menu: Path) -> list:
+    content = linux_desktop_entry(python)
+    created = []
+    for folder in (menu, desktop):
         try:
-            ordner.mkdir(parents=True, exist_ok=True)
+            folder.mkdir(parents=True, exist_ok=True)
         except OSError:
             continue
-        f = ordner / "gpslab.desktop"
-        f.write_text(inhalt, encoding="utf-8")
+        f = folder / "gpslab.desktop"
+        f.write_text(content, encoding="utf-8")
         f.chmod(f.stat().st_mode | stat.S_IXUSR)
-        erstellt.append(f)
-    # GNOME: Starter auf dem Schreibtisch als vertrauenswürdig markieren
+        created.append(f)
+    # GNOME: mark the launcher on the desktop as trusted
     if shutil.which("gio") and (desktop / "gpslab.desktop").exists():
         subprocess.run(["gio", "set", str(desktop / "gpslab.desktop"), "metadata::trusted", "true"],
                        capture_output=True)
-    return erstellt
+    return created
 
 
 # ---------------------------------------------------------------- Windows
 
-def windows_verknuepfung(lnk: Path, python: Path) -> None:
-    ico = RESSOURCEN / "gpslab.ico"
-    arbeitsordner = Path(__file__).resolve().parent.parent
-    befehl = (
+def windows_shortcut(lnk: Path, python: Path) -> None:
+    ico = RESOURCES / "gpslab.ico"
+    workdir = Path(__file__).resolve().parent.parent
+    script = (
         "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:GPSLAB_LNK);"
         "$s.TargetPath = $env:GPSLAB_PY;"
         "$s.Arguments = '-m gpslab.gui';"
         "$s.WorkingDirectory = $env:GPSLAB_DIR;"
         "$s.IconLocation = $env:GPSLAB_ICO;"
-        "$s.Description = 'GPS-Lab – GPS-Empfänger in Software';"
+        "$s.Description = 'GPS-Lab – GPS software receiver';"
         "$s.Save()")
     env = dict(os.environ, GPSLAB_LNK=str(lnk), GPSLAB_PY=str(python),
-               GPSLAB_DIR=str(arbeitsordner), GPSLAB_ICO=str(ico))
-    subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", befehl],
+               GPSLAB_DIR=str(workdir), GPSLAB_ICO=str(ico))
+    subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
                    check=True, env=env, timeout=60)
 
 
-def windows_startmenue() -> Path:
+def windows_start_menu() -> Path:
     return Path(os.environ.get("APPDATA", Path.home())) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
 
 
-# ---------------------------------------------------------------- Ablauf
+# ---------------------------------------------------------------- procedure
 
-def installieren(desktop: bool = True) -> list:
+def install(desktop: bool = True) -> list:
     py = python_gui()
-    ziele = []
+    targets = []
     if sys.platform == "darwin":
-        ordner = [schreibtisch()] if desktop else []
-        ordner.append(Path.home() / "Applications")
-        for o in ordner:
+        folders = [desktop_dir()] if desktop else []
+        folders.append(Path.home() / "Applications")
+        for o in folders:
             o.mkdir(parents=True, exist_ok=True)
-            ziele.append(macos_app(o, py))
+            targets.append(macos_app(o, py))
     elif sys.platform.startswith("win"):
-        orte = [windows_startmenue()] + ([schreibtisch()] if desktop else [])
-        for o in orte:
+        places = [windows_start_menu()] + ([desktop_dir()] if desktop else [])
+        for o in places:
             o.mkdir(parents=True, exist_ok=True)
             lnk = o / f"{NAME}.lnk"
-            windows_verknuepfung(lnk, py)
-            ziele.append(lnk)
+            windows_shortcut(lnk, py)
+            targets.append(lnk)
     else:
-        menue = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "applications"
-        ziele = linux_installieren(py, schreibtisch() if desktop else menue, menue)
-    return ziele
+        menu = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "applications"
+        targets = linux_install(py, desktop_dir() if desktop else menu, menu)
+    return targets
 
 
-def entfernen() -> list:
-    kandidaten = [
-        schreibtisch() / f"{NAME}.app", Path.home() / "Applications" / f"{NAME}.app",
-        schreibtisch() / f"{NAME}.lnk", windows_startmenue() / f"{NAME}.lnk",
-        schreibtisch() / "gpslab.desktop",
+def remove() -> list:
+    candidates = [
+        desktop_dir() / f"{NAME}.app", Path.home() / "Applications" / f"{NAME}.app",
+        desktop_dir() / f"{NAME}.lnk", windows_start_menu() / f"{NAME}.lnk",
+        desktop_dir() / "gpslab.desktop",
         Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
         / "applications" / "gpslab.desktop",
     ]
-    weg = []
-    for k in kandidaten:
+    removed = []
+    for k in candidates:
         if k.is_dir() and k.suffix == ".app":
             shutil.rmtree(k)
-            weg.append(k)
+            removed.append(k)
         elif k.is_file():
             k.unlink()
-            weg.append(k)
-    return weg
+            removed.append(k)
+    return removed
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m gpslab.desktop",
-                                 description="Verknüpfung für die GPS-Lab-Oberfläche anlegen")
-    ap.add_argument("--entfernen", action="store_true", help="Verknüpfungen wieder entfernen")
-    ap.add_argument("--kein-desktop", action="store_true",
-                    help="nur Programme/Startmenü/Anwendungsmenü, nicht auf den Schreibtisch")
+                                 description="Create a shortcut for the GPS-Lab user interface")
+    ap.add_argument("--remove", action="store_true", help="remove the shortcuts again")
+    ap.add_argument("--no-desktop", action="store_true",
+                    help="only applications/start menu/application menu, not on the desktop")
     args = ap.parse_args(argv)
-    if args.entfernen:
-        weg = entfernen()
-        print("Entfernt:" if weg else "Keine Verknüpfungen gefunden.")
-        for w in weg:
+    if args.remove:
+        removed = remove()
+        print("Removed:" if removed else "No shortcuts found.")
+        for w in removed:
             print(f"  {w}")
         return 0
-    for z in installieren(desktop=not args.kein_desktop):
-        print(f"Angelegt: {z}")
+    for z in install(desktop=not args.no_desktop):
+        print(f"Created: {z}")
     return 0
 
 

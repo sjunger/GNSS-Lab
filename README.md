@@ -1,175 +1,173 @@
 # GPS-Lab
 
-Ein schrittweise aufgebauter GPS-L1-C/A-Empfänger in Python, der IQ-Daten eines
-**HackRF One** verarbeitet – von der Satellitensuche bis zur eigenen Position.
-Lernprojekt: Jede Stufe ist einzeln nachvollziehbar, visualisierbar und mit
-synthetischen Daten automatisch getestet (inspiriert vom 40C3-Vortrag
-„Bare-metal GPS: Hello, satellite!“).
+A GPS L1 C/A receiver in Python, built step by step, that processes IQ data
+from a **HackRF One** – from the satellite search to your own position.
+It is a learning project: every stage can be followed, visualised and tested
+automatically with synthetic data (inspired by the 40C3 talk
+“Bare-metal GPS: Hello, satellite!”).
 
-> **Nur Empfang.** Der synthetische Signalgenerator schreibt ausschließlich
-> Dateien. Erzeugte GPS-Signale dürfen niemals ausgesendet werden.
+> **Receive only.** The synthetic signal generator writes files only.
+> Generated GPS signals must never be transmitted.
 
-## Stand
+## Status
 
-| Stufe | Inhalt | Status | Befehl |
+| Stage | Content | Status | Command |
 |---|---|---|---|
-| – | Aufnahme mit dem HackRF (nur Empfang) | fertig | `gpslab aufnahme` |
-| – | Aufnahme prüfen (Pegel, Clipping, Spektrum) | fertig | `gpslab info` |
-| – | Synthetischer Signalgenerator | fertig | `gpslab synth` |
-| – | Oberfläche (Qt) für alle bisherigen Stufen | fertig | `gpslab-gui` / Desktop-Symbol |
-| 1 | Acquisition (Satellitensuche) | fertig | `gpslab acq` → [Doku](docs/stufe1_acquisition.md) |
-| 2 | Tracking (DLL, FLL/PLL, Bitsync) | fertig | `gpslab track` → [Doku](docs/stufe2_tracking.md) |
-| 3 | Navigationsnachricht (Parität, TOW, Woche, Ephemeriden, Uhr) | fertig | `gpslab nav` → [Doku](docs/stufe3_navigation.md) |
-| 4 | Positionsbestimmung (Pseudoentfernungen, Korrekturen, DOP, Locator, Plausibilität) | fertig | `gpslab pos` → [Doku](docs/stufe4_position.md) |
-| 5 | Live-Betrieb (laufende Verarbeitung, Position jede Sekunde, Ephemeriden-Zwischenspeicher) | fertig | `gpslab live` → [Doku](docs/stufe5_live.md) |
-| 6A | Wächter gegen Störung (Jamming) und Täuschung (Spoofing) | fertig | `gpslab waechter` → [Doku](docs/stufe6_waechter.md) |
-| 6B… | weitere Erweiterungen (Genauigkeit, Galileo, EGNOS) | später | |
+| – | Recording with the HackRF (receive only) | done | `gpslab record` |
+| – | Check a recording (level, clipping, spectrum) | done | `gpslab info` |
+| – | Synthetic signal generator | done | `gpslab synth` |
+| – | User interface (Qt) for all stages so far | done | `gpslab-gui` / desktop icon |
+| 1 | Acquisition (satellite search) | done | `gpslab acq` → [docs](docs/stage1_acquisition.md) |
+| 2 | Tracking (DLL, FLL/PLL, bit sync) | done | `gpslab track` → [docs](docs/stage2_tracking.md) |
+| 3 | Navigation message (parity, TOW, week, ephemerides, clock) | done | `gpslab nav` → [docs](docs/stage3_navigation.md) |
+| 4 | Position (pseudoranges, corrections, DOP, locator, plausibility) | done | `gpslab pos` → [docs](docs/stage4_position.md) |
+| 5 | Live operation (continuous processing, position every second, ephemeris cache) | done | `gpslab live` → [docs](docs/stage5_live.md) |
+| 6A | Guard against jamming and spoofing | done | `gpslab guard` → [docs](docs/stage6_guard.md) |
+| 6B… | further extensions (accuracy, Galileo, EGNOS) | later | |
 
 ## Installation
 
-Voraussetzung ist **Python 3.9 oder neuer**. Alles Weitere erledigt das
-Installationsskript: Es legt eine virtuelle Umgebung `.venv` im Projektordner an,
-installiert die Pakete (NumPy, SciPy, matplotlib, PySide6, pyqtgraph) und
-erstellt ein Symbol **GPS-Lab** auf dem Schreibtisch.
+You need **Python 3.9 or newer**. The install script does the rest: it
+creates a virtual environment `.venv` in the project folder, installs the
+packages (NumPy, SciPy, matplotlib, PySide6, pyqtgraph) and creates a
+**GPS-Lab** icon on the desktop.
 
-| System | Python besorgen | Installieren | Starten |
+| System | Get Python | Install | Start |
 |---|---|---|---|
-| macOS | `brew install python` oder python.org | `./installieren.sh` | Symbol *GPS-Lab* (Schreibtisch, Programme) oder `./start.sh` |
-| Linux | z. B. `sudo apt install python3 python3-venv` | `./installieren.sh` | Symbol *GPS-Lab* (Schreibtisch, Anwendungsmenü) oder `./start.sh` |
-| Windows | python.org (Haken „Add python.exe to PATH“) | `installieren.bat` (Doppelklick) | Symbol *GPS-Lab* (Desktop, Startmenü) oder `start.bat` |
+| macOS | `brew install python` or python.org | `./install.sh` | icon *GPS-Lab* (desktop, Applications) or `./start.sh` |
+| Linux | e.g. `sudo apt install python3 python3-venv` | `./install.sh` | icon *GPS-Lab* (desktop, application menu) or `./start.sh` |
+| Windows | python.org (tick “Add python.exe to PATH”) | `install.bat` (double click) | icon *GPS-Lab* (desktop, start menu) or `start.bat` |
 
-Optionen von `installieren.sh`: `--ohne-gui` (nur Kommandozeile, ohne Qt),
-`--kein-desktop` (kein Symbol auf dem Schreibtisch). Symbole entfernen:
-`.venv/bin/python -m gpslab.desktop --entfernen`.
+Options of `install.sh`: `--no-gui` (command line only, without Qt),
+`--no-desktop` (no icon on the desktop). Remove the icons with
+`.venv/bin/python -m gpslab.desktop --remove`.
 
-Linux-Hinweis: Meldet Qt einen Fehler zum Plattform-Plugin „xcb“, fehlen
-Systembibliotheken, unter Debian/Ubuntu z. B. `sudo apt install libxcb-cursor0
-libxkbcommon-x11-0`.
+Note for Linux: if Qt reports an error about the platform plugin “xcb”,
+system libraries are missing; on Debian/Ubuntu e.g. `sudo apt install
+libxcb-cursor0 libxkbcommon-x11-0`.
 
-Manuell (Entwicklung): `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
+Manual (development): `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
 
-## Oberfläche und Kommandozeile
+## User interface and command line
 
-Die **Oberfläche** führt in sechs Reitern durch die Stufen:
+The **user interface** guides you through the stages in six tabs:
 
-1. **Aufnahme:** mit dem HackRF aufnehmen (Start/Stopp, Live-Pegel), danach Pegel und Spektrum.
-2. **Satellitensuche:** Balkendiagramm, Tabelle und Korrelationsfläche.
-3. **Tracking:** Bits, C/N0, Doppler, Lock sowie eine Detailansicht je Kanal.
-4. **Navigation:** Subframes, Parität, GPS-Zeit, Ephemeriden und Uhrkorrektur.
-5. **Position:** Koordinaten, Locator, DOP, Himmelsansicht und Plausibilitätsprüfung.
-6. **Live:** HackRF-Empfang (oder Wiedergabe) mit Kanalliste, Himmelsansicht und Position jede Sekunde,
-   dazu die Wächter-Ampel und die Prüftabelle gegen Störung und Spoofing.
+1. **Recording:** record with the HackRF (start/stop, live level), then level and spectrum.
+2. **Satellite search:** bar chart, table and correlation surface.
+3. **Tracking:** bits, C/N0, Doppler, lock and a detail view per channel.
+4. **Navigation:** subframes, parity, GPS time, ephemerides and clock correction.
+5. **Position:** coordinates, locator, DOP, sky view and plausibility check.
+6. **Live:** HackRF reception (or replay) with channel list, sky view and a position every second,
+   plus the guard's traffic light and check table against jamming and spoofing.
 
-Über *Datei → Testsignal erzeugen* lässt sich ohne Hardware eine
-synthetische Aufnahme erstellen. Einstellungen und die zuletzt geöffnete Datei
-merkt sich das Programm.
+*File → Generate test signal* creates a synthetic recording without any
+hardware. The program remembers its settings and the last file opened.
 
-Die **Kommandozeile** bietet dieselben Funktionen und eignet sich für Skripte:
-`gpslab aufnahme | live | waechter | info | synth | acq | track | trackplot | nav | pos`
-(jeweils mit `--help`).
+The **command line** offers the same functions and is suited for scripts:
+`gpslab record | live | guard | info | synth | acq | track | trackplot | nav | pos`
+(each with `--help`).
 
-## Aufnahme mit dem HackRF
+## Recording with the HackRF
 
-In der Oberfläche: Reiter **1 · Aufnahme**, Dauer und Verstärkung wählen,
-**Aufnahme starten**. Abtastrate und Mittenfrequenz kommen aus der Zeile oben.
-Während der Aufnahme zeigt GPS-Lab Fortschritt und Pegel. Danach wird die
-Datei übernommen und geprüft. Auf der Kommandozeile:
+In the user interface: tab **1 · Recording**, choose duration and gain,
+**Start recording**. Sample rate and centre frequency come from the row at the
+top. During the recording GPS-Lab shows progress and level. Afterwards the
+file is taken over and checked. On the command line:
 
 ```bash
-gpslab aufnahme gps_l1_60s.bin --dauer 60          # LNA 32 dB, VGA 30 dB, Antennenspeisung an
+gpslab record gps_l1_60s.bin --duration 60          # LNA 32 dB, VGA 30 dB, antenna power on
 ```
 
-GPS-Lab ruft dafür `hackrf_transfer` auf (Paket `hackrf`, z. B. `brew install
-hackrf`), und zwar **ausschließlich mit `-r` (Empfang)**. Befehle mit einer
-Sendeoption (`-t`, `-c`, `-x`, `-R`) werden vor dem Start abgelehnt. Ein
-PortaPack muss im HackRF-Modus sein. Die Antennenspeisung (Bias-Tee, 3,3 V)
-versorgt eine aktive Antenne. Für Ephemeriden (Stufe 3/4) mindestens 40 s
-aufnehmen, besser 60 s (480 MB bei 4 MS/s).
+GPS-Lab calls `hackrf_transfer` for this (package `hackrf`, e.g. `brew install
+hackrf`), and **only with `-r` (receive)**. Commands with a transmit option
+(`-t`, `-c`, `-x`, `-R`) are rejected before the start. A PortaPack must be in
+HackRF mode. The antenna power (bias tee, 3.3 V) supplies an active antenna.
+For ephemerides (stages 3/4) record at least 40 s, better 60 s (480 MB at 4 MS/s).
 
-Entsprechender Befehl von Hand:
+The equivalent command by hand:
 
 ```bash
 hackrf_transfer -r gps_l1.bin -f 1575420000 -s 4000000 -a 0 -l 32 -g 30 -p 1 -n 240000000
 ```
 
-Antenne mit möglichst freier Sicht zum Himmel. Ein PortaPack-TCXO (±0,5…2 ppm)
-hält den Frequenzversatz klein – daher ist der Standard-Doppler-Suchbereich
-±10 kHz; ohne TCXO (±20 ppm) `--doppler 40000` verwenden.
+Give the antenna as clear a view of the sky as possible. A PortaPack TCXO
+(±0.5…2 ppm) keeps the frequency offset small – hence the default Doppler
+search range is ±10 kHz; without TCXO (±20 ppm) use `--doppler 40000`.
 
-## Schnellstart
+## Quick start
 
 ```bash
-gpslab info ~/gps_l1.bin --plot          # Pegel und Spektrum prüfen
-gpslab acq  ~/gps_l1.bin --plot          # Satelliten suchen
-gpslab acq  ~/gps_l1.bin --nachsuche 400 --json ergebnisse/acq.json
-gpslab track ~/gps_l1.bin --acq ergebnisse/acq.json --plot   # Satelliten verfolgen
-gpslab nav ~/gps_l1.bin --json ergebnisse/nav.json            # Navigationsnachricht
-gpslab pos ~/gps_l1_60s.bin --plot                            # Position (≥ 40 s Aufnahme)
-gpslab live                                                   # live mit dem HackRF
-gpslab live --datei ~/gps_l1_60s.bin                          # Aufnahme in Echtzeit wiedergeben
-gpslab waechter ~/gps_live_20261209_182533.bin --grafik w.png # auf Störung/Spoofing prüfen
+gpslab info ~/gps_l1.bin --plot          # check level and spectrum
+gpslab acq  ~/gps_l1.bin --plot          # search satellites
+gpslab acq  ~/gps_l1.bin --refine 400 --json results/acq.json
+gpslab track ~/gps_l1.bin --acq results/acq.json --plot   # track satellites
+gpslab nav ~/gps_l1.bin --json results/nav.json            # navigation message
+gpslab pos ~/gps_l1_60s.bin --plot                         # position (≥ 40 s recording)
+gpslab live                                                # live with the HackRF
+gpslab live --file ~/gps_l1_60s.bin                        # replay a recording in real time
+gpslab guard ~/gps_live_20261209_182533.bin --save g.png   # check for jamming/spoofing
 
-# Ohne Hardware: synthetische Aufnahme erzeugen und auswerten
-gpslab synth test.bin --dauer 1 --seed 1
-gpslab acq test.bin                      # vergleicht automatisch mit test.bin.json
+# Without hardware: generate and evaluate a synthetic recording
+gpslab synth test.bin --duration 1 --seed 1
+gpslab acq test.bin                      # compares automatically with test.bin.json
 
-# Stör- und Spoofing-Szenarien – nur als Datei, niemals aussenden
-gpslab synth stoer.bin --ort JO31jf --fs 2M --dauer 20 --stoerer cw:25:200k:12
-gpslab synth spoof.bin --ort JO31jf --fs 2M --dauer 20 --spoofer JO31nr:0:48:60
-gpslab waechter spoof.bin --fs 2M
+# Jamming and spoofing scenarios – only as files, never transmit
+gpslab synth jam.bin --locator JO31jf --fs 2M --duration 20 --jammer cw:25:200k:12
+gpslab synth spoof.bin --locator JO31jf --fs 2M --duration 20 --spoofer JO31nr:0:48:60
+gpslab guard spoof.bin --fs 2M
 ```
 
-## Projektstruktur
+## Project structure
 
 ```
 gpslab/
-  konstanten.py    GPS-Konstanten (IS-GPS-200)
-  cacode.py        C/A-Code-Generator PRN 1–32
-  iq.py            IQ-Dateien lesen/schreiben (int8, uint8, int16, float32), Pegelstatistik
-  signalgen.py     synthetischer Signalgenerator (Doppler, Code-Doppler, C/N0, ppm, Navigationsnachricht,
-                   Störer und zeitlich begrenzte Signale – nur als Datei)
-  acquisition.py   Stufe 1: PCPS-Acquisition, Versatzschätzung, Plausibilität
-  tracking.py      Stufe 2: DLL, FLL/PLL, Bitsync, C/N0, Lock, Falsch-Lock-Detektor
-  navigation.py    Stufe 3: Subframes, Parität, Ephemeriden, Uhrkorrektur, Kodierer
-  position.py      Stufe 4: Bahnen, Pseudoentfernungen, Korrekturen, Ausgleich, DOP, Locator
-  live.py          Stufe 5: Ringpuffer, Quellen, Hintergrundsuche, Zwischenspeicher, Live-Empfänger
-  waechter.py      Stufe 6A: Prüfungen gegen Störung und Spoofing, Suche nach doppelten Spitzen
-  plots.py         Grafiken für die Kommandozeile (matplotlib)
-  hackrf.py        Aufnahme über hackrf_transfer (nur Empfang, Sendeoptionen gesperrt)
-  cli.py           Kommandozeile `gpslab`
-  gui.py           Oberfläche (PySide6 + pyqtgraph)
-  desktop.py       Desktop-Symbole für macOS, Linux, Windows
-  ressourcen/      App-Icon (PNG, ICO, ICNS)
-installieren.sh / installieren.bat, start.sh / start.bat
-werkzeuge/         Hilfsskripte (z. B. Icon erzeugen)
-tests/             pytest-Tests (synthetische Daten)
-docs/              Dokumentation je Stufe
-referenz/          ursprüngliches Skript gps_acq.py (Ausgangspunkt)
+  constants.py     GPS constants (IS-GPS-200)
+  cacode.py        C/A code generator PRN 1–32
+  iq.py            read/write IQ files (int8, uint8, int16, float32), level statistics
+  signalgen.py     synthetic signal generator (Doppler, code Doppler, C/N0, ppm, navigation message,
+                   jammers and time-limited signals – files only)
+  acquisition.py   stage 1: PCPS acquisition, offset estimate, plausibility
+  tracking.py      stage 2: DLL, FLL/PLL, bit sync, C/N0, lock, false-lock detector
+  navigation.py    stage 3: subframes, parity, ephemerides, clock correction, encoder
+  position.py      stage 4: orbits, pseudoranges, corrections, least squares, DOP, locator
+  live.py          stage 5: ring buffer, sources, background search, cache, live receiver
+  guard.py         stage 6A: checks against jamming and spoofing, search for double peaks
+  plots.py         plots for the command line (matplotlib)
+  hackrf.py        recording via hackrf_transfer (receive only, transmit options blocked)
+  cli.py           command line `gpslab`
+  gui.py           user interface (PySide6 + pyqtgraph)
+  desktop.py       desktop icons for macOS, Linux, Windows
+  resources/       app icon (PNG, ICO, ICNS)
+install.sh / install.bat, start.sh / start.bat
+tools/             helper scripts (e.g. generate the icon)
+tests/             pytest tests (synthetic data)
+docs/              documentation per stage
+reference/         original script gps_acq.py (starting point)
 ```
 
 ## Tests
 
 ```bash
-.venv/bin/pytest          # ca. 3 min, inkl. Oberflächen-Rauchtest (offscreen)
+.venv/bin/pytest          # about 3 min, including a user interface smoke test (offscreen)
 ```
 
-Geprüft werden u. a. die ersten 10 Chips aller 32 PRNs gegen IS-GPS-200, die
-Auto-/Kreuzkorrelationseigenschaften der Gold-Codes, Pegel/C/N0/Navigationsbits
-des Generators sowie Erkennung, Genauigkeit und Fehlalarmfreiheit der
-Acquisition (mit und ohne TCXO, schwache Signale, Code-Doppler, andere
-Abtastraten). Für das Tracking werden Code- und Trägerfehler, Bitgrenze,
-fehlerfreie Navigationsbits und C/N0 gegen die Sollwerte des Generators
-geprüft (45 bis 31 dB-Hz). Die Navigationsnachricht wird mit einem echten
-Subframe als Prüfvektor, mit gestörten Bitströmen und Ende zu Ende geprüft,
-einschließlich der Zeitmarke gegen den Generator. Für die Position erzeugt
-der Generator bahnkonsistente Signale zu einem frei wählbaren Empfängerort;
-die Lösung muss diesen Ort auf wenige Meter treffen.
+Among other things the tests check the first 10 chips of all 32 PRNs against
+IS-GPS-200, the auto/cross-correlation properties of the Gold codes, level,
+C/N0 and navigation bits of the generator, and detection, accuracy and absence
+of false alarms of the acquisition (with and without TCXO, weak signals, code
+Doppler, other sample rates). For the tracking, code and carrier errors, bit
+boundary, error-free navigation bits and C/N0 are checked against the
+generator's expected values (45 down to 31 dB-Hz). The navigation message is
+checked with a real subframe as a test vector, with disturbed bit streams and
+end to end, including the time mark against the generator. For the position
+the generator creates orbit-consistent signals for a freely chosen receiver
+location; the solution must hit this location within a few metres. The guard
+is checked with synthetic jammers and spoofers (files only).
 
-## Lizenz
+## License
 
 Copyright © Stefan Junger
 
-GPS-Lab ist freie Software unter der GNU General Public License, Version 3
-oder (nach Wahl) jeder späteren Version (GPL-3.0-or-later). Den vollständigen
-Text enthält die Datei [LICENSE](LICENSE). Das Programm wird ohne jede
-Gewährleistung bereitgestellt.
+GPS-Lab is free software under the GNU General Public License, version 3
+or (at your option) any later version (GPL-3.0-or-later). The full text is in
+the file [LICENSE](LICENSE). The program comes without any warranty.

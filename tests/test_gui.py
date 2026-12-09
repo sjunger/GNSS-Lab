@@ -1,4 +1,4 @@
-"""Rauchtest der Qt-Oberfläche (unsichtbar, offscreen) mit einer synthetischen Aufnahme."""
+"""Smoke test of the Qt user interface (invisible, offscreen) with a synthetic recording."""
 
 import os
 import time
@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6 import QtWidgets  # noqa: E402
 
-from gpslab.signalgen import SatSignal, Szenario, erzeuge_datei  # noqa: E402
+from gpslab.signalgen import SatSignal, Scenario, generate_file  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -19,95 +19,95 @@ def app():
     return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 
-def _warte(app, w, max_s=120):
+def _wait(app, w, max_s=120):
     t = time.time()
-    while w.arbeiter and time.time() - t < max_s:
+    while w.workers and time.time() - t < max_s:
         app.processEvents()
         time.sleep(0.01)
     for _ in range(10):
         app.processEvents()
-    assert not w.arbeiter, "Hintergrundaufgabe hängt"
+    assert not w.workers, "background job hangs"
 
 
-def test_oberflaeche_alle_reiter(app, tmp_path):
-    from gpslab.gui import Hauptfenster
-    datei = str(tmp_path / "syn.bin")
-    sz = Szenario(fs=4e6, ppm=1.0, seed=3, sats=[
+def test_gui_all_tabs(app, tmp_path):
+    from gpslab.gui import MainWindow
+    path = str(tmp_path / "syn.bin")
+    sz = Scenario(fs=4e6, ppm=1.0, seed=3, sats=[
         SatSignal(prn=4, doppler=1200, code_phase=100, cn0=44),
         SatSignal(prn=11, doppler=-2500, code_phase=700.5, cn0=42),
         SatSignal(prn=22, doppler=300, code_phase=20, cn0=40, bit_offset_ms=5)])
     for s in sz.sats:
-        s.nav_tow_s = 300628.6          # Subframe 1 beginnt nach 1,4 s
-    erzeuge_datei(datei, sz, 3.0)
+        s.nav_tow_s = 300628.6          # subframe 1 starts after 1.4 s
+    generate_file(path, sz, 3.0)
     from PySide6 import QtCore
-    einst = QtCore.QSettings(str(tmp_path / "test.ini"), QtCore.QSettings.IniFormat)
-    w = Hauptfenster(einst)
-    w.datei.setText(datei)
-    w.datei_geaendert()
-    w.aufnahme_reiter.start()
-    _warte(app, w)
-    assert "dBFS" in w.aufnahme_reiter.text.text()
-    w.acq_reiter.nachsuche.setValue(0)
-    w.acq_reiter.start()
-    _warte(app, w)
-    assert w.acq_reiter.erg is not None
-    assert [k.prn for k in w.acq_reiter.erg.gefunden()] == [4, 11, 22]
-    assert w.acq_reiter.tab.rowCount() == 32
-    w.track_reiter.start()
-    _warte(app, w)
-    assert [sp.prn for sp in w.track_reiter.spuren] == [4, 11, 22]
-    assert all(sp.status == "verfolgt" for sp in w.track_reiter.spuren)
-    # Startwerte aus der Suche wurden übernommen, nicht erneut gesucht
-    assert "Satellitensuche für diese Datei" not in w.protokoll.toPlainText()
-    w.track_reiter.unterreiter.setCurrentIndex(1)
-    w.track_reiter.tab.selectRow(2)
+    settings = QtCore.QSettings(str(tmp_path / "test.ini"), QtCore.QSettings.IniFormat)
+    w = MainWindow(settings)
+    w.file.setText(path)
+    w.file_changed()
+    w.record_tab.start()
+    _wait(app, w)
+    assert "dBFS" in w.record_tab.text.text()
+    w.acq_tab.refine.setValue(0)
+    w.acq_tab.start()
+    _wait(app, w)
+    assert w.acq_tab.res is not None
+    assert [k.prn for k in w.acq_tab.res.found()] == [4, 11, 22]
+    assert w.acq_tab.tab.rowCount() == 32
+    w.track_tab.start()
+    _wait(app, w)
+    assert [tr.prn for tr in w.track_tab.tracks] == [4, 11, 22]
+    assert all(tr.status == "tracking" for tr in w.track_tab.tracks)
+    # start values were taken from the search, no new search
+    assert "satellite search for this file" not in w.log_view.toPlainText()
+    w.track_tab.subtabs.setCurrentIndex(1)
+    w.track_tab.tab.selectRow(2)
     app.processEvents()
-    # Grafik vergrößern und zurück an ihren Platz
-    g = w.track_reiter.p_cn0
-    eltern = g.parentWidget()
-    g.vergroessern()
+    # enlarge a plot and put it back in its place
+    g = w.track_tab.p_cn0
+    parent = g.parentWidget()
+    g.enlarge()
     app.processEvents()
-    assert g._gross is not None and g.window() is g._gross
-    g._gross.close()
+    assert g._large is not None and g.window() is g._large
+    g._large.close()
     app.processEvents()
-    assert g._gross is None and g.parentWidget() is eltern
-    w.nav_reiter.start()
-    _warte(app, w)
-    kan = w.nav_reiter.kanaele
-    assert [k.prn for k in kan] == [4, 11, 22]
-    for k in kan:
+    assert g._large is None and g.parentWidget() is parent
+    w.nav_tab.start()
+    _wait(app, w)
+    chans = w.nav_tab.channels
+    assert [k.prn for k in chans] == [4, 11, 22]
+    for k in chans:
         assert k.subframes and k.subframes[0].id == 1 and k.subframes[0].tow_s == 300630.0
-    w.nav_reiter.tab.selectRow(1)
+    w.nav_tab.tab.selectRow(1)
     app.processEvents()
-    assert w.nav_reiter.baum.topLevelItemCount() >= 2
-    w.pos_reiter.start()                 # 3 s reichen nicht für Ephemeriden
+    assert w.nav_tab.tree.topLevelItemCount() >= 2
+    w.pos_tab.start()                    # 3 s are not enough for ephemerides
     app.processEvents()
-    assert "Keine Position" in w.pos_reiter.text.text()
-    # Live-Reiter: Wiedergabe so schnell wie möglich
-    lr = w.live_reiter
-    lr.quelle.setCurrentIndex(2)
-    lr.starte()
+    assert "No position" in w.pos_tab.text.text()
+    # live tab: replay as fast as possible
+    lt = w.live_tab
+    lt.source.setCurrentIndex(2)
+    lt.start()
     t = time.time()
-    while lr.arbeiter is not None and time.time() - t < 60:
+    while lt.worker is not None and time.time() - t < 60:
         app.processEvents()
         time.sleep(0.01)
     for _ in range(10):
         app.processEvents()
-    assert lr.arbeiter is None and lr.knopf.text() == "Start"
-    assert lr.tabelle.rowCount() == 3
-    assert [lr.tabelle.item(i, 0).text() for i in range(3)] == ["4", "11", "22"]
-    assert "beendet" in lr.status.text() and "Noch keine Position" in lr.text.text()
-    from gpslab.waechter import PRUEFUNGEN
-    assert lr.w_tabelle.rowCount() == len(PRUEFUNGEN) and "Wächter:" in lr.ampel.text()
-    assert lr.w_tabelle.item(0, 0).text() == "Pegel"
-    assert "Satellitensuche" in w.protokoll.toPlainText()
+    assert lt.worker is None and lt.button.text() == "Start"
+    assert lt.table.rowCount() == 3
+    assert [lt.table.item(i, 0).text() for i in range(3)] == ["4", "11", "22"]
+    assert "finished" in lt.status.text() and "No position yet" in lt.text.text()
+    from gpslab.guard import CHECKS
+    assert lt.g_table.rowCount() == len(CHECKS) and "Guard:" in lt.light.text()
+    assert lt.g_table.item(0, 0).text() == "Level"
+    assert "satellite search" in w.log_view.toPlainText()
     w.close()
-    assert einst.value("datei") == datei
-    # Neues Fenster: Navigation direkt – Suche und Tracking laufen automatisch vorher
-    w2 = Hauptfenster(einst)
-    w2.acq_reiter.nachsuche.setValue(0)
-    w2.nav_reiter.start()
+    assert settings.value("file") == path
+    # new window: navigation directly – search and tracking run automatically first
+    w2 = MainWindow(settings)
+    w2.acq_tab.refine.setValue(0)
+    w2.nav_tab.start()
     for _ in range(3):
-        _warte(app, w2)
-    assert [k.prn for k in w2.nav_reiter.kanaele] == [4, 11, 22]
+        _wait(app, w2)
+    assert [k.prn for k in w2.nav_tab.channels] == [4, 11, 22]
     w2.close()

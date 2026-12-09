@@ -1,0 +1,525 @@
+"""Stage 6A: guard against interference (jamming) and deception (spoofing).
+
+The guard continuously assesses whether what is received fits genuine GPS
+signals. Each check has a level: 0 = normal, 1 = suspicious, 2 = alarm.
+
+Jamming – someone drowns the weak GPS signals:
+  * level        total level rises compared to the beginning (wide-band jammer)
+  * spectrum     new narrow line in the spectrum (continuous wave, sweeper)
+  * cn0_drop     C/N0 of all satellites drops at the same time
+  * losses       several satellites lost within a short time
+
+Spoofing – someone transmits counterfeit GPS signals:
+  * peaks        second correlation peak for the same PRN (genuine and
+                 counterfeit signal at the same time)
+  * cn0_pattern  C/N0 unnaturally high or equal for all satellites
+                 (one transmitter, one antenna)
+  * position     position far from the reference location
+  * jump         position jumps
+  * clock        jump in the receiver clock error
+  * doppler      measured Dopplers do not match orbit and position
+  * time         GPS time deviates from the computer clock
+  * ephemeris    received ephemeris contradicts the cache or is physically
+                 impossible
+
+No single check proves anything: shadowing lowers C/N0, multipath shifts
+the position. Only several suspicious checks together form a picture.
+
+Jamming and spoofing signals generated for tests (signalgen) exist only as
+files. They are never transmitted.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import deque
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Optional, Sequence
+
+import numpy as np
+
+LEVELS = ("normal", "suspicious", "alarm")
+JAMMING, SPOOFING = "jamming", "spoofing"
+
+# key, display name, kind
+CHECKS = (
+    ("level", "Level", JAMMING),
+    ("spectrum", "Spectrum", JAMMING),
+    ("cn0_drop", "Common C/N0", JAMMING),
+    ("losses", "Satellite losses", JAMMING),
+    ("peaks", "Double peaks", SPOOFING),
+    ("cn0_pattern", "C/N0 pattern", SPOOFING),
+    ("position", "Distance to reference", SPOOFING),
+    ("jump", "Position jump", SPOOFING),
+    ("clock", "Receiver clock", SPOOFING),
+    ("doppler", "Doppler/orbit", SPOOFING),
+    ("time", "Time/computer clock", SPOOFING),
+    ("ephemeris", "Ephemeris", SPOOFING),
+)
+
+R_ORBIT_M = 26_560e3           # orbit radius of the GPS satellites
+
+# These spoofing checks also trigger when a jammer corrupts the measurements.
+# If they only become suspicious after a jamming onset, they count as its
+# consequence.
+CONSEQUENCES = ("jump", "clock", "doppler", "cn0_pattern")
+
+
+@dataclass
+class GuardParams:
+    startup_s: float = 10.0         # reference values for level and spectrum
+    hold_s: float = 10.0            # lower a level only after … s without finding
+    fft: int = 4096
+    blocks: int = 32                # averaged FFTs per spectrum
+    level_db: Sequence[float] = (3.0, 6.0)        # rise: suspicious, alarm
+    line_db: Sequence[float] = (10.0, 20.0)       # new line above the reference
+    line_absolute_db: float = 25.0                # line above the median (even without reference)
+    cn0_drop_db: Sequence[float] = (4.0, 8.0)
+    losses: int = 3                 # this many losses …
+    losses_s: float = 15.0          # … within this time
+    cn0_max: float = 53.0           # GPS is never received stronger than this on the ground
+    cn0_equal_db: float = 0.5       # spread below this: suspiciously equal …
+    cn0_equal_from: float = 40.0    # … for strong signals (mean from … dB-Hz)
+    peaks_every_s: float = 30.0
+    peaks_ms: int = 40
+    peak_z: float = 9.0             # significance of a second peak
+    peak_alarm_db: float = 6.0      # second peak at most this much weaker: alarm
+    jump_m: float = 300.0
+    reference_km: Sequence[float] = (10.0, 50.0)
+    clock_jump_m: Sequence[float] = (1000.0, 10000.0)
+    doppler_hz: Sequence[float] = (30.0, 80.0)
+    time_s: Sequence[float] = (5.0, 30.0)
+    orbit_m: Sequence[float] = (200.0, 5000.0)
+
+
+@dataclass
+class Check:
+    key: str
+    name: str
+    kind: str
+    level: int = 0
+    text: str = "–"
+    max_level: int = 0
+    max_text: str = ""
+    since: Optional[float] = None   # time of the last increase
+    _last_high: float = -1e9
+    active: bool = False            # evaluated at least once?
+
+    def as_dict(self) -> dict:
+        return {"key": self.key, "name": self.name, "kind": self.kind,
+                "level": self.level, "level_text": LEVELS[self.level], "text": self.text,
+                "max_level": self.max_level, "max_text": self.max_text, "since": self.since,
+                "active": self.active}
+
+
+def _level(value: float, limits: Sequence[float]) -> int:
+    return 2 if value >= limits[1] else 1 if value >= limits[0] else 0
+
+
+class Guard:
+    """Collects measurements of the receiver and assesses them (no signal processing
+    of its own except the spectrum). Times t in seconds of signal time."""
+
+    def __init__(self, fs: float, par: Optional[GuardParams] = None,
+                 full_scale: float = 128.0, reference_ecef: Optional[np.ndarray] = None,
+                 message: Optional[Callable[[float, str], None]] = None):
+        self.fs = fs
+        self.par = par or GuardParams()
+        self.full = full_scale
+        self.reference = None if reference_ecef is None else np.asarray(reference_ecef, float)
+        self._message = message
+        self.p: Dict[str, Check] = {k: Check(k, n, a) for k, n, a in CHECKS}
+        self.events: List[str] = []
+        # spectrum and level
+        self.history = {"t": [], "level": [], "line": [], "cn0": [], "distance": []}
+        self._psd_startup: List[np.ndarray] = []
+        self._level_startup: List[float] = []
+        self.psd_ref: Optional[np.ndarray] = None
+        self.level_ref: Optional[float] = None
+        self.psd: Optional[np.ndarray] = None
+        self.freq = np.fft.fftshift(np.fft.fftfreq(self.par.fft, 1 / fs))
+        # C/N0 per PRN: (t, cn0)
+        self._cn0: Dict[int, deque] = {}
+        self._losses: deque = deque(maxlen=64)
+        # solutions
+        self._pos: deque = deque(maxlen=120)        # (t, ecef, clock_m)
+        self._deviating = 0
+        self._clock_deviating = 0
+        self._n_sol = 0
+
+    # ---- levels and events -------------------------------------------------
+    def _set(self, t: float, key: str, level: int, text: str) -> None:
+        p = self.p[key]
+        p.active = True
+        if level > 0:
+            p._last_high = t
+        if level > p.level:
+            p.since = t
+            if level > p.max_level:
+                p.max_level, p.max_text = level, text
+            p.level, p.text = level, text
+            self._event(t, f"Guard {LEVELS[level]}: {p.name} – {text}")
+        elif level == p.level:
+            p.text = text
+        elif t - p._last_high >= self.par.hold_s:
+            old = p.level
+            p.level, p.text = level, text
+            if old == 2 or level == 0:
+                self._event(t, f"Guard: {p.name} {LEVELS[level]} again")
+
+    def _event(self, t: float, text: str) -> None:
+        self.events.append(f"{t:7.1f} s  {text}")
+        if self._message:
+            self._message(t, text)
+
+    # ---- level and spectrum ------------------------------------------------
+    def spectrum(self, t: float, iq: np.ndarray) -> None:
+        """iq: some ten thousand samples (DC removed) from the recent past."""
+        n = self.par.fft
+        k = min(self.par.blocks, iq.size // n)
+        if k < 4:
+            return
+        x = iq[: k * n].reshape(k, n)
+        level = 10 * math.log10(max(float(np.mean(np.abs(x) ** 2)), 1e-20) / self.full ** 2)
+        psd = np.mean(np.abs(np.fft.fftshift(np.fft.fft(x * np.hanning(n), axis=1), axes=1)) ** 2,
+                      axis=0)
+        mid = n // 2
+        psd[mid - 2:mid + 3] = np.median(psd)              # blank out residual DC
+        self.psd = psd
+        if self.level_ref is None:
+            self._psd_startup.append(psd)
+            self._level_startup.append(level)
+            if t >= self.par.startup_s and len(self._psd_startup) >= 3:
+                self.psd_ref = np.median(np.array(self._psd_startup), axis=0)
+                self.level_ref = float(np.median(self._level_startup))
+                self._psd_startup = []
+        med = float(np.median(psd))
+        k_abs = int(np.argmax(psd))
+        line_abs = 10 * math.log10(psd[k_abs] / med)
+        line_new, k_new = 0.0, k_abs
+        if self.psd_ref is not None:
+            # ratio to the reference spectrum, common rise (level) removed
+            v = psd / self.psd_ref
+            g = np.convolve(v, np.ones(3) / 3, mode="same")     # smooth over 3 bins
+            k_new = int(np.argmax(g))
+            line_new = 10 * math.log10(g[k_new] / np.median(v))
+        self.history["t"].append(t)
+        self.history["level"].append(level)
+        self.history["line"].append(line_new)
+        # level
+        if self.level_ref is not None:
+            d = level - self.level_ref
+            self._set(t, "level", _level(d, self.par.level_db),
+                      f"{level:.1f} dBFS ({d:+.1f} dB compared to the beginning)")
+        else:
+            self.p["level"].text = f"{level:.1f} dBFS (determining reference)"
+        # spectrum
+        st, text = 0, "no new lines"
+        if line_new >= self.par.line_db[0]:
+            st = _level(line_new, self.par.line_db)
+            text = f"new line at {self.freq[k_new] / 1e3:+.1f} kHz, {line_new:.0f} dB"
+        elif line_abs >= self.par.line_absolute_db:
+            st = 1
+            text = f"strong line at {self.freq[k_abs] / 1e3:+.1f} kHz, {line_abs:.0f} dB"
+        if self.psd_ref is not None or st:
+            self._set(t, "spectrum", st, text)
+
+    # ---- C/N0 and losses ---------------------------------------------------
+    def channels(self, t: float, cn0: Dict[int, float]) -> None:
+        """Once per second: current C/N0 [dB-Hz] per tracked satellite."""
+        for prn, c in cn0.items():
+            if c is not None and math.isfinite(c):
+                self._cn0.setdefault(prn, deque(maxlen=180)).append((t, float(c)))
+        current = {}
+        drop = []
+        for prn in cn0:
+            h = self._cn0.get(prn)
+            if not h:
+                continue
+            a = np.array(h)
+            now = a[a[:, 0] >= t - 3.0, 1]
+            if now.size:
+                current[prn] = float(np.median(now))
+            before = a[(a[:, 0] >= t - 60.0) & (a[:, 0] < t - 10.0), 1]
+            if now.size and before.size >= 10:
+                drop.append(float(np.median(before)) - float(np.median(now)))
+        mean = float(np.mean(list(current.values()))) if current else float("nan")
+        self.history["cn0"].append((t, mean))
+        # common drop
+        if len(drop) >= 2:
+            d = float(np.median(drop))
+            st = _level(d, self.par.cn0_drop_db) if len(drop) >= 3 else min(
+                1, _level(d, self.par.cn0_drop_db))
+            if st and self.p["level"].level:
+                text = f"C/N0 dropped by {d:.1f} dB on average, level rose – jammer"
+            elif st:
+                text = f"C/N0 dropped by {d:.1f} dB on average ({len(drop)} satellites) – " \
+                       f"jammer or shadowing"
+            else:
+                text = f"change {-d:+.1f} dB ({len(drop)} satellites)"
+            self._set(t, "cn0_drop", st, text)
+        # pattern
+        if len(current) >= 4:
+            values = np.array(list(current.values()))
+            highest = float(values.max())
+            spread = float(values.std())
+            if highest > self.par.cn0_max:
+                self._set(t, "cn0_pattern", 1, f"C/N0 up to {highest:.0f} dB-Hz – unnaturally "
+                                               f"strong for GPS on the ground")
+            elif spread < self.par.cn0_equal_db and values.mean() >= self.par.cn0_equal_from:
+                self._set(t, "cn0_pattern", 1, f"C/N0 of all {len(values)} satellites almost "
+                                               f"equal (spread {spread:.1f} dB) – one transmitter?")
+            else:
+                self._set(t, "cn0_pattern", 0, f"{values.min():.0f}–{highest:.0f} dB-Hz, "
+                                               f"spread {spread:.1f} dB")
+        if not self.p["losses"].active or self.p["losses"].level:
+            n = sum(1 for x in self._losses if t - x <= self.par.losses_s)
+            self._set(t, "losses", 1 if n >= self.par.losses else 0,
+                      f"{n} satellites lost within {self.par.losses_s:.0f} s"
+                      if n >= self.par.losses else "no clustered losses")
+
+    def loss(self, t: float, prn: int) -> None:
+        self._losses.append(t)
+        n = sum(1 for x in self._losses if t - x <= self.par.losses_s)
+        if n >= self.par.losses:
+            cause = "level rose – jammer" if self.p["level"].level else \
+                "level unchanged – more likely shadowing"
+            self._set(t, "losses", 1, f"{n} satellites lost within {self.par.losses_s:.0f} s "
+                                      f"({cause})")
+
+    # ---- correlation peaks -------------------------------------------------
+    def peaks(self, t: float, res: Sequence[dict]) -> None:
+        """Result of peak_job(): main and second peak per PRN."""
+        if not res:
+            return
+        worst = max(res, key=lambda e: (e["z2"] >= self.par.peak_z, -e["separation_db"]))
+        if worst["z2"] < self.par.peak_z:
+            self._set(t, "peaks", 0, f"one peak each ({len(res)} PRNs checked)")
+            return
+        e = worst
+        st = 2 if e["separation_db"] <= self.par.peak_alarm_db else 1
+        text = (f"PRN {e['prn']}: second peak {e['separation_db']:.0f} dB weaker, "
+                f"{e['offset_chips']:+.0f} chips, {e['doppler2'] - e['doppler1']:+.0f} Hz")
+        if not e["tracking_strongest"]:
+            text += " – the weaker one is being tracked"
+        n = sum(1 for x in res if x["z2"] >= self.par.peak_z)
+        if n > 1:
+            text += f" (for {n} PRNs)"
+        self._set(t, "peaks", st, text)
+
+    # ---- solutions ---------------------------------------------------------
+    def solution(self, t: float, sol, channels=None, gps_expected: Optional[float] = None) -> None:
+        """New position solution (position.Solution). gps_expected: GPS second of week
+        according to the computer clock for this epoch (None = cannot be checked)."""
+        from . import position as po
+        x = np.asarray(sol.ecef, float)
+        self._n_sol += 1
+        # reference location
+        if self.reference is not None:
+            la, lo, _ = po.ecef_to_lla(x)
+            lb, lob, _ = po.ecef_to_lla(self.reference)
+            km = po.distance_m(la, lo, lb, lob) / 1e3
+            self.history["distance"].append((t, km))
+            self._set(t, "position", _level(km, self.par.reference_km),
+                      f"{km:.1f} km from the reference location" + (" – unexpectedly far" if
+                                                                     km >= self.par.reference_km[0]
+                                                                     else ""))
+        # jump compared to the last 60 s
+        earlier = [(tt, xx, uu) for tt, xx, uu in self._pos if t - 60 <= tt < t - 2]
+        if len(earlier) >= 10:
+            ref = np.median(np.array([xx for _, xx, _ in earlier]), axis=0)
+            d = float(np.linalg.norm(x - ref))
+            self._deviating = self._deviating + 1 if d > self.par.jump_m else 0
+            if self._deviating >= 3:
+                self._set(t, "jump", 2, f"position jumped by {d:.0f} m")
+            else:
+                self._set(t, "jump", 0, f"stable (deviation {d:.0f} m)")
+            # clock: linear prediction
+            tt = np.array([a for a, _, _ in earlier])
+            uu = np.array([c for _, _, c in earlier])
+            k = np.polyfit(tt - t, uu, 1)
+            error = abs(sol.clock_m - k[1])
+            sigma = float(np.std(uu - np.polyval(k, tt - t)))
+            limit = max(self.par.clock_jump_m[0], 10 * sigma)
+            self._clock_deviating = self._clock_deviating + 1 if error > limit else 0
+            if self._clock_deviating >= 2:
+                st = 2 if error >= self.par.clock_jump_m[1] else 1
+                self._set(t, "clock", st, f"clock error jumps by {error / 299.792458:.1f} µs "
+                                          f"({error:.0f} m)")
+            else:
+                self._set(t, "clock", 0, f"steady (drift {k[0] / 299.792458:+.3f} µs/s)")
+        self._pos.append((t, x, float(sol.clock_m)))
+        # Doppler versus orbit (every 5 solutions)
+        if channels and self._n_sol % 5 == 1:
+            dk = po.doppler_check(channels, sol)
+            if dk is not None and len(dk["satellites"]) >= 4:
+                s = dk["spread_hz"]
+                self._set(t, "doppler", _level(s, self.par.doppler_hz),
+                          f"spread {s:.0f} Hz around the crystal offset {dk['crystal_ppm']:+.2f} ppm")
+        # time versus computer clock
+        if gps_expected is not None:
+            d = (sol.t_gps - gps_expected + 302400.0) % 604800.0 - 302400.0
+            st = _level(abs(d), self.par.time_s)
+            self._set(t, "time", st, f"GPS time {d:+.1f} s compared to the computer clock")
+
+    # ---- ephemeris ---------------------------------------------------------
+    def ephemeris(self, t: float, prn: int, eph: dict, compare: Optional[dict] = None) -> None:
+        """Check a new ephemeris: physically plausible? does it match the stored one?"""
+        from . import position as po
+        r = float(np.linalg.norm(po.satellite_position(eph, eph["toe"])))
+        if abs(r - R_ORBIT_M) > 500e3:
+            self._set(t, "ephemeris", 2, f"PRN {prn}: orbit radius {r / 1e3:.0f} km – impossible")
+            return
+        if compare is None:
+            if not self.p["ephemeris"].level:
+                self._set(t, "ephemeris", 0, f"plausible (last PRN {prn})")
+            return
+        # compare the satellite position from both data sets at the reference time
+        tm = eph["toe"]
+        d = float(np.linalg.norm(po.satellite_position(eph, tm)
+                                 - po.satellite_position(compare, tm)))
+        st = _level(d, self.par.orbit_m)
+        self._set(t, "ephemeris", st,
+                  f"PRN {prn}: deviates {d:.0f} m from the cache" if st else
+                  f"PRN {prn} matches the cache ({d:.0f} m)")
+
+    # ---- overall picture ---------------------------------------------------
+    def traffic_light(self) -> dict:
+        jam = max(p.level for p in self.p.values() if p.kind == JAMMING)
+        onset = min((p.since for p in self.p.values()
+                     if p.kind == JAMMING and p.level and p.since is not None), default=None)
+        conseq = {k for k in CONSEQUENCES if onset is not None and self.p[k].level
+                  and (self.p[k].since or 0.0) >= onset - 2.0}
+        spoof = max([p.level for k, p in self.p.items() if p.kind == SPOOFING and k not in conseq]
+                    or [0])
+        level = max(jam, spoof, 1 if conseq else 0)
+        if level == 0:
+            text = "normal"
+        else:
+            parts = []
+            if jam:
+                parts.append("jamming")
+            if spoof:
+                parts.append("spoofing")
+            text = (" and ".join(parts)) + (" – alarm" if level == 2 else " – suspicious")
+            text = text[0].upper() + text[1:]
+            if conseq:
+                text += "; measurements corrupted by it"
+        return {"level": level, "text": text, "jamming": jam, "spoofing": spoof,
+                "consequences": sorted(conseq)}
+
+    def state(self) -> dict:
+        z = self.traffic_light()
+        z["checks"] = [dict(p.as_dict(), consequence=k in z["consequences"])
+                       for k, p in self.p.items()]
+        z["events"] = list(self.events[-50:])
+        z["highest"] = max(p.max_level for p in self.p.values())
+        return z
+
+
+# ---------------------------------------------------------------------------
+# Search for double correlation peaks (runs in the background process)
+# ---------------------------------------------------------------------------
+def peak_job(iq: np.ndarray, start: int, fs: float, channels: Sequence[tuple],
+             ms: int = 40, margin_hz: float = 4000.0, step_hz: float = 500.0) -> dict:
+    """Correlation surface of the tracked PRNs: is there, apart from the tracked
+    signal, a second one with a different code phase?
+
+    channels: (prn, doppler_hz, code_start_sample_absolute) of the tracked satellites.
+    Returns per PRN: significance z1/z2 of main and second peak, separation in dB,
+    offset in chips and whether the tracker follows the stronger peak.
+    """
+    import time
+    from .acquisition import correlate, samples_per_ms
+    from .constants import F_CHIP
+    t0 = time.time()
+    n = samples_per_ms(fs)
+    ms = min(ms, iq.size // n)
+    if ms < 5 or not channels:
+        return {"results": [], "compute_time": 0.0}
+    dop = [d for _, d, _ in channels]
+    dopplers = np.arange(min(dop) - margin_hz, max(dop) + margin_hz + 1, step_hz)
+    prns = [p for p, _, _ in channels]
+    raw = correlate(iq[: ms * n], fs, ms, dopplers, prns, surface_prns=prns)
+    chips_per_sample = F_CHIP / fs
+    excl = int(math.ceil(1.5 / chips_per_sample))
+    out = []
+    for prn, d_trk, cs in channels:
+        F = raw["surfaces"][prn].astype(np.float64)        # [D, n]
+        mask = np.ones(n, dtype=bool)
+        cp_trk = (cs - start) % n
+        i1 = np.unravel_index(int(np.argmax(F)), F.shape)
+        for c in (i1[1], int(round(cp_trk)) % n):
+            mask[np.arange(c - excl, c + excl + 1) % n] = False
+        rest = F[:, mask]
+        mu, sigma = float(rest.mean()), float(rest.std())
+        j = np.unravel_index(int(np.argmax(rest)), rest.shape)
+        cols = np.nonzero(mask)[0]
+        i2 = (j[0], int(cols[j[1]]))
+        p1, p2 = float(F[i1]), float(F[i2])
+        # the second peak is "second" relative to the stronger of the two: tracked column
+        trk_col = int(round(cp_trk)) % n
+        di_trk = int(np.argmin(np.abs(dopplers - d_trk)))
+        dist = abs(((i1[1] - trk_col + n / 2) % n) - n / 2)
+        tracking_strongest = dist <= excl and abs(i1[0] - di_trk) <= 2
+        if not tracking_strongest:
+            # the main peak is not the tracked one: report the tracked one for comparison
+            p2 = float(F[:, max(0, trk_col - 1):trk_col + 2].max())
+            i2 = (di_trk, trk_col)
+        offset = ((i2[1] - i1[1] + n / 2) % n - n / 2) * chips_per_sample
+        out.append({
+            "prn": int(prn),
+            "z1": (p1 - mu) / sigma if sigma > 0 else 0.0,
+            "z2": (p2 - mu) / sigma if sigma > 0 else 0.0,
+            "separation_db": 10 * math.log10(max(p1 - mu, 1e-12) / max(p2 - mu, 1e-12)),
+            "offset_chips": float(offset),
+            "doppler1": float(dopplers[i1[0]]), "doppler2": float(dopplers[i2[0]]),
+            "tracking_strongest": bool(tracking_strongest),
+        })
+    return {"results": out, "compute_time": time.time() - t0, "start": start}
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def time_from_filename(path: str) -> Optional[float]:
+    """Start time from names like gps_live_20261209_182533.bin (local time) – otherwise None."""
+    import os
+    import re
+    import time
+    m = re.search(r"(\d{8})_(\d{6})", os.path.basename(path))
+    if not m:
+        return None
+    try:
+        return time.mktime(time.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S"))
+    except ValueError:
+        return None
+
+
+def example_scenario(locator: str, duration: float, fs: float = 2e6, tow: float = 300626.0,
+                     week: int = 2448, max_sats: int = 6, jammers: Sequence = (),
+                     spoofer: Optional[dict] = None, seed: int = 4, ppm: float = 0.5):
+    """Orbit-consistent scenario at `locator`, optionally with jammers and a spoofer.
+
+    spoofer: {"locator": locator of the faked position, "start_s": 0, "cn0": 48,
+              "time_offset_s": 0}. The spoofer transmits a separate, self-consistent
+    signal for every PRN – like a simulator with one antenna: all equally
+    strong, position and time chosen freely.
+    The result is for analysis as a file only – never transmit it.
+    """
+    from . import position as po
+    f = po.maidenhead_square(locator)
+    sz, rx = po.scenario_from_orbits(f["lat"], f["lon"], 75.0, tow, duration, fs=fs, week=week,
+                                     max_sats=max_sats, ppm=ppm, seed=seed)
+    sz.jammers = list(jammers)
+    if spoofer:
+        g = po.maidenhead_square(spoofer["locator"])
+        cn0 = float(spoofer.get("cn0", 48.0))
+        sp, _ = po.scenario_from_orbits(g["lat"], g["lon"], 75.0,
+                                        tow + float(spoofer.get("time_offset_s", 0.0)), duration,
+                                        fs=fs, week=week, max_sats=max_sats, ppm=ppm,
+                                        seed=seed + 1, cn0=(cn0, cn0))
+        for x in sp.sats:
+            x.start_s = float(spoofer.get("start_s", 0.0))
+        sz.sats += sp.sats
+    return sz, rx

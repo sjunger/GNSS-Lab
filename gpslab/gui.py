@@ -1,16 +1,17 @@
-"""Grafische Oberfläche von GPS-Lab (Qt/PySide6 + pyqtgraph).
+"""Graphical user interface of GPS-Lab (Qt/PySide6 + pyqtgraph).
 
-Start:  gpslab-gui   bzw.   python -m gpslab.gui
+Start:  gpslab-gui   or   python -m gpslab.gui
 
-Die Oberfläche bedient dieselben Funktionen wie die Kommandozeile:
-  Reiter "Aufnahme"         – mit dem HackRF aufnehmen (nur Empfang, gpslab aufnahme),
-                              Pegel, Clipping, Spektrum (gpslab info)
-  Reiter "Satellitensuche"  – Stufe 1, Acquisition (gpslab acq)
-  Reiter "Tracking"         – Stufe 2, Tracking (gpslab track)
-  Reiter "Navigation"       – Stufe 3, Navigationsnachricht (gpslab nav)
-  Reiter "Position"         – Stufe 4, Positionsbestimmung (gpslab pos)
-  Reiter "Live"             – Stufe 5, Live-Betrieb mit dem HackRF (gpslab live)
-Rechenintensive Schritte laufen in einem Hintergrund-Thread.
+The interface uses the same functions as the command line:
+  tab "Recording"         – record with the HackRF (receive only, gpslab record),
+                            level, clipping, spectrum (gpslab info)
+  tab "Satellite search"  – stage 1, acquisition (gpslab acq)
+  tab "Tracking"          – stage 2, tracking (gpslab track)
+  tab "Navigation"        – stage 3, navigation message (gpslab nav)
+  tab "Position"          – stage 4, position (gpslab pos)
+  tab "Live"              – stage 5, live operation with the HackRF (gpslab live)
+                            with the guard of stage 6 (gpslab guard)
+Compute-intensive steps run in a background thread.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 
@@ -29,40 +31,38 @@ try:
     from PySide6 import QtCore, QtGui, QtWidgets
     import pyqtgraph as pg
 except ImportError as e:  # pragma: no cover
-    sys.exit(f"Für die Oberfläche fehlen Pakete ({e.name}). Installation: "
-             "pip install 'gpslab[gui]'  bzw. das Installationsskript ausführen.")
+    sys.exit(f"Packages for the user interface are missing ({e.name}). Installation: "
+             "pip install 'gpslab[gui]'  or run the install script.")
 
 from . import __version__
 from . import iq as iqm
-from .acquisition import (AcqParameter, acquire, korrelation, nachsuche, samples_pro_ms,
-                          suche_gestuft)
-from .konstanten import F_CHIP, F_L1
+from .acquisition import AcqParams, acquire, correlate, refine, samples_per_ms, staged_search
+from .constants import F_CHIP, F_L1
 from . import navigation as nav
 from . import hackrf
 from . import live
 from . import position as po
-from .tracking import (MODUS_PLL, TrackParameter, lade, speichere, starts_aus_acq,
-                       verfolge_alle)
+from .tracking import MODE_PLL, TrackParams, load, save, starts_from_acq, track_all
 
-RESSOURCEN = Path(__file__).parent / "ressourcen"
-FARBEN = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2",
+RESOURCES = Path(__file__).parent / "resources"
+COLORS = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2",
           "#7f7f7f", "#bcbd22", "#17becf", "#393b79", "#637939"]
 
 pg.setConfigOptions(antialias=True, background="w", foreground="k")
 
 
 def icon() -> QtGui.QIcon:
-    p = RESSOURCEN / "gpslab.png"
+    p = RESOURCES / "gpslab.png"
     return QtGui.QIcon(str(p)) if p.exists() else QtGui.QIcon()
 
 
-# ---------------------------------------------------------------- Hintergrundarbeit
+# ---------------------------------------------------------------- background work
 
-class Arbeiter(QtCore.QThread):
-    """Führt fn(meldung) im Hintergrund aus; meldung(text) schreibt ins Protokoll."""
-    meldung = QtCore.Signal(str)
-    ergebnis = QtCore.Signal(object)
-    fehler = QtCore.Signal(str)
+class Worker(QtCore.QThread):
+    """Runs fn(message) in the background; message(text) writes to the log."""
+    message = QtCore.Signal(str)
+    result = QtCore.Signal(object)
+    error = QtCore.Signal(str)
 
     def __init__(self, fn, parent=None):
         super().__init__(parent)
@@ -70,154 +70,154 @@ class Arbeiter(QtCore.QThread):
 
     def run(self):
         try:
-            self.ergebnis.emit(self.fn(self.meldung.emit))
+            self.result.emit(self.fn(self.message.emit))
         except SystemExit as e:
-            self.fehler.emit(str(e))
-        except Exception as e:  # noqa: BLE001 – Fehler gehen an die Oberfläche
-            self.fehler.emit(f"{type(e).__name__}: {e}\n\n{traceback.format_exc()}")
+            self.error.emit(str(e))
+        except Exception as e:  # noqa: BLE001 – errors go to the user interface
+            self.error.emit(f"{type(e).__name__}: {e}\n\n{traceback.format_exc()}")
 
 
-# ---------------------------------------------------------------- Hilfs-Widgets
+# ---------------------------------------------------------------- helper widgets
 
-def _zahlfeld(wert, minimum, maximum, dezimalen=0, schritt=1.0, suffix=""):
-    if dezimalen == 0:
+def _number_field(value, minimum, maximum, decimals=0, step=1.0, suffix=""):
+    if decimals == 0:
         w = QtWidgets.QSpinBox()
         w.setRange(int(minimum), int(maximum))
-        w.setValue(int(wert))
-        w.setSingleStep(int(schritt))
+        w.setValue(int(value))
+        w.setSingleStep(int(step))
     else:
         w = QtWidgets.QDoubleSpinBox()
-        w.setDecimals(dezimalen)
+        w.setDecimals(decimals)
         w.setRange(minimum, maximum)
-        w.setValue(wert)
-        w.setSingleStep(schritt)
+        w.setValue(value)
+        w.setSingleStep(step)
     if suffix:
         w.setSuffix(" " + suffix)
     w.setKeyboardTracking(False)
     return w
 
 
-def _legende(plot):
+def _legend(plot):
     return plot.addLegend(offset=(-8, 8), brush=pg.mkBrush(255, 255, 255, 210),
                           pen=pg.mkPen("#bbb"))
 
 
-class Grafik(pg.PlotWidget):
-    """PlotWidget, das sich per Doppelklick in einem großen Fenster öffnet.
+class PlotView(pg.PlotWidget):
+    """PlotWidget that opens in a large window on double click.
 
-    Die Grafik selbst wandert in das Fenster (alle Kurven, Zoom und
-    Aktualisierungen bleiben erhalten) und kehrt beim Schließen an ihren
-    Platz zurück. Im großen Fenster sind die Schriften größer.
+    The plot itself moves into the window (all curves, zoom and updates are
+    kept) and returns to its place when the window is closed. Fonts are
+    larger in the large window.
     """
 
     def __init__(self):
         super().__init__()
-        self._gross = None
-        self.setToolTip("Doppelklick: groß anzeigen · Mausrad: zoomen · "
-                        "Rechtsklick: Ansicht zurücksetzen/exportieren")
-        self.scene().sigMouseClicked.connect(self._klick)
+        self._large = None
+        self.setToolTip("double click: enlarge · mouse wheel: zoom · "
+                        "right click: reset view/export")
+        self.scene().sigMouseClicked.connect(self._click)
 
     def sizeHint(self):
-        # fest, damit die Aufteilung nach dem Vergrößern nicht von der Szenengröße abhängt
+        # fixed, so that the layout after enlarging does not depend on the scene size
         return QtCore.QSize(400, 250)
 
-    def _klick(self, ev):
+    def _click(self, ev):
         if ev.double() and ev.button() == QtCore.Qt.LeftButton:
             ev.accept()
-            if self._gross is None:
-                self.vergroessern()
+            if self._large is None:
+                self.enlarge()
             else:
-                self._gross.close()
+                self._large.close()
 
-    def _schriften(self, faktor: Optional[float]) -> None:
-        """Schriften um faktor vergrößern; None stellt die gesicherten wieder her."""
+    def _fonts(self, factor: Optional[float]) -> None:
+        """Enlarge fonts by factor; None restores the saved ones."""
         pi = self.getPlotItem()
-        if faktor is None:
-            for name, (tick, label, auto) in self._alt["achsen"].items():
+        if factor is None:
+            for name, (tick, label, auto) in self._saved["axes"].items():
                 ax = pi.getAxis(name)
                 ax.setStyle(tickFont=tick)
                 ax.label.setFont(label)
                 ax.setStyle(autoExpandTextSpace=auto)
-            pi.titleLabel.setText(pi.titleLabel.text, size=self._alt["titel"])
+            pi.titleLabel.setText(pi.titleLabel.text, size=self._saved["title"])
             return
-        self._alt = {"achsen": {}, "titel": pi.titleLabel.opts.get("size", "10pt")}
+        self._saved = {"axes": {}, "title": pi.titleLabel.opts.get("size", "10pt")}
         for name in ("left", "bottom", "right", "top"):
             ax = pi.getAxis(name)
-            self._alt["achsen"][name] = (ax.style.get("tickFont"), QtGui.QFont(ax.label.font()),
+            self._saved["axes"][name] = (ax.style.get("tickFont"), QtGui.QFont(ax.label.font()),
                                          ax.style.get("autoExpandTextSpace", True))
             f = QtGui.QFont(ax.style.get("tickFont") or self.font())
-            f.setPointSizeF(f.pointSizeF() * faktor)
+            f.setPointSizeF(f.pointSizeF() * factor)
             ax.setStyle(tickFont=f)
             lf = QtGui.QFont(ax.label.font())
-            lf.setPointSizeF(lf.pointSizeF() * faktor)
+            lf.setPointSizeF(lf.pointSizeF() * factor)
             ax.label.setFont(lf)
-        pi.titleLabel.setText(pi.titleLabel.text, size=f"{10 * faktor:.0f}pt")
+        pi.titleLabel.setText(pi.titleLabel.text, size=f"{10 * factor:.0f}pt")
 
-    def vergroessern(self) -> None:
-        eltern = self.parentWidget()
-        platzhalter = QtWidgets.QLabel("vergrößert – Fenster schließen oder doppelklicken")
-        platzhalter.setAlignment(QtCore.Qt.AlignCenter)
-        if isinstance(eltern, QtWidgets.QSplitter):
-            index = eltern.indexOf(self)
-            eltern.replaceWidget(index, platzhalter)
+    def enlarge(self) -> None:
+        parent = self.parentWidget()
+        placeholder = QtWidgets.QLabel("enlarged – close the window or double click")
+        placeholder.setAlignment(QtCore.Qt.AlignCenter)
+        if isinstance(parent, QtWidgets.QSplitter):
+            index = parent.indexOf(self)
+            parent.replaceWidget(index, placeholder)
 
-            def zurueck():
-                eltern.replaceWidget(eltern.indexOf(platzhalter), self)
-        elif eltern is not None and eltern.layout() is not None:
-            lay = eltern.layout()
-            lay.replaceWidget(self, platzhalter)
+            def back():
+                parent.replaceWidget(parent.indexOf(placeholder), self)
+        elif parent is not None and parent.layout() is not None:
+            lay = parent.layout()
+            lay.replaceWidget(self, placeholder)
 
-            def zurueck():
-                lay.replaceWidget(platzhalter, self)
+            def back():
+                lay.replaceWidget(placeholder, self)
         else:
             return
         dlg = QtWidgets.QDialog(self.window())
-        dlg.setWindowTitle("GPS-Lab – " + (self.getPlotItem().titleLabel.text or "Grafik"))
+        dlg.setWindowTitle("GPS-Lab – " + (self.getPlotItem().titleLabel.text or "Plot"))
         dlg.setAttribute(QtCore.Qt.WA_DeleteOnClose)
         v = QtWidgets.QVBoxLayout(dlg)
         v.addWidget(self)
-        hinweis = QtWidgets.QLabel("Doppelklick oder Esc schließt · Mausrad zoomt · "
-                                   "Rechtsklick → „View All“ setzt zurück, „Export…“ speichert")
-        v.addWidget(hinweis)
-        self._schriften(1.5)
+        hint = QtWidgets.QLabel("double click or Esc closes · mouse wheel zooms · "
+                                "right click → “View All” resets, “Export…” saves")
+        v.addWidget(hint)
+        self._fonts(1.5)
         vb = self.getPlotItem().getViewBox()
-        kopplung = vb.linkedView(vb.XAxis)
-        if kopplung is not None:
-            self.setXLink(None)               # eigene Achse, solange vergrößert
+        link = vb.linkedView(vb.XAxis)
+        if link is not None:
+            self.setXLink(None)               # own axis while enlarged
         self.show()
 
-        def geschlossen(*_):
-            self._schriften(None)
+        def closed(*_):
+            self._fonts(None)
             self.setParent(None)
-            zurueck()
-            platzhalter.deleteLater()
+            back()
+            placeholder.deleteLater()
             self.show()
-            self._gross = None
-            if kopplung is not None:
-                self.setXLink(kopplung)
+            self._large = None
+            if link is not None:
+                self.setXLink(link)
             else:
                 self.getPlotItem().autoRange()
 
-        dlg.finished.connect(geschlossen)
-        self._gross = dlg
-        bild = QtGui.QGuiApplication.primaryScreen().availableGeometry()
-        dlg.resize(int(bild.width() * 0.85), int(bild.height() * 0.85))
+        dlg.finished.connect(closed)
+        self._large = dlg
+        screen = QtGui.QGuiApplication.primaryScreen().availableGeometry()
+        dlg.resize(int(screen.width() * 0.85), int(screen.height() * 0.85))
         dlg.show()
         QtCore.QTimer.singleShot(0, self.getPlotItem().autoRange)
 
 
-def _plot(titel, x="", y=""):
-    w = Grafik()
-    w.setTitle(titel, size="10pt")
+def _plot(title, x="", y=""):
+    w = PlotView()
+    w.setTitle(title, size="10pt")
     w.setLabel("bottom", x)
     w.setLabel("left", y)
     w.showGrid(x=True, y=True, alpha=0.25)
     return w
 
 
-def _tabelle(spalten):
-    t = QtWidgets.QTableWidget(0, len(spalten))
-    t.setHorizontalHeaderLabels(spalten)
+def _table(columns):
+    t = QtWidgets.QTableWidget(0, len(columns))
+    t.setHorizontalHeaderLabels(columns)
     t.verticalHeader().setVisible(False)
     t.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
     t.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
@@ -228,14 +228,14 @@ def _tabelle(spalten):
     return t
 
 
-def _zelle(text, ausrichtung=QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter):
+def _cell(text, alignment=QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter):
     it = QtWidgets.QTableWidgetItem(str(text))
-    it.setTextAlignment(ausrichtung)
+    it.setTextAlignment(alignment)
     return it
 
 
-def _himmel(hp, sats: dict):
-    """Himmelsansicht: sats = {PRN: (Azimut, Elevation, Farbe)}; Mitte = Zenit."""
+def _sky(hp, sats: dict):
+    """Sky view: sats = {PRN: (azimuth, elevation, colour)}; centre = zenith."""
     hp.clear()
     w = np.linspace(0, 2 * np.pi, 181)
     for r in (30, 60, 90):
@@ -243,104 +243,106 @@ def _himmel(hp, sats: dict):
     for a in range(0, 360, 45):
         hp.plot([0, 90 * np.sin(np.radians(a))], [0, 90 * np.cos(np.radians(a))],
                 pen=pg.mkPen("#ddd"))
-    for txt, x, y in (("N", 0, 98), ("O", 98, 0), ("S", 0, -98), ("W", -98, 0)):
+    for txt, x, y in (("N", 0, 98), ("E", 98, 0), ("S", 0, -98), ("W", -98, 0)):
         t = pg.TextItem(txt, color="#555", anchor=(0.5, 0.5))
         t.setPos(x, y)
         hp.addItem(t)
-    for p, (az, el, farbe) in sats.items():
+    for p, (az, el, color) in sats.items():
         r = 90 - max(el, 0.0)
         x, y = r * np.sin(np.radians(az)), r * np.cos(np.radians(az))
-        hp.plot([x], [y], pen=None, symbol="o", symbolSize=24, symbolBrush=farbe, symbolPen=None)
+        hp.plot([x], [y], pen=None, symbol="o", symbolSize=24, symbolBrush=color, symbolPen=None)
         t = pg.TextItem(str(p), color="w", anchor=(0.5, 0.5))
         t.setPos(x, y)
         hp.addItem(t)
     hp.setRange(xRange=(-105, 105), yRange=(-105, 105))
 
 
-def _dunkel() -> bool:
-    """Läuft die Oberfläche im dunklen Erscheinungsbild?"""
+def _dark() -> bool:
+    """Is the user interface running in dark mode?"""
     app = QtWidgets.QApplication.instance()
     if app is None:
         return False
     return app.palette().color(QtGui.QPalette.Window).lightness() < 128
 
 
-# Zeilenfarben je Zustand: (Hintergrund, Schrift) für hell und dunkel
-_ZEILEN = {
-    "ok":     (("#dff3df", "#000000"), ("#1e4a2a", "#e8f5ea")),
-    "teil":   (("#fff6cc", "#000000"), ("#4d4318", "#fbf3d0")),
-    "fehler": (("#fde9d6", "#000000"), ("#5a3020", "#fbe6dc")),
+# row colours per state: (background, text) for light and dark
+_ROWS = {
+    "ok":      (("#dff3df", "#000000"), ("#1e4a2a", "#e8f5ea")),
+    "partial": (("#fff6cc", "#000000"), ("#4d4318", "#fbf3d0")),
+    "error":   (("#fde9d6", "#000000"), ("#5a3020", "#fbe6dc")),
 }
-_TEXT = {"gruen": ("#1a7f37", "#5fd07a"), "rot": ("#c0392b", "#ff7b6e"),
-         "grau": ("#555555", "#a8a8a8"), "orange": ("#b26a00", "#ffb347")}
+_TEXT = {"green": ("#1a7f37", "#5fd07a"), "red": ("#c0392b", "#ff7b6e"),
+         "grey": ("#555555", "#a8a8a8"), "orange": ("#b26a00", "#ffb347")}
 
 
-def _farbe(name: str) -> str:
-    """Textfarbe (gruen, rot, grau, orange), passend zum hellen oder dunklen Erscheinungsbild."""
-    return _TEXT[name][1 if _dunkel() else 0]
+def _color(name: str) -> str:
+    """Text colour (green, red, grey, orange), matching light or dark mode."""
+    return _TEXT[name][1 if _dark() else 0]
 
 
-def _markiere(it, zustand: str) -> None:
-    """Färbt eine Tabellenzelle (ok, teil, fehler) – lesbar in hell und dunkel."""
-    hg, vg = _ZEILEN[zustand][1 if _dunkel() else 0]
-    it.setBackground(QtGui.QColor(hg))
-    it.setForeground(QtGui.QColor(vg))
+def _mark(it, state: str) -> None:
+    """Colours a table cell (ok, partial, error) – readable in light and dark mode."""
+    bg, fg = _ROWS[state][1 if _dark() else 0]
+    it.setBackground(QtGui.QColor(bg))
+    it.setForeground(QtGui.QColor(fg))
 
 
-def _hinweis(text):
+def _note(text):
     lbl = QtWidgets.QLabel(text)
     lbl.setWordWrap(True)
-    lbl.setStyleSheet(f"color: {_farbe('grau')};")
+    lbl.setStyleSheet(f"color: {_color('grey')};")
     return lbl
 
 
-# ---------------------------------------------------------------- Reiter: Aufnahme
+# ---------------------------------------------------------------- tab: recording
 
-class AufnahmeReiter(QtWidgets.QWidget):
-    def __init__(self, haupt):
+class RecordTab(QtWidgets.QWidget):
+    def __init__(self, main):
         super().__init__()
-        self.haupt = haupt
+        self.main = main
         self.proc = None
         lay = QtWidgets.QVBoxLayout(self)
-        lay.addWidget(self._aufnahme_box())
-        oben = QtWidgets.QHBoxLayout()
-        self.knopf = QtWidgets.QPushButton("Aufnahme analysieren")
-        self.knopf.clicked.connect(self.start)
-        oben.addWidget(self.knopf)
-        oben.addWidget(_hinweis("Prüft Pegel, Übersteuerung (Clipping), DC-Anteil und Spektrum. "
-                                "Für GNSS ist ein Pegel von etwa −35 … −15 dBFS gut."))
-        lay.addLayout(oben)
+        lay.addWidget(self._record_box())
+        top = QtWidgets.QHBoxLayout()
+        self.button = QtWidgets.QPushButton("Analyse recording")
+        self.button.clicked.connect(self.start)
+        top.addWidget(self.button)
+        top.addWidget(_note("Checks level, overload (clipping), DC component and spectrum. "
+                            "For GNSS a level of about −35 … −15 dBFS is good."))
+        lay.addLayout(top)
         self.text = QtWidgets.QLabel("–")
         self.text.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         self.text.setWordWrap(True)
         lay.addWidget(self.text)
         plots = QtWidgets.QHBoxLayout()
-        self.p_spek = _plot("Spektrum (gemittelt)", "Frequenz relativ zur Mitte [MHz]", "dB")
-        self.p_pegel = _plot("Pegelverlauf", "Zeit [s]", "Pegel [dBFS]")
-        plots.addWidget(self.p_spek)
-        plots.addWidget(self.p_pegel)
+        self.p_spec = _plot("Spectrum (averaged)", "frequency relative to centre [MHz]", "dB")
+        self.p_level = _plot("Level over time", "time [s]", "level [dBFS]")
+        plots.addWidget(self.p_spec)
+        plots.addWidget(self.p_level)
         lay.addLayout(plots, 1)
 
-    # ---- Aufnahme mit dem HackRF (nur Empfang)
-    def _aufnahme_box(self):
-        einst = self.haupt.einst
-        box = QtWidgets.QGroupBox("Mit dem HackRF aufnehmen – nur Empfang (hackrf_transfer -r)")
+    # ---- recording with the HackRF (receive only)
+    def _record_box(self):
+        settings = self.main.settings
+        box = QtWidgets.QGroupBox("Record with the HackRF – receive only (hackrf_transfer -r)")
         h = QtWidgets.QHBoxLayout(box)
-        self.a_dauer = _zahlfeld(float(einst.value("aufnahme/dauer", 60)), 1, 3600, 0, 10, "s")
-        self.a_lna = QtWidgets.QComboBox()
-        self.a_lna.addItems([str(v) for v in hackrf.LNA_STUFEN])
-        self.a_lna.setCurrentText(str(einst.value("aufnahme/lna", 32)))
-        self.a_vga = QtWidgets.QComboBox()
-        self.a_vga.addItems([str(v) for v in hackrf.VGA_STUFEN])
-        self.a_vga.setCurrentText(str(einst.value("aufnahme/vga", 30)))
-        self.a_amp = QtWidgets.QCheckBox("Vorverstärker (+14 dB)")
-        self.a_amp.setChecked(str(einst.value("aufnahme/amp", "false")) == "true")
-        self.a_bias = QtWidgets.QCheckBox("Antennenspeisung 3,3 V")
-        self.a_bias.setChecked(str(einst.value("aufnahme/bias", "true")) == "true")
-        self.a_bias.setToolTip("Bias-Tee für eine aktive GPS-Antenne")
-        for name, w, tip in (("Dauer", self.a_dauer, "für Ephemeriden mindestens 40 s, besser 60 s"),
-                             ("LNA [dB]", self.a_lna, "ZF-Verstärkung, 0–40 dB"),
-                             ("VGA [dB]", self.a_vga, "Basisband-Verstärkung, 0–62 dB")):
+        self.r_duration = _number_field(float(settings.value("record/duration", 60)), 1, 3600, 0,
+                                        10, "s")
+        self.r_lna = QtWidgets.QComboBox()
+        self.r_lna.addItems([str(v) for v in hackrf.LNA_STEPS])
+        self.r_lna.setCurrentText(str(settings.value("record/lna", 32)))
+        self.r_vga = QtWidgets.QComboBox()
+        self.r_vga.addItems([str(v) for v in hackrf.VGA_STEPS])
+        self.r_vga.setCurrentText(str(settings.value("record/vga", 30)))
+        self.r_amp = QtWidgets.QCheckBox("Preamplifier (+14 dB)")
+        self.r_amp.setChecked(str(settings.value("record/amp", "false")) == "true")
+        self.r_bias = QtWidgets.QCheckBox("Antenna power 3.3 V")
+        self.r_bias.setChecked(str(settings.value("record/bias", "true")) == "true")
+        self.r_bias.setToolTip("bias tee for an active GPS antenna")
+        for name, w, tip in (("Duration", self.r_duration,
+                              "for ephemerides at least 40 s, better 60 s"),
+                             ("LNA [dB]", self.r_lna, "IF gain, 0–40 dB"),
+                             ("VGA [dB]", self.r_vga, "baseband gain, 0–62 dB")):
             v = QtWidgets.QVBoxLayout()
             lbl = QtWidgets.QLabel(name)
             lbl.setToolTip(tip)
@@ -349,227 +351,227 @@ class AufnahmeReiter(QtWidgets.QWidget):
             v.addWidget(w)
             h.addLayout(v)
         v = QtWidgets.QVBoxLayout()
-        v.addWidget(self.a_amp)
-        v.addWidget(self.a_bias)
+        v.addWidget(self.r_amp)
+        v.addWidget(self.r_bias)
         h.addLayout(v)
         v = QtWidgets.QVBoxLayout()
-        self.a_status = QtWidgets.QLabel("Abtastrate und Mitte kommen aus der Zeile oben. "
-                                         "Ziel: −35 … −15 dBFS ohne Clipping.")
-        self.a_status.setWordWrap(True)
-        self.a_status.setStyleSheet(f"color: {_farbe('grau')};")
-        self.a_fortschritt = QtWidgets.QProgressBar()
-        self.a_fortschritt.setRange(0, 1000)
-        self.a_fortschritt.setTextVisible(False)
-        v.addWidget(self.a_status)
-        v.addWidget(self.a_fortschritt)
+        self.r_status = QtWidgets.QLabel("Sample rate and centre come from the row above. "
+                                         "Target: −35 … −15 dBFS without clipping.")
+        self.r_status.setWordWrap(True)
+        self.r_status.setStyleSheet(f"color: {_color('grey')};")
+        self.r_progress = QtWidgets.QProgressBar()
+        self.r_progress.setRange(0, 1000)
+        self.r_progress.setTextVisible(False)
+        v.addWidget(self.r_status)
+        v.addWidget(self.r_progress)
         h.addLayout(v, 1)
-        self.a_knopf = QtWidgets.QPushButton("Aufnahme starten …")
-        self.a_knopf.setMinimumWidth(170)
-        self.a_knopf.clicked.connect(self.aufnahme_knopf)
-        h.addWidget(self.a_knopf)
+        self.r_button = QtWidgets.QPushButton("Start recording …")
+        self.r_button.setMinimumWidth(170)
+        self.r_button.clicked.connect(self.record_button)
+        h.addWidget(self.r_button)
         return box
 
-    def aufnahme_parameter(self):
-        return hackrf.AufnahmeParameter(
-            dauer=self.a_dauer.value(), fs=self.haupt.fs.value() * 1e6,
-            fc=self.haupt.fc.value() * 1e6, lna=int(self.a_lna.currentText()),
-            vga=int(self.a_vga.currentText()), verstaerker=self.a_amp.isChecked(),
-            antennenspeisung=self.a_bias.isChecked())
+    def record_params(self):
+        return hackrf.RecordParams(
+            duration=self.r_duration.value(), fs=self.main.fs.value() * 1e6,
+            fc=self.main.fc.value() * 1e6, lna=int(self.r_lna.currentText()),
+            vga=int(self.r_vga.currentText()), amp=self.r_amp.isChecked(),
+            antenna_power=self.r_bias.isChecked())
 
-    def aufnahme_knopf(self):
+    def record_button(self):
         if self.proc is not None:
-            self.stoppe_aufnahme()
+            self.stop_recording()
             return
-        prog = hackrf.finde_programm()
+        prog = hackrf.find_program()
         if prog is None:
-            QtWidgets.QMessageBox.warning(self, "hackrf_transfer fehlt", hackrf.INSTALLATIONSHINWEIS)
+            QtWidgets.QMessageBox.warning(self, "hackrf_transfer missing", hackrf.INSTALL_HINT)
             return
-        par = self.aufnahme_parameter()
-        pfad, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self, "Aufnahme speichern unter",
-            str(self.haupt.vorschlag(f"gps_l1_{int(par.dauer)}s.bin")), "IQ-Aufnahmen (*.bin)")
-        if pfad:
-            self.starte_aufnahme(pfad, par, prog)
+        par = self.record_params()
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save recording as",
+            str(self.main.suggest(f"gps_l1_{int(par.duration)}s.bin")), "IQ recordings (*.bin)")
+        if path:
+            self.start_recording(path, par, prog)
 
-    def starte_aufnahme(self, pfad, par, prog):
+    def start_recording(self, path, par, prog):
         try:
-            b = hackrf.befehl(pfad, par, prog)       # prüft: nur Empfang
+            b = hackrf.command(path, par, prog)       # checks: receive only
         except ValueError as e:
-            QtWidgets.QMessageBox.warning(self, "Aufnahme", str(e))
+            QtWidgets.QMessageBox.warning(self, "Recording", str(e))
             return
-        einst = self.haupt.einst
-        einst.setValue("aufnahme/dauer", par.dauer)
-        einst.setValue("aufnahme/lna", par.lna)
-        einst.setValue("aufnahme/vga", par.vga)
-        einst.setValue("aufnahme/amp", "true" if par.verstaerker else "false")
-        einst.setValue("aufnahme/bias", "true" if par.antennenspeisung else "false")
-        self.a_pfad, self.a_par = pfad, par
-        self.a_pegel_t, self.a_pegel = [], []
-        self.a_puffer = ""
-        self.a_abgebrochen = False
-        self.p_pegel.clear()
-        self.haupt.log("Aufnahme (nur Empfang): " + " ".join(b))
+        settings = self.main.settings
+        settings.setValue("record/duration", par.duration)
+        settings.setValue("record/lna", par.lna)
+        settings.setValue("record/vga", par.vga)
+        settings.setValue("record/amp", "true" if par.amp else "false")
+        settings.setValue("record/bias", "true" if par.antenna_power else "false")
+        self.r_path, self.r_par = path, par
+        self.r_level_t, self.r_level = [], []
+        self.r_buffer = ""
+        self.r_cancelled = False
+        self.p_level.clear()
+        self.main.log("Recording (receive only): " + " ".join(b))
         self.proc = QtCore.QProcess(self)
         self.proc.setProcessChannelMode(QtCore.QProcess.MergedChannels)
-        self.proc.readyReadStandardOutput.connect(self._aufnahme_ausgabe)
-        self.proc.finished.connect(self._aufnahme_ende)
-        self.proc.errorOccurred.connect(self._aufnahme_fehler)
-        self.a_knopf.setText("Stopp")
-        self.a_fortschritt.setValue(0)
-        self.a_status.setText("Starte hackrf_transfer …")
+        self.proc.readyReadStandardOutput.connect(self._record_output)
+        self.proc.finished.connect(self._record_finished)
+        self.proc.errorOccurred.connect(self._record_error)
+        self.r_button.setText("Stop")
+        self.r_progress.setValue(0)
+        self.r_status.setText("Starting hackrf_transfer …")
         self.proc.start(b[0], b[1:])
 
-    def stoppe_aufnahme(self):
+    def stop_recording(self):
         if self.proc is not None and self.proc.state() != QtCore.QProcess.NotRunning:
-            self.a_abgebrochen = True
+            self.r_cancelled = True
             self.proc.terminate()
             if not self.proc.waitForFinished(3000):
                 self.proc.kill()
 
-    def _aufnahme_ausgabe(self):
-        self.a_puffer += bytes(self.proc.readAllStandardOutput()).decode(errors="replace")
-        *zeilen, self.a_puffer = self.a_puffer.replace("\r", "\n").split("\n")
-        for z in zeilen:
+    def _record_output(self):
+        self.r_buffer += bytes(self.proc.readAllStandardOutput()).decode(errors="replace")
+        *lines, self.r_buffer = self.r_buffer.replace("\r", "\n").split("\n")
+        for z in lines:
             z = z.strip()
             if not z:
                 continue
-            w = hackrf.werte_aus_zeile(z)
+            w = hackrf.parse_status_line(z)
             if "dbfs" in w:
                 try:
-                    groesse = os.path.getsize(self.a_pfad)
+                    size = os.path.getsize(self.r_path)
                 except OSError:
-                    groesse = 0
-                t = groesse / 2 / self.a_par.fs
-                self.a_pegel_t.append(t)
-                self.a_pegel.append(w["dbfs"])
-                self.a_fortschritt.setValue(int(1000 * min(1.0, groesse / self.a_par.bytes)))
-                self.a_status.setText(f"Aufnahme läuft: {t:.0f} / {self.a_par.dauer:.0f} s · "
-                                      f"Pegel {w['dbfs']:.1f} dBFS")
-                self.p_pegel.clear()
-                self.p_pegel.plot(self.a_pegel_t, self.a_pegel, pen=pg.mkPen("#d62728", width=2),
+                    size = 0
+                t = size / 2 / self.r_par.fs
+                self.r_level_t.append(t)
+                self.r_level.append(w["dbfs"])
+                self.r_progress.setValue(int(1000 * min(1.0, size / self.r_par.bytes)))
+                self.r_status.setText(f"Recording: {t:.0f} / {self.r_par.duration:.0f} s · "
+                                      f"level {w['dbfs']:.1f} dBFS")
+                self.p_level.clear()
+                self.p_level.plot(self.r_level_t, self.r_level, pen=pg.mkPen("#d62728", width=2),
                                   symbol="o", symbolSize=5)
             elif not z.startswith("call ") and "MB" not in z:
-                self.haupt.log("  " + z)
+                self.main.log("  " + z)
 
-    def _aufnahme_fehler(self, fehler):
-        if fehler == QtCore.QProcess.FailedToStart:
-            self.haupt.log("hackrf_transfer konnte nicht gestartet werden.")
-            self._aufraeumen()
+    def _record_error(self, error):
+        if error == QtCore.QProcess.FailedToStart:
+            self.main.log("hackrf_transfer could not be started.")
+            self._clean_up()
 
-    def _aufnahme_ende(self, code, _status):
-        pfad = self.a_pfad
+    def _record_finished(self, code, _status):
+        path = self.r_path
         try:
-            n = os.path.getsize(pfad) // 2
+            n = os.path.getsize(path) // 2
         except OSError:
             n = 0
-        self._aufraeumen()
-        dauer = n / self.a_par.fs
-        if self.a_abgebrochen:
-            self.a_status.setText(f"Abgebrochen nach {dauer:.1f} s – {pfad}")
+        self._clean_up()
+        duration = n / self.r_par.fs
+        if self.r_cancelled:
+            self.r_status.setText(f"Cancelled after {duration:.1f} s – {path}")
         elif code != 0 or n == 0:
-            self.a_status.setText(f"hackrf_transfer meldet Fehler {code}. HackRF angeschlossen, "
-                                  "PortaPack im HackRF-Modus?")
-            self.haupt.log(f"Aufnahme fehlgeschlagen (Code {code}).")
+            self.r_status.setText(f"hackrf_transfer reports error {code}. HackRF connected, "
+                                  "PortaPack in HackRF mode?")
+            self.main.log(f"Recording failed (code {code}).")
             return
         else:
-            self.a_status.setText(f"Fertig: {dauer:.1f} s in {pfad}")
-            self.a_fortschritt.setValue(1000)
-        self.haupt.log(f"Aufnahme gespeichert: {pfad} ({dauer:.1f} s)")
+            self.r_status.setText(f"Done: {duration:.1f} s in {path}")
+            self.r_progress.setValue(1000)
+        self.main.log(f"Recording saved: {path} ({duration:.1f} s)")
         if n:
-            self.haupt.format.setCurrentText("int8")
-            self.haupt.datei.setText(pfad)
-            self.haupt.datei_geaendert()
+            self.main.format.setCurrentText("int8")
+            self.main.file.setText(path)
+            self.main.file_changed()
             self.start()
 
-    def _aufraeumen(self):
+    def _clean_up(self):
         if self.proc is not None:
             self.proc.deleteLater()
         self.proc = None
-        self.a_knopf.setText("Aufnahme starten …")
+        self.r_button.setText("Start recording …")
 
-    # ---- Analyse einer vorhandenen Aufnahme
+    # ---- analysis of an existing recording
     def start(self):
-        e = self.haupt.eingabe()
+        e = self.main.input()
         if not e:
             return
 
-        def arbeit(meldung):
-            n_total = iqm.anzahl_samples(e["datei"], e["format"])
-            abschnitt = int(e["fs"] * 0.5)
-            zeiten, pegel, clip = [], [], 0.0
-            erste = None
-            for pos in range(0, n_total, abschnitt):
-                n = min(abschnitt, n_total - pos)
-                st = iqm.statistik(iqm.read_iq(e["datei"], e["format"], pos, n), e["format"])
-                zeiten.append(pos / e["fs"])
-                pegel.append(st.dbfs)
-                clip = max(clip, st.clipping_anteil)
-                erste = erste or st
+        def job(message):
+            n_total = iqm.sample_count(e["file"], e["format"])
+            section = int(e["fs"] * 0.5)
+            times, levels, clip = [], [], 0.0
+            first = None
+            for pos in range(0, n_total, section):
+                n = min(section, n_total - pos)
+                st = iqm.stats(iqm.read_iq(e["file"], e["format"], pos, n), e["format"])
+                times.append(pos / e["fs"])
+                levels.append(st.dbfs)
+                clip = max(clip, st.clipping_fraction)
+                first = first or st
             n = min(n_total, int(e["fs"] * 0.5))
-            freq, psd = iqm.spektrum(iqm.read_iq(e["datei"], e["format"], 0, n), e["fs"])
-            return dict(n_total=n_total, zeiten=zeiten, pegel=pegel, clip=clip, erste=erste,
+            freq, psd = iqm.spectrum(iqm.read_iq(e["file"], e["format"], 0, n), e["fs"])
+            return dict(n_total=n_total, times=times, levels=levels, clip=clip, first=first,
                         freq=freq, psd=psd)
 
-        self.haupt.starte("Analysiere Aufnahme …", arbeit, self.zeige, [self.knopf])
+        self.main.run_job("Analysing recording …", job, self.show_result, [self.button])
 
-    def zeige(self, r):
-        e = self.haupt.eingabe()
-        st = r["erste"]
-        dauer = r["n_total"] / e["fs"]
-        bewertung = []
-        if max(r["pegel"]) > -10:
-            bewertung.append("Pegel hoch – Übersteuerung möglich, Verstärkung senken.")
-        if min(r["pegel"]) < -40:
-            bewertung.append("Pegel sehr niedrig – Verstärkung erhöhen.")
+    def show_result(self, r):
+        e = self.main.input()
+        st = r["first"]
+        duration = r["n_total"] / e["fs"]
+        verdict = []
+        if max(r["levels"]) > -10:
+            verdict.append("Level high – overload possible, reduce gain.")
+        if min(r["levels"]) < -40:
+            verdict.append("Level very low – increase gain.")
         if r["clip"] > 1e-4:
-            bewertung.append("Clipping erkannt – Verstärkung senken.")
-        if not bewertung:
-            bewertung.append("Pegel in Ordnung.")
+            verdict.append("Clipping detected – reduce gain.")
+        if not verdict:
+            verdict.append("Level fine.")
         self.text.setText(
-            f"<b>Länge:</b> {r['n_total']:,} Samples = {dauer:.2f} s &nbsp;&nbsp; "
-            f"<b>Pegel:</b> {min(r['pegel']):.1f} … {max(r['pegel']):.1f} dBFS "
+            f"<b>Length:</b> {r['n_total']:,} samples = {duration:.2f} s &nbsp;&nbsp; "
+            f"<b>Level:</b> {min(r['levels']):.1f} … {max(r['levels']):.1f} dBFS "
             f"(RMS {st.rms:.2f} LSB) &nbsp;&nbsp; <b>Clipping:</b> {100*r['clip']:.3f} % "
             f"&nbsp;&nbsp; <b>DC:</b> {st.dc.real:+.2f}{st.dc.imag:+.2f}j LSB &nbsp;&nbsp; "
-            f"<b>I/Q:</b> {st.iq_amplitude_db:+.2f} dB, {st.iq_phase_grad:+.2f}°<br>"
-            f"<b>Bewertung:</b> {' '.join(bewertung)}".replace(",", "."))
-        self.p_spek.clear()
-        self.p_spek.plot(r["freq"] / 1e6, r["psd"], pen=pg.mkPen("#1f77b4", width=1))
-        self.p_pegel.clear()
-        self.p_pegel.plot(r["zeiten"], r["pegel"], pen=pg.mkPen("#1f77b4", width=2),
+            f"<b>I/Q:</b> {st.iq_amplitude_db:+.2f} dB, {st.iq_phase_deg:+.2f}°<br>"
+            f"<b>Assessment:</b> {' '.join(verdict)}")
+        self.p_spec.clear()
+        self.p_spec.plot(r["freq"] / 1e6, r["psd"], pen=pg.mkPen("#1f77b4", width=1))
+        self.p_level.clear()
+        self.p_level.plot(r["times"], r["levels"], pen=pg.mkPen("#1f77b4", width=2),
                           symbol="o", symbolSize=5)
-        self.haupt.log(f"Aufnahme: {dauer:.2f} s, Pegel {np.mean(r['pegel']):.1f} dBFS, "
-                       f"Clipping {100*r['clip']:.3f} %")
+        self.main.log(f"Recording: {duration:.2f} s, level {np.mean(r['levels']):.1f} dBFS, "
+                      f"clipping {100*r['clip']:.3f} %")
 
 
-# ---------------------------------------------------------------- Reiter: Satellitensuche
+# ---------------------------------------------------------------- tab: satellite search
 
-class AcqReiter(QtWidgets.QWidget):
-    SPALTEN = ["PRN", "Status", "Signifikanz", "Peak/Neben", "C/N0 [dB-Hz]",
-               "Doppler [Hz]", "Sat-Doppler [Hz]", "Codephase [Chips]", "Hinweis"]
+class AcqTab(QtWidgets.QWidget):
+    COLUMNS = ["PRN", "Status", "Significance", "Peak/side", "C/N0 [dB-Hz]",
+               "Doppler [Hz]", "Sat Doppler [Hz]", "Code phase [chips]", "Note"]
 
-    def __init__(self, haupt):
+    def __init__(self, main):
         super().__init__()
-        self.haupt = haupt
-        self.erg = None
+        self.main = main
+        self.res = None
         self.iq = None
         lay = QtWidgets.QVBoxLayout(self)
 
         form = QtWidgets.QHBoxLayout()
-        self.ms = _zahlfeld(20, 1, 1000, suffix="ms")
-        self.doppler = _zahlfeld(10, 1, 50, suffix="kHz")
-        self.step = _zahlfeld(250, 25, 1000, schritt=25, suffix="Hz")
-        self.skip = _zahlfeld(100, 0, 100000, schritt=100, suffix="ms")
-        self.schwelle = _zahlfeld(2.0, 1.1, 20, 1, 0.1)
-        self.signif = _zahlfeld(10.0, 3, 100, 1, 0.5, "σ")
-        self.nachsuche = _zahlfeld(400, 0, 2000, schritt=50, suffix="ms")
+        self.ms = _number_field(20, 1, 1000, suffix="ms")
+        self.doppler = _number_field(10, 1, 50, suffix="kHz")
+        self.step = _number_field(250, 25, 1000, step=25, suffix="Hz")
+        self.skip = _number_field(100, 0, 100000, step=100, suffix="ms")
+        self.threshold = _number_field(2.0, 1.1, 20, 1, 0.1)
+        self.signif = _number_field(10.0, 3, 100, 1, 0.5, "σ")
+        self.refine = _number_field(400, 0, 2000, step=50, suffix="ms")
         for name, w, tip in (
-                ("Integration", self.ms, "nichtkohärent summierte 1-ms-Blöcke"),
-                ("Doppler ±", self.doppler, "Suchbereich; mit TCXO 10 kHz, ohne TCXO 40 kHz"),
-                ("Schritt", self.step, "Doppler-Schrittweite"),
-                ("Start nach", self.skip, "Anfang überspringen (Einschwingen)"),
-                ("Peak/Neben ≥", self.schwelle, "Erkennungsschwelle 1"),
-                ("Signifikanz ≥", self.signif, "Erkennungsschwelle 2 (σ über Rauschen)"),
-                ("Nachsuche", self.nachsuche, "zweiter, empfindlicher Durchgang (0 = aus)")):
+                ("Integration", self.ms, "non-coherently summed 1 ms blocks"),
+                ("Doppler ±", self.doppler, "search range; with TCXO 10 kHz, without TCXO 40 kHz"),
+                ("Step", self.step, "Doppler step"),
+                ("Start after", self.skip, "skip the beginning (settling)"),
+                ("Peak/side ≥", self.threshold, "detection threshold 1"),
+                ("Significance ≥", self.signif, "detection threshold 2 (σ above noise)"),
+                ("Refinement", self.refine, "second, more sensitive pass (0 = off)")):
             box = QtWidgets.QVBoxLayout()
             lbl = QtWidgets.QLabel(name)
             lbl.setToolTip(tip)
@@ -577,193 +579,194 @@ class AcqReiter(QtWidgets.QWidget):
             box.addWidget(lbl)
             box.addWidget(w)
             form.addLayout(box)
-        self.knopf = QtWidgets.QPushButton("Satelliten suchen")
-        self.knopf.setDefault(True)
-        self.knopf.clicked.connect(self.start)
-        self.speichern = QtWidgets.QPushButton("Ergebnis speichern …")
-        self.speichern.setEnabled(False)
-        self.speichern.clicked.connect(self.speichere)
-        knoepfe = QtWidgets.QVBoxLayout()
-        knoepfe.addWidget(self.knopf)
-        knoepfe.addWidget(self.speichern)
+        self.button = QtWidgets.QPushButton("Search satellites")
+        self.button.setDefault(True)
+        self.button.clicked.connect(self.start)
+        self.save_button = QtWidgets.QPushButton("Save result …")
+        self.save_button.setEnabled(False)
+        self.save_button.clicked.connect(self.save)
+        buttons = QtWidgets.QVBoxLayout()
+        buttons.addWidget(self.button)
+        buttons.addWidget(self.save_button)
         form.addStretch(1)
-        form.addLayout(knoepfe)
+        form.addLayout(buttons)
         lay.addLayout(form)
 
-        self.zusammen = QtWidgets.QLabel("Noch keine Suche durchgeführt.")
-        self.zusammen.setWordWrap(True)
-        lay.addWidget(self.zusammen)
+        self.summary = QtWidgets.QLabel("No search run yet.")
+        self.summary.setWordWrap(True)
+        lay.addWidget(self.summary)
 
         split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
-        oben = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
-        self.p_balken = _plot("Signifikanz je Satellit (grün = gefunden)", "PRN", "σ über Rauschen")
-        self.tab = _tabelle(self.SPALTEN)
-        self.tab.itemSelectionChanged.connect(self.auswahl)
-        oben.addWidget(self.p_balken)
-        oben.addWidget(self.tab)
-        oben.setSizes([500, 700])
-        unten = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
-        self.p_flaeche = _plot("Korrelationsfläche (Satellit in der Tabelle wählen)",
-                               "Codephase [Chips]", "Doppler [kHz]")
-        self.bild = pg.ImageItem()
-        self.bild.setColorMap(pg.colormap.get("viridis"))
-        self.p_flaeche.addItem(self.bild)
-        self.p_profil = _plot("Doppler-Profil", "Doppler [kHz]", "Peak / Median")
-        unten.addWidget(self.p_flaeche)
-        unten.addWidget(self.p_profil)
-        split.addWidget(oben)
-        split.addWidget(unten)
+        top = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        self.p_bars = _plot("Significance per satellite (green = found)", "PRN", "σ above noise")
+        self.tab = _table(self.COLUMNS)
+        self.tab.itemSelectionChanged.connect(self.selection)
+        top.addWidget(self.p_bars)
+        top.addWidget(self.tab)
+        top.setSizes([500, 700])
+        bottom = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        self.p_surface = _plot("Correlation surface (choose a satellite in the table)",
+                               "code phase [chips]", "Doppler [kHz]")
+        self.image = pg.ImageItem()
+        self.image.setColorMap(pg.colormap.get("viridis"))
+        self.p_surface.addItem(self.image)
+        self.p_profile = _plot("Doppler profile", "Doppler [kHz]", "peak / median")
+        bottom.addWidget(self.p_surface)
+        bottom.addWidget(self.p_profile)
+        split.addWidget(top)
+        split.addWidget(bottom)
         lay.addWidget(split, 1)
 
-    def parameter(self, e):
-        return AcqParameter(fs=e["fs"], ms=self.ms.value(), doppler_max=self.doppler.value() * 1000,
-                            doppler_step=self.step.value(), schwelle=self.schwelle.value(),
-                            z_schwelle=self.signif.value(),
-                            doppler_mitte=F_L1 - e["fc"])
+    def params(self, e):
+        return AcqParams(fs=e["fs"], ms=self.ms.value(), doppler_max=self.doppler.value() * 1000,
+                         doppler_step=self.step.value(), threshold=self.threshold.value(),
+                         z_threshold=self.signif.value(),
+                         doppler_center=F_L1 - e["fc"])
 
     def start(self):
-        e = self.haupt.eingabe()
+        e = self.main.input()
         if not e:
             return
-        par = self.parameter(e)
-        nach = self.nachsuche.value()
+        par = self.params(e)
+        ref_ms = self.refine.value()
         skip = self.skip.value()
 
-        def arbeit(meldung):
-            n = samples_pro_ms(e["fs"])
-            ms_lesen = max(par.ms, nach)
+        def job(message):
+            n = samples_per_ms(e["fs"])
+            ms_read = max(par.ms, ref_ms)
             start = int(round(skip * e["fs"] / 1000))
-            meldung(f"Suche PRN 1–32, Doppler ±{par.doppler_max/1000:g} kHz, {par.ms} ms …")
-            iq = iqm.read_iq(e["datei"], e["format"], start, ms_lesen * n, remove_dc=True)
-            erg = acquire(iq, par, start_sample=start)
-            meldung(f"  fertig in {erg.rechenzeit:.1f} s, gefunden: "
-                    f"{', '.join(str(k.prn) for k in erg.gefunden()) or 'keine'}")
-            if nach:
-                if erg.versatz_sicher:
-                    meldung(f"Nachsuche mit {nach} ms …")
-                    neu = nachsuche(erg, iq, nach)
-                    meldung(f"  neu gefunden: {', '.join(map(str, neu)) or 'keine'}")
+            message(f"Searching PRN 1–32, Doppler ±{par.doppler_max/1000:g} kHz, {par.ms} ms …")
+            iq = iqm.read_iq(e["file"], e["format"], start, ms_read * n, remove_dc=True)
+            res = acquire(iq, par, start_sample=start)
+            message(f"  done in {res.compute_time:.1f} s, found: "
+                    f"{', '.join(str(k.prn) for k in res.found()) or 'none'}")
+            if ref_ms:
+                if res.offset_reliable:
+                    message(f"Refinement with {ref_ms} ms …")
+                    new = refine(res, iq, ref_ms)
+                    message(f"  newly found: {', '.join(map(str, new)) or 'none'}")
                 else:
-                    meldung("Nachsuche übersprungen (Versatz unsicher, < 3 Satelliten).")
-            return erg, iq, e["datei"]
+                    message("Refinement skipped (offset uncertain, < 3 satellites).")
+            return res, iq, e["file"]
 
-        self.haupt.starte("Satellitensuche …", arbeit, self.zeige, [self.knopf])
+        self.main.run_job("Satellite search …", job, self.show_result, [self.button])
 
-    def zeige(self, r):
-        self.erg, self.iq, datei = r
-        erg = self.erg
-        self.speichern.setEnabled(True)
-        self.haupt.acq_dict = erg.als_dict()
-        self.haupt.acq_dict["_datei"] = datei
-        gef = erg.gefunden()
-        txt = f"<b>Gefunden: {len(gef)} Satelliten</b> ({', '.join(str(k.prn) for k in gef)})"
-        if erg.versatz_hz is not None:
-            txt += (f" &nbsp;·&nbsp; Frequenzversatz {erg.versatz_hz:+.0f} Hz ≈ "
-                    f"{erg.versatz_ppm:+.2f} ppm" + ("" if erg.versatz_sicher else " (unsicher)"))
-        for h in erg.hinweise:
-            txt += f"<br>Hinweis: {h}"
-        self.zusammen.setText(txt)
-        # Balken
-        self.p_balken.clear()
-        kan = sorted(erg.kanaele, key=lambda k: k.prn)
-        farben = [pg.mkBrush("#2ca02c" if k.ok else ("#ff7f0e" if k.gefunden else "#9a9a9a"))
-                  for k in kan]
-        self.p_balken.addItem(pg.BarGraphItem(x=[k.prn for k in kan], height=[k.signifikanz for k in kan],
-                                              width=0.7, brushes=farben, pens=[None] * len(kan)))
-        self.p_balken.addItem(pg.InfiniteLine(pos=erg.parameter.z_schwelle, angle=0,
-                                              pen=pg.mkPen("r", style=QtCore.Qt.DashLine)))
-        self.p_balken.getAxis("bottom").setTicks([[(p, str(p)) for p in range(1, 33, 2)]])
-        # Tabelle
+    def show_result(self, r):
+        self.res, self.iq, path = r
+        res = self.res
+        self.save_button.setEnabled(True)
+        self.main.acq_dict = res.as_dict()
+        self.main.acq_dict["_file"] = path
+        found = res.found()
+        txt = f"<b>Found: {len(found)} satellites</b> ({', '.join(str(k.prn) for k in found)})"
+        if res.offset_hz is not None:
+            txt += (f" &nbsp;·&nbsp; frequency offset {res.offset_hz:+.0f} Hz ≈ "
+                    f"{res.offset_ppm:+.2f} ppm" + ("" if res.offset_reliable else " (uncertain)"))
+        for h in res.notes:
+            txt += f"<br>Note: {h}"
+        self.summary.setText(txt)
+        # bars
+        self.p_bars.clear()
+        chans = sorted(res.channels, key=lambda k: k.prn)
+        brushes = [pg.mkBrush("#2ca02c" if k.ok else ("#ff7f0e" if k.detected else "#9a9a9a"))
+                   for k in chans]
+        self.p_bars.addItem(pg.BarGraphItem(x=[k.prn for k in chans],
+                                            height=[k.significance for k in chans],
+                                            width=0.7, brushes=brushes, pens=[None] * len(chans)))
+        self.p_bars.addItem(pg.InfiniteLine(pos=res.params.z_threshold, angle=0,
+                                            pen=pg.mkPen("r", style=QtCore.Qt.DashLine)))
+        self.p_bars.getAxis("bottom").setTicks([[(p, str(p)) for p in range(1, 33, 2)]])
+        # table
         self.tab.setRowCount(0)
-        for k in sorted(erg.kanaele, key=lambda k: -k.signifikanz):
+        for k in sorted(res.channels, key=lambda k: -k.significance):
             r = self.tab.rowCount()
             self.tab.insertRow(r)
-            werte = [k.prn, k.status + (" (Nachsuche)" if k.nachsuche else ""),
-                     f"{k.signifikanz:.1f}", f"{k.ratio:.2f}",
-                     f"{k.cn0_dbhz:.1f}" if k.gefunden else "–", f"{k.doppler:+.0f}",
-                     f"{k.sat_doppler:+.0f}" if k.sat_doppler is not None else "–",
-                     f"{k.code_phase_chips:.2f}", k.hinweis]
-            for c, w in enumerate(werte):
-                it = _zelle(w, QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter if c in (1, 8)
-                            else QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+            values = [k.prn, k.status + (" (refined)" if k.refined else ""),
+                      f"{k.significance:.1f}", f"{k.ratio:.2f}",
+                      f"{k.cn0_dbhz:.1f}" if k.detected else "–", f"{k.doppler:+.0f}",
+                      f"{k.sat_doppler:+.0f}" if k.sat_doppler is not None else "–",
+                      f"{k.code_phase_chips:.2f}", k.note]
+            for c, w in enumerate(values):
+                it = _cell(w, QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter if c in (1, 8)
+                           else QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
                 if k.ok:
-                    _markiere(it, "ok")
-                elif k.gefunden:
-                    _markiere(it, "fehler")
+                    _mark(it, "ok")
+                elif k.detected:
+                    _mark(it, "error")
                 self.tab.setItem(r, c, it)
         if self.tab.rowCount():
             self.tab.selectRow(0)
 
-    def auswahl(self):
-        if self.erg is None or not self.tab.selectedItems():
+    def selection(self):
+        if self.res is None or not self.tab.selectedItems():
             return
         prn = int(self.tab.item(self.tab.currentRow(), 0).text())
-        par = self.erg.parameter
-        k = self.erg.kanal(prn)
-        # Fläche nur für diesen Satelliten nachrechnen (schnell, spart Speicher)
+        par = self.res.params
+        k = self.res.channel(prn)
+        # recompute the surface only for this satellite (fast, saves memory)
         ms = par.ms
         d = par.dopplers()
-        roh = korrelation(self.iq, par.fs, ms, d, [prn], par.code_doppler, [prn])
-        s = roh["flaechen"][prn]
+        raw = correlate(self.iq, par.fs, ms, d, [prn], par.code_doppler, [prn])
+        s = raw["surfaces"][prn]
         n = s.shape[1]
         g = max(1, n // 512)
         m = (n // g) * g
-        s_kl = s[:, :m].reshape(s.shape[0], -1, g).max(axis=2)
-        db = 10 * np.log10(s_kl / np.mean(s))
-        self.bild.setImage(db.T, levels=(0, max(3.0, float(db.max()))))
+        s_small = s[:, :m].reshape(s.shape[0], -1, g).max(axis=2)
+        db = 10 * np.log10(s_small / np.mean(s))
+        self.image.setImage(db.T, levels=(0, max(3.0, float(db.max()))))
         chips = m * F_CHIP / par.fs
-        self.bild.setRect(QtCore.QRectF(0, d[0] / 1000, chips, (d[-1] - d[0]) / 1000))
-        self.p_flaeche.setTitle(f"Korrelationsfläche PRN {prn} [dB über Mittel]", size="10pt")
-        prof = roh["profil"][0]
-        self.p_profil.clear()
-        self.p_profil.plot(d / 1000, prof / np.median(prof), pen=pg.mkPen("#1f77b4", width=1.5),
-                           symbol="o", symbolSize=4)
-        self.p_profil.addItem(pg.InfiniteLine(pos=k.doppler / 1000, angle=90,
-                                              pen=pg.mkPen("r", style=QtCore.Qt.DotLine)))
-        if self.erg.versatz_hz is not None:
-            self.p_profil.addItem(pg.InfiniteLine(pos=self.erg.versatz_hz / 1000, angle=90,
-                                                  pen=pg.mkPen("#777", style=QtCore.Qt.DashLine)))
-        self.p_profil.setTitle(f"PRN {prn}: Doppler-Profil, Peak {k.doppler:+.0f} Hz "
-                               "(grau: geschätzter Versatz)", size="10pt")
+        self.image.setRect(QtCore.QRectF(0, d[0] / 1000, chips, (d[-1] - d[0]) / 1000))
+        self.p_surface.setTitle(f"Correlation surface PRN {prn} [dB above mean]", size="10pt")
+        prof = raw["profile"][0]
+        self.p_profile.clear()
+        self.p_profile.plot(d / 1000, prof / np.median(prof), pen=pg.mkPen("#1f77b4", width=1.5),
+                            symbol="o", symbolSize=4)
+        self.p_profile.addItem(pg.InfiniteLine(pos=k.doppler / 1000, angle=90,
+                                               pen=pg.mkPen("r", style=QtCore.Qt.DotLine)))
+        if self.res.offset_hz is not None:
+            self.p_profile.addItem(pg.InfiniteLine(pos=self.res.offset_hz / 1000, angle=90,
+                                                   pen=pg.mkPen("#777", style=QtCore.Qt.DashLine)))
+        self.p_profile.setTitle(f"PRN {prn}: Doppler profile, peak {k.doppler:+.0f} Hz "
+                                "(grey: estimated offset)", size="10pt")
 
-    def speichere(self):
-        if self.erg is None:
+    def save(self):
+        if self.res is None:
             return
-        pfad, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self, "Acquisition-Ergebnis speichern", str(self.haupt.vorschlag("acq.json")),
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save acquisition result", str(self.main.suggest("acq.json")),
             "JSON (*.json)")
-        if pfad:
-            with open(pfad, "w", encoding="utf-8") as fh:
-                json.dump(self.erg.als_dict(), fh, indent=2, ensure_ascii=False)
-            self.haupt.log(f"Gespeichert: {pfad}")
+        if path:
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(self.res.as_dict(), fh, indent=2, ensure_ascii=False)
+            self.main.log(f"Saved: {path}")
 
 
-# ---------------------------------------------------------------- Reiter: Tracking
+# ---------------------------------------------------------------- tab: tracking
 
-class TrackReiter(QtWidgets.QWidget):
-    SPALTEN = ["PRN", "Status", "Dauer [s]", "Bitgrenze", "PLL ab [s]", "C/N0 [dB-Hz]",
+class TrackTab(QtWidgets.QWidget):
+    COLUMNS = ["PRN", "Status", "Duration [s]", "Bit boundary", "PLL from [s]", "C/N0 [dB-Hz]",
                "Lock [%]", "Doppler [Hz]", "Rate [Hz/s]"]
 
-    def __init__(self, haupt):
+    def __init__(self, main):
         super().__init__()
-        self.haupt = haupt
-        self.spuren = []
+        self.main = main
+        self.tracks = []
         self.par = None
-        self.quelle = ""
+        self.source = ""
         lay = QtWidgets.QVBoxLayout(self)
         form = QtWidgets.QHBoxLayout()
-        self.dauer = _zahlfeld(0, 0, 36000, 1, 1, "s")
-        self.dauer.setSpecialValueText("alles")
-        self.koh = QtWidgets.QComboBox()
-        self.koh.addItems(["1", "2", "4", "5", "10", "20"])
-        self.koh.setCurrentText("10")
-        self.bn_pll = _zahlfeld(8.0, 1, 50, 1, 1, "Hz")
-        self.bn_dll = _zahlfeld(0.5, 0.05, 10, 2, 0.1, "Hz")
+        self.duration = _number_field(0, 0, 36000, 1, 1, "s")
+        self.duration.setSpecialValueText("all")
+        self.coh = QtWidgets.QComboBox()
+        self.coh.addItems(["1", "2", "4", "5", "10", "20"])
+        self.coh.setCurrentText("10")
+        self.bn_pll = _number_field(8.0, 1, 50, 1, 1, "Hz")
+        self.bn_dll = _number_field(0.5, 0.05, 10, 2, 0.1, "Hz")
         for name, w, tip in (
-                ("Dauer", self.dauer, "verfolgte Zeit ab Start (0 = bis Dateiende)"),
-                ("kohärent [ms]", self.koh, "Integration der PLL innerhalb eines Bits"),
-                ("PLL-Bandbreite", self.bn_pll, "kleiner = ruhiger, größer = folgt schneller"),
-                ("DLL-Bandbreite", self.bn_dll, "Code-Regelschleife (trägergestützt)")):
+                ("Duration", self.duration, "tracked time from the start (0 = to end of file)"),
+                ("coherent [ms]", self.coh, "integration of the PLL within one bit"),
+                ("PLL bandwidth", self.bn_pll, "smaller = quieter, larger = follows faster"),
+                ("DLL bandwidth", self.bn_dll, "code loop (carrier-aided)")):
             box = QtWidgets.QVBoxLayout()
             lbl = QtWidgets.QLabel(name)
             lbl.setToolTip(tip)
@@ -771,325 +774,329 @@ class TrackReiter(QtWidgets.QWidget):
             box.addWidget(lbl)
             box.addWidget(w)
             form.addLayout(box)
-        form.addWidget(_hinweis("Startwerte kommen aus der Satellitensuche (wird bei Bedarf "
-                                "automatisch ausgeführt). Kanäle laufen parallel auf allen Kernen."), 1)
-        self.knopf = QtWidgets.QPushButton("Satelliten verfolgen")
-        self.knopf.clicked.connect(self.start)
-        self.laden = QtWidgets.QPushButton("Spuren laden …")
-        self.laden.clicked.connect(self.lade_npz)
-        self.speichern = QtWidgets.QPushButton("Spuren speichern …")
-        self.speichern.setEnabled(False)
-        self.speichern.clicked.connect(self.speichere)
-        knoepfe = QtWidgets.QGridLayout()
-        knoepfe.addWidget(self.knopf, 0, 0, 1, 2)
-        knoepfe.addWidget(self.laden, 1, 0)
-        knoepfe.addWidget(self.speichern, 1, 1)
-        form.addLayout(knoepfe)
+        form.addWidget(_note("Start values come from the satellite search (run automatically "
+                             "if needed). Channels run in parallel on all cores."), 1)
+        self.button = QtWidgets.QPushButton("Track satellites")
+        self.button.clicked.connect(self.start)
+        self.load_button = QtWidgets.QPushButton("Load tracks …")
+        self.load_button.clicked.connect(self.load_npz)
+        self.save_button = QtWidgets.QPushButton("Save tracks …")
+        self.save_button.setEnabled(False)
+        self.save_button.clicked.connect(self.save)
+        buttons = QtWidgets.QGridLayout()
+        buttons.addWidget(self.button, 0, 0, 1, 2)
+        buttons.addWidget(self.load_button, 1, 0)
+        buttons.addWidget(self.save_button, 1, 1)
+        form.addLayout(buttons)
         lay.addLayout(form)
 
-        self.tab = _tabelle(self.SPALTEN)
+        self.tab = _table(self.COLUMNS)
         self.tab.setMaximumHeight(170)
-        self.tab.itemSelectionChanged.connect(self.zeige_kanal)
+        self.tab.itemSelectionChanged.connect(self.show_channel)
         lay.addWidget(self.tab)
 
-        self.unterreiter = QtWidgets.QTabWidget()
-        # Übersicht
-        ueb = QtWidgets.QWidget()
-        g = QtWidgets.QGridLayout(ueb)
-        self.p_bits = _plot("Prompt I, 20 ms gemittelt (Vorzeichen = Navigationsbits)", "Zeit [s]")
-        self.p_cn0 = _plot("Signalstärke", "Zeit [s]", "C/N0 [dB-Hz]")
-        self.p_dopp = _plot("Doppler relativ zum Mittelwert", "Zeit [s]", "Hz")
-        self.p_lock = _plot("PLL-Lock-Indikator (1 = eingerastet)", "Zeit [s]", "cos 2Δφ")
-        _legende(self.p_cn0)
+        self.subtabs = QtWidgets.QTabWidget()
+        # overview
+        ovw = QtWidgets.QWidget()
+        g = QtWidgets.QGridLayout(ovw)
+        self.p_bits = _plot("Prompt I, 20 ms average (sign = navigation bits)", "time [s]")
+        self.p_cn0 = _plot("Signal strength", "time [s]", "C/N0 [dB-Hz]")
+        self.p_dopp = _plot("Doppler relative to the mean", "time [s]", "Hz")
+        self.p_lock = _plot("PLL lock indicator (1 = locked)", "time [s]", "cos 2Δφ")
+        _legend(self.p_cn0)
         for i, p in enumerate((self.p_bits, self.p_cn0, self.p_dopp, self.p_lock)):
             g.addWidget(p, i // 2, i % 2)
         for p in (self.p_cn0, self.p_dopp, self.p_lock):
             p.setXLink(self.p_bits)
-        self.unterreiter.addTab(ueb, "Übersicht")
-        # Kanal
-        kan = QtWidgets.QWidget()
-        g2 = QtWidgets.QGridLayout(kan)
+        self.subtabs.addTab(ovw, "Overview")
+        # channel
+        chan = QtWidgets.QWidget()
+        g2 = QtWidgets.QGridLayout(chan)
         self.p_iq = _plot("Prompt I/Q", "I", "Q")
         self.p_iq.setAspectLocked(True)
-        self.p_iqzeit = _plot("Prompt I und Q über die Zeit (kohärente Summen)", "Zeit [s]")
-        self.p_epl = _plot("|Early|, |Prompt|, |Late| (50 ms gemittelt)", "Zeit [s]")
-        self.p_disk = _plot("Diskriminatoren: DLL [Chips], PLL [Zyklen]", "Zeit [s]")
-        _legende(self.p_epl)
-        _legende(self.p_disk)
-        _legende(self.p_iqzeit)
-        for i, p in enumerate((self.p_iq, self.p_iqzeit, self.p_epl, self.p_disk)):
+        self.p_iqtime = _plot("Prompt I and Q over time (coherent sums)", "time [s]")
+        self.p_epl = _plot("|Early|, |Prompt|, |Late| (50 ms average)", "time [s]")
+        self.p_disc = _plot("Discriminators: DLL [chips], PLL [cycles]", "time [s]")
+        _legend(self.p_epl)
+        _legend(self.p_disc)
+        _legend(self.p_iqtime)
+        for i, p in enumerate((self.p_iq, self.p_iqtime, self.p_epl, self.p_disc)):
             g2.addWidget(p, i // 2, i % 2)
-        self.p_epl.setXLink(self.p_iqzeit)
-        self.p_disk.setXLink(self.p_iqzeit)
-        self.unterreiter.addTab(kan, "Kanal (in der Tabelle wählen)")
-        lay.addWidget(self.unterreiter, 1)
+        self.p_epl.setXLink(self.p_iqtime)
+        self.p_disc.setXLink(self.p_iqtime)
+        self.subtabs.addTab(chan, "Channel (choose in the table)")
+        lay.addWidget(self.subtabs, 1)
 
-    def parameter(self, e):
-        return TrackParameter(fs=e["fs"], fmt=e["format"],
-                              dauer=self.dauer.value() or None, koh_ms=int(self.koh.currentText()),
-                              bn_pll=self.bn_pll.value(), bn_dll=self.bn_dll.value())
+    def params(self, e):
+        return TrackParams(fs=e["fs"], fmt=e["format"],
+                           duration=self.duration.value() or None,
+                           coh_ms=int(self.coh.currentText()),
+                           bn_pll=self.bn_pll.value(), bn_dll=self.bn_dll.value())
 
-    def start(self, danach=None):
-        e = self.haupt.eingabe()
+    def start(self, then=None):
+        e = self.main.input()
         if not e:
             return
-        self._danach = danach
-        par = self.parameter(e)
-        acq = self.haupt.acq_dict
-        acq_reiter = self.haupt.acq_reiter
-        acq_par = acq_reiter.parameter(e)
-        nach = acq_reiter.nachsuche.value()
-        skip = acq_reiter.skip.value()
-        datei = e["datei"]
-        if acq is not None and acq.get("_datei") != datei:
+        self._then = then
+        par = self.params(e)
+        acq = self.main.acq_dict
+        acq_tab = self.main.acq_tab
+        acq_par = acq_tab.params(e)
+        ref_ms = acq_tab.refine.value()
+        skip = acq_tab.skip.value()
+        path = e["file"]
+        if acq is not None and acq.get("_file") != path:
             acq = None
 
-        def arbeit(meldung):
+        def job(message):
             nonlocal acq
-            erg_acq = None
+            acq_res = None
             if acq is None:
-                meldung("Keine Satellitensuche für diese Datei – führe sie zuerst aus …")
-                erg_acq, iq = suche_gestuft(datei, e["format"], acq_par, skip_ms=skip,
-                                            nachsuche_ms=nach, meldung=meldung)
-                acq = erg_acq.als_dict()
-                erg_acq = (erg_acq, iq, datei)
-            starts = starts_aus_acq(acq)
+                message("No satellite search for this file – running it first …")
+                acq_res, iq = staged_search(path, e["format"], acq_par, skip_ms=skip,
+                                            refine_ms=ref_ms, report=message)
+                acq = acq_res.as_dict()
+                acq_res = (acq_res, iq, path)
+            starts = starts_from_acq(acq)
             if not starts:
-                raise SystemExit("Keine Satelliten gefunden – nichts zu verfolgen.")
-            meldung(f"Verfolge PRN {', '.join(str(s.prn) for s in starts)} …")
-            spuren = verfolge_alle(datei, starts, par, fortschritt=lambda sp: meldung(
-                f"  PRN {sp.prn:2d}: {len(sp)} ms in {sp.rechenzeit:.1f} s – {sp.status}"))
-            return spuren, erg_acq
+                raise SystemExit("No satellites found – nothing to track.")
+            message(f"Tracking PRN {', '.join(str(s.prn) for s in starts)} …")
+            tracks = track_all(path, starts, par, progress=lambda tr: message(
+                f"  PRN {tr.prn:2d}: {len(tr)} ms in {tr.compute_time:.1f} s – {tr.status}"))
+            return tracks, acq_res
 
-        self.haupt.starte("Tracking …", arbeit, self.fertig, [self.knopf, self.laden])
+        self.main.run_job("Tracking …", job, self.done, [self.button, self.load_button])
         self.par = par
 
-    def fertig(self, r):
-        spuren, erg_acq = r
-        if erg_acq is not None:
-            self.haupt.acq_reiter.zeige(erg_acq)
-        self.quelle = (self.haupt.eingabe(stumm=True) or {}).get("datei", "")
-        self.zeige(spuren)
-        danach, self._danach = getattr(self, "_danach", None), None
-        if danach:
-            danach()
+    def done(self, r):
+        tracks, acq_res = r
+        if acq_res is not None:
+            self.main.acq_tab.show_result(acq_res)
+        self.source = (self.main.input(quiet=True) or {}).get("file", "")
+        self.show_tracks(tracks)
+        then, self._then = getattr(self, "_then", None), None
+        if then:
+            then()
 
-    def zeige(self, spuren):
-        self.spuren = spuren
-        self.speichern.setEnabled(bool(spuren))
+    def show_tracks(self, tracks):
+        self.tracks = tracks
+        self.save_button.setEnabled(bool(tracks))
         self.tab.setRowCount(0)
-        for sp in spuren:
-            z = sp.zusammenfassung()
+        for tr in tracks:
+            z = tr.summary()
             r = self.tab.rowCount()
             self.tab.insertRow(r)
-            werte = [sp.prn, sp.status, f"{z.get('dauer_s', 0):.2f}",
-                     "–" if z.get("bitgrenze") is None else z["bitgrenze"],
-                     "–" if z.get("pll_ab_s") is None else f"{z['pll_ab_s']:.2f}",
-                     "–" if z.get("cn0_mittel_dbhz") is None else f"{z['cn0_mittel_dbhz']:.1f}",
-                     f"{100*z.get('lock_anteil', 0):.1f}",
-                     f"{np.median(sp.daten['f_traeger']):+.0f}" if len(sp) else "–",
-                     "–" if z.get("doppler_rate_hz_s") is None else f"{z['doppler_rate_hz_s']:+.2f}"]
-            for c, w in enumerate(werte):
-                it = _zelle(w, QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter if c == 1
-                            else QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-                ok = sp.status == "verfolgt" and z.get("lock_anteil", 0) > 0.8
-                _markiere(it, "ok" if ok else "fehler")
+            values = [tr.prn, tr.status, f"{z.get('duration_s', 0):.2f}",
+                      "–" if z.get("bit_boundary") is None else z["bit_boundary"],
+                      "–" if z.get("pll_from_s") is None else f"{z['pll_from_s']:.2f}",
+                      "–" if z.get("cn0_mean_dbhz") is None else f"{z['cn0_mean_dbhz']:.1f}",
+                      f"{100*z.get('lock_fraction', 0):.1f}",
+                      f"{np.median(tr.data['f_carrier']):+.0f}" if len(tr) else "–",
+                      "–" if z.get("doppler_rate_hz_s") is None else f"{z['doppler_rate_hz_s']:+.2f}"]
+            for c, w in enumerate(values):
+                it = _cell(w, QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter if c == 1
+                           else QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+                ok = tr.status == "tracking" and z.get("lock_fraction", 0) > 0.8
+                _mark(it, "ok" if ok else "error")
                 self.tab.setItem(r, c, it)
         for p in (self.p_bits, self.p_cn0, self.p_dopp, self.p_lock):
             p.clear()
         ticks = []
-        for i, sp in enumerate(spuren):
-            if len(sp) < 40:
+        for i, tr in enumerate(tracks):
+            if len(tr) < 40:
                 continue
-            farbe = FARBEN[i % len(FARBEN)]
-            stift = pg.mkPen(farbe, width=1.5)
-            d = sp.daten
-            t = sp.t
-            # Prompt I über 20 ms gemittelt (ab Bitgrenze), normiert und gestapelt
-            b0 = sp.bitgrenze or 0
-            nb = (len(sp) - b0) // 20
+            color = COLORS[i % len(COLORS)]
+            pen = pg.mkPen(color, width=1.5)
+            d = tr.data
+            t = tr.t
+            # prompt I averaged over 20 ms (from the bit boundary), normalised and stacked
+            b0 = tr.bit_boundary or 0
+            nb = (len(tr) - b0) // 20
             if nb > 0:
                 ib = d["ip"][b0:b0 + nb * 20].reshape(nb, 20).mean(axis=1)
                 tb = t[b0:b0 + nb * 20:20]
                 norm = np.percentile(np.abs(ib), 90) or 1.0
                 self.p_bits.plot(tb, np.clip(ib / norm, -1.5, 1.5) * 0.35 + i,
-                                 pen=pg.mkPen(farbe, width=1), stepMode=None)
-            ticks.append((i, f"PRN {sp.prn}"))
-            self.p_cn0.plot(t, d["cn0"], pen=stift, name=f"PRN {sp.prn}", connect="finite")
-            f = d["f_traeger"]
-            self.p_dopp.plot(t, f - np.median(f), pen=stift)
-            self.p_lock.plot(t, d["lock"], pen=stift, connect="finite")
+                                 pen=pg.mkPen(color, width=1), stepMode=None)
+            ticks.append((i, f"PRN {tr.prn}"))
+            self.p_cn0.plot(t, d["cn0"], pen=pen, name=f"PRN {tr.prn}", connect="finite")
+            f = d["f_carrier"]
+            self.p_dopp.plot(t, f - np.median(f), pen=pen)
+            self.p_lock.plot(t, d["lock"], pen=pen, connect="finite")
         self.p_bits.getAxis("left").setTicks([ticks])
         self.p_dopp.setYRange(-30, 30)
         self.p_lock.setYRange(-0.2, 1.05)
         if self.tab.rowCount():
             self.tab.selectRow(0)
 
-    def zeige_kanal(self):
-        if not self.spuren or not self.tab.selectedItems():
+    def show_channel(self):
+        if not self.tracks or not self.tab.selectedItems():
             return
         prn = int(self.tab.item(self.tab.currentRow(), 0).text())
-        sp = next(s for s in self.spuren if s.prn == prn)
-        if len(sp) < 2:
+        tr = next(s for s in self.tracks if s.prn == prn)
+        if len(tr) < 2:
             return
-        d, t = sp.daten, sp.t
-        for p in (self.p_iq, self.p_iqzeit, self.p_epl, self.p_disk):
+        d, t = tr.data, tr.t
+        for p in (self.p_iq, self.p_iqtime, self.p_epl, self.p_disc):
             p.clear()
-        # Kohärente Summen wie in der PLL (koh ms ab Bitgrenze), sonst 1 ms
-        koh = self.par.koh_ms if self.par else int(self.koh.currentText())
-        b0 = sp.bitgrenze if sp.bitgrenze is not None else 0
-        nb = (len(sp) - b0) // koh
-        ip = d["ip"][b0:b0 + nb * koh].reshape(nb, koh).sum(axis=1)
-        qp = d["qp"][b0:b0 + nb * koh].reshape(nb, koh).sum(axis=1)
-        tb = t[b0:b0 + nb * koh:koh]
-        pll = d["modus"][b0:b0 + nb * koh:koh] == MODUS_PLL
+        # coherent sums as in the PLL (coh ms from the bit boundary), otherwise 1 ms
+        coh = self.par.coh_ms if self.par else int(self.coh.currentText())
+        b0 = tr.bit_boundary if tr.bit_boundary is not None else 0
+        nb = (len(tr) - b0) // coh
+        ip = d["ip"][b0:b0 + nb * coh].reshape(nb, coh).sum(axis=1)
+        qp = d["qp"][b0:b0 + nb * coh].reshape(nb, coh).sum(axis=1)
+        tb = t[b0:b0 + nb * coh:coh]
+        pll = d["mode"][b0:b0 + nb * coh:coh] == MODE_PLL
         self.p_iq.plot(ip[~pll], qp[~pll], pen=None, symbol="o", symbolSize=3,
                        symbolPen=None, symbolBrush=pg.mkBrush(150, 150, 150, 80))
         self.p_iq.plot(ip[pll], qp[pll], pen=None, symbol="o", symbolSize=3,
                        symbolPen=None, symbolBrush=pg.mkBrush(31, 119, 180, 110))
-        self.p_iq.setTitle(f"PRN {prn}: Prompt I/Q als {koh}-ms-Summen – eingerastet: "
-                           "zwei Wolken auf der I-Achse", size="10pt")
-        self.p_iqzeit.plot(tb, ip, pen=pg.mkPen("#1f77b4", width=1), name="I")
-        self.p_iqzeit.plot(tb, qp, pen=pg.mkPen("#ff7f0e", width=1), name="Q")
+        self.p_iq.setTitle(f"PRN {prn}: prompt I/Q as {coh} ms sums – locked: "
+                           "two clouds on the I axis", size="10pt")
+        self.p_iqtime.plot(tb, ip, pen=pg.mkPen("#1f77b4", width=1), name="I")
+        self.p_iqtime.plot(tb, qp, pen=pg.mkPen("#ff7f0e", width=1), name="Q")
 
-        def glatt(x, n=50):
+        def smooth(x, n=50):
             return np.convolve(x, np.ones(n) / n, mode="same")
-        for (ki, kq, name, farbe) in (("ie", "qe", "Early", "#2ca02c"),
+        for (ki, kq, name, color) in (("ie", "qe", "Early", "#2ca02c"),
                                       ("ip", "qp", "Prompt", "#1f77b4"),
                                       ("il", "ql", "Late", "#d62728")):
-            self.p_epl.plot(t, glatt(np.hypot(d[ki], d[kq])), pen=pg.mkPen(farbe, width=1.5), name=name)
-        self.p_disk.plot(t, d["e_dll"], pen=pg.mkPen("#1f77b4", width=1), name="DLL", connect="finite")
-        self.p_disk.plot(t, d["e_pll"], pen=pg.mkPen("#ff7f0e", width=1), name="PLL", connect="finite")
-        self.p_disk.setYRange(-0.3, 0.3)
+            self.p_epl.plot(t, smooth(np.hypot(d[ki], d[kq])), pen=pg.mkPen(color, width=1.5),
+                            name=name)
+        self.p_disc.plot(t, d["e_dll"], pen=pg.mkPen("#1f77b4", width=1), name="DLL",
+                         connect="finite")
+        self.p_disc.plot(t, d["e_pll"], pen=pg.mkPen("#ff7f0e", width=1), name="PLL",
+                         connect="finite")
+        self.p_disc.setYRange(-0.3, 0.3)
 
-    def speichere(self):
-        if not self.spuren:
+    def save(self):
+        if not self.tracks:
             return
-        pfad, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self, "Spuren speichern", str(self.haupt.vorschlag("spur.npz")), "NumPy (*.npz)")
-        if pfad:
-            e = self.haupt.eingabe(stumm=True) or {}
-            speichere(pfad, self.spuren, self.par or TrackParameter(), e.get("datei", ""))
-            self.haupt.log(f"Gespeichert: {pfad}")
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save tracks", str(self.main.suggest("tracks.npz")), "NumPy (*.npz)")
+        if path:
+            e = self.main.input(quiet=True) or {}
+            save(path, self.tracks, self.par or TrackParams(), e.get("file", ""))
+            self.main.log(f"Saved: {path}")
 
-    def lade_npz(self):
-        pfad, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Spuren laden", str(self.haupt.vorschlag("")), "NumPy (*.npz)")
-        if pfad:
-            spuren, meta = lade(pfad)
-            self.haupt.log(f"Spuren geladen: {pfad} (Quelle {meta.get('quelle')})")
-            self.quelle = meta.get("quelle") or ""
-            self.zeige(spuren)
+    def load_npz(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Load tracks", str(self.main.suggest("")), "NumPy (*.npz)")
+        if path:
+            tracks, meta = load(path)
+            self.main.log(f"Tracks loaded: {path} (source {meta.get('source')})")
+            self.source = meta.get("source") or ""
+            self.show_tracks(tracks)
 
 
-# ---------------------------------------------------------------- Reiter: Navigation
+# ---------------------------------------------------------------- tab: navigation
 
-class NavReiter(QtWidgets.QWidget):
-    SPALTEN = ["PRN", "Status", "Bits", "Subframes", "Wörter ok", "Woche", "erste Sendezeit"]
+class NavTab(QtWidgets.QWidget):
+    COLUMNS = ["PRN", "Status", "Bits", "Subframes", "Words ok", "Week", "First transmit time"]
 
-    def __init__(self, haupt):
+    def __init__(self, main):
         super().__init__()
-        self.haupt = haupt
-        self.kanaele = []
-        self.quelle = ""
+        self.main = main
+        self.channels = []
+        self.source = ""
         lay = QtWidgets.QVBoxLayout(self)
-        kopf = QtWidgets.QHBoxLayout()
-        kopf.addWidget(_hinweis(
-            "Fasst je 20 Codeperioden zu einem Navigationsbit zusammen, sucht die Präambel "
-            "10001011, prüft die Parität jedes Worts und liest Sendezeit (TOW), Woche, "
-            "Uhrkorrektur und Ephemeriden. Eine vollständige Ephemeride (Subframe 1–3) "
-            "braucht 18 s am Stück – Aufnahmen ab etwa 40 s verwenden. Ohne Tracking-"
-            "Ergebnis wird zuerst verfolgt."), 1)
-        self.knopf = QtWidgets.QPushButton("Navigationsnachricht dekodieren")
-        self.knopf.clicked.connect(self.start)
-        self.speichern = QtWidgets.QPushButton("Ergebnis speichern …")
-        self.speichern.setEnabled(False)
-        self.speichern.clicked.connect(self.speichere)
-        kn = QtWidgets.QVBoxLayout()
-        kn.addWidget(self.knopf)
-        kn.addWidget(self.speichern)
-        kopf.addLayout(kn)
-        lay.addLayout(kopf)
+        head = QtWidgets.QHBoxLayout()
+        head.addWidget(_note(
+            "Combines 20 code periods into one navigation bit, searches for the preamble "
+            "10001011, checks the parity of every word and reads transmit time (TOW), week, "
+            "clock correction and ephemerides. A complete ephemeris (subframes 1–3) "
+            "takes 18 s in a row – use recordings of about 40 s or more. Without a tracking "
+            "result, tracking runs first."), 1)
+        self.button = QtWidgets.QPushButton("Decode navigation message")
+        self.button.clicked.connect(self.start)
+        self.save_button = QtWidgets.QPushButton("Save result …")
+        self.save_button.setEnabled(False)
+        self.save_button.clicked.connect(self.save)
+        bt = QtWidgets.QVBoxLayout()
+        bt.addWidget(self.button)
+        bt.addWidget(self.save_button)
+        head.addLayout(bt)
+        lay.addLayout(head)
 
-        self.tab = _tabelle(self.SPALTEN)
+        self.tab = _table(self.COLUMNS)
         self.tab.setMaximumHeight(170)
-        self.tab.itemSelectionChanged.connect(self.zeige_kanal)
+        self.tab.itemSelectionChanged.connect(self.show_channel)
         lay.addWidget(self.tab)
 
         split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
-        self.p_bits = _plot("Navigationsbits und erkannte Subframes "
-                            "(Farbe = Subframe 1–5, rot = Paritätsfehler)", "Zeit [s]")
+        self.p_bits = _plot("Navigation bits and detected subframes "
+                            "(colour = subframe 1–5, red = parity error)", "time [s]")
         split.addWidget(self.p_bits)
-        self.baum = QtWidgets.QTreeWidget()
-        self.baum.setHeaderLabels(["Feld", "Wert", "Einheit"])
-        self.baum.header().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
-        split.addWidget(self.baum)
+        self.tree = QtWidgets.QTreeWidget()
+        self.tree.setHeaderLabels(["Field", "Value", "Unit"])
+        self.tree.header().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        split.addWidget(self.tree)
         split.setSizes([460, 200])
         lay.addWidget(split, 1)
 
     def start(self):
-        tr = self.haupt.track_reiter
-        if not tr.spuren:
-            self.haupt.log("Noch kein Tracking für diese Datei – verfolge zuerst …")
-            tr.start(danach=self.dekodiere)
+        tt = self.main.track_tab
+        if not tt.tracks:
+            self.main.log("No tracking for this file yet – tracking first …")
+            tt.start(then=self.decode)
         else:
-            self.dekodiere()
+            self.decode()
 
-    def dekodiere(self):
-        tr = self.haupt.track_reiter
-        if not tr.spuren:
+    def decode(self):
+        tt = self.main.track_tab
+        if not tt.tracks:
             return
-        self.quelle = tr.quelle
-        self.kanaele = nav.dekodiere(tr.spuren, nav.referenz_aus_datei(self.quelle))
-        self.fs = tr.spuren[0].fs
-        for k in self.kanaele:
-            self.haupt.log(f"  PRN {k.prn:2d}: {len(k.subframes)} Subframes, "
-                           f"{k.woerter - k.paritaetsfehler}/{k.woerter} Wörter ok – {k.hinweis}")
-        self.zeige()
+        self.source = tt.source
+        self.channels = nav.decode(tt.tracks, nav.reference_from_file(self.source))
+        self.fs = tt.tracks[0].fs
+        for k in self.channels:
+            self.main.log(f"  PRN {k.prn:2d}: {len(k.subframes)} subframes, "
+                          f"{k.words - k.parity_errors}/{k.words} words ok – {k.note}")
+        self.show_result()
 
-    def zeige(self):
-        self.speichern.setEnabled(bool(self.kanaele))
+    def show_result(self):
+        self.save_button.setEnabled(bool(self.channels))
         self.tab.setRowCount(0)
-        for k in self.kanaele:
+        for k in self.channels:
             r = self.tab.rowCount()
             self.tab.insertRow(r)
-            zm = k.zeitmarke()
-            werte = [k.prn, k.hinweis, len(k.strom),
-                     " ".join(str(sf.id) + ("" if sf.ok else "*") for sf in k.subframes) or "–",
-                     f"{k.woerter - k.paritaetsfehler}/{k.woerter}" if k.woerter else "–",
-                     "–" if k.woche is None else k.woche,
-                     nav.gps_zeit_text(k.woche, zm["tow_s"]) if zm else "–"]
-            for c, w in enumerate(werte):
-                it = _zelle(w, QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter if c in (1, 3, 6)
-                            else QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-                _markiere(it, "ok" if k.ephemeride else ("teil" if k.subframes else "fehler"))
+            tm = k.time_mark()
+            values = [k.prn, k.note, len(k.stream),
+                      " ".join(str(sf.id) + ("" if sf.ok else "*") for sf in k.subframes) or "–",
+                      f"{k.words - k.parity_errors}/{k.words}" if k.words else "–",
+                      "–" if k.week is None else k.week,
+                      nav.gps_time_text(k.week, tm["tow_s"]) if tm else "–"]
+            for c, w in enumerate(values):
+                it = _cell(w, QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter if c in (1, 3, 6)
+                           else QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+                _mark(it, "ok" if k.ephemeris else ("partial" if k.subframes else "error"))
                 self.tab.setItem(r, c, it)
-        self.zeichne()
+        self.draw()
         if self.tab.rowCount():
             self.tab.selectRow(0)
 
-    def zeichne(self):
+    def draw(self):
         p = self.p_bits
         p.clear()
         ticks = []
-        sf_farben = {1: "#4c9be8", 2: "#59c07a", 3: "#e8b04c", 4: "#b07ad8", 5: "#9aa4ad"}
-        for i, k in enumerate(self.kanaele):
+        sf_colors = {1: "#4c9be8", 2: "#59c07a", 3: "#e8b04c", 4: "#b07ad8", 5: "#9aa4ad"}
+        for i, k in enumerate(self.channels):
             ticks.append((i, f"PRN {k.prn}"))
-            st = k.strom
+            st = k.stream
             if len(st) == 0:
                 continue
             t = st.sample / self.fs
             dt = 0.02
             for sf in k.subframes:
-                n = min(nav.BITS_PRO_WORT * len(sf.paritaet), len(st) - sf.bit)
-                farbe = QtGui.QColor(sf_farben[sf.id])
-                farbe.setAlpha(70)
+                n = min(nav.BITS_PER_WORD * len(sf.parity), len(st) - sf.bit)
+                color = QtGui.QColor(sf_colors[sf.id])
+                color.setAlpha(70)
                 p.addItem(pg.BarGraphItem(x0=[t[sf.bit]], width=[n * dt], y0=[i - 0.45],
-                                          height=[0.9], brush=farbe, pen=pg.mkPen(None)))
-                for w, ok in enumerate(sf.paritaet):
+                                          height=[0.9], brush=color, pen=pg.mkPen(None)))
+                for w, ok in enumerate(sf.parity):
                     if not ok:
-                        a = sf.bit + w * nav.BITS_PRO_WORT
-                        p.addItem(pg.BarGraphItem(x0=[t[a]], width=[nav.BITS_PRO_WORT * dt],
+                        a = sf.bit + w * nav.BITS_PER_WORD
+                        p.addItem(pg.BarGraphItem(x0=[t[a]], width=[nav.BITS_PER_WORD * dt],
                                                   y0=[i - 0.45], height=[0.9],
                                                   brush=pg.mkBrush(230, 60, 60, 110),
                                                   pen=pg.mkPen(None)))
@@ -1099,845 +1106,846 @@ class NavReiter(QtWidgets.QWidget):
                 txt.setFont(f)
                 txt.setPos(t[sf.bit], i + 0.45)
                 p.addItem(txt)
-            norm = np.percentile(np.abs(st.weich), 90) or 1.0
-            y = np.clip(st.weich / norm, -1.5, 1.5) * 0.22 + i - 0.05
+            norm = np.percentile(np.abs(st.soft), 90) or 1.0
+            y = np.clip(st.soft / norm, -1.5, 1.5) * 0.22 + i - 0.05
             p.plot(t, y, pen=None, symbol="o", symbolSize=3, symbolBrush="k", symbolPen=None)
         p.getAxis("left").setTicks([ticks])
-        p.setYRange(-0.5, max(1, len(self.kanaele)) - 0.5, padding=0.02)
+        p.setYRange(-0.5, max(1, len(self.channels)) - 0.5, padding=0.02)
 
-    def zeige_kanal(self):
-        self.baum.clear()
-        if not self.kanaele or not self.tab.selectedItems():
+    def show_channel(self):
+        self.tree.clear()
+        if not self.channels or not self.tab.selectedItems():
             return
         prn = int(self.tab.item(self.tab.currentRow(), 0).text())
-        k = next(x for x in self.kanaele if x.prn == prn)
-        einheiten = {n: t[4] for tab in list(nav.FELDER_SF.values()) +
-                     [nav.FELDER_IONO_UTC, nav.FELDER_SEITE] for n, t in tab.items()}
+        k = next(x for x in self.channels if x.prn == prn)
+        units = {n: t[4] for tab in list(nav.FIELDS_SF.values()) +
+                 [nav.FIELDS_IONO_UTC, nav.FIELDS_PAGE] for n, t in tab.items()}
 
-        def zeile(eltern, feld, wert="", einheit=""):
-            it = QtWidgets.QTreeWidgetItem([str(feld), str(wert), einheit])
+        def row(parent, name, value="", unit=""):
+            it = QtWidgets.QTreeWidgetItem([str(name), str(value), unit])
             it.setTextAlignment(1, QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-            (eltern.addChild(it) if eltern else self.baum.addTopLevelItem(it))
+            (parent.addChild(it) if parent else self.tree.addTopLevelItem(it))
             return it
 
-        def wert_text(v):
+        def value_text(v):
             return str(v) if isinstance(v, int) else f"{v:.12g}"
 
-        zm = k.zeitmarke()
-        if zm:
-            z = zeile(None, "Zeitmarke", f"Bit {zm['bit']} bei Sample {zm['sample']:.1f}")
-            zeile(z, "gesendet (Sekunde der Woche)", f"{zm['tow_s']:.0f}", "s")
-            zeile(z, "GPS-Zeit", nav.gps_zeit_text(k.woche, zm["tow_s"]))
+        tm = k.time_mark()
+        if tm:
+            z = row(None, "Time mark", f"bit {tm['bit']} at sample {tm['sample']:.1f}")
+            row(z, "transmitted (second of week)", f"{tm['tow_s']:.0f}", "s")
+            row(z, "GPS time", nav.gps_time_text(k.week, tm["tow_s"]))
             z.setExpanded(True)
-        if k.ephemeride:
-            e = k.ephemeride
-            z = zeile(None, "Ephemeride (vollständig)", f"IODE {e['iode']}")
+        if k.ephemeris:
+            e = k.ephemeris
+            z = row(None, "Ephemeris (complete)", f"IODE {e['iode']}")
             for name, v in e.items():
-                zeile(z, name, wert_text(v) if v is not None else "–", einheiten.get(name, ""))
-            if zm:
-                zeile(z, "Uhrkorrektur Δt_SV bei der Zeitmarke",
-                      f"{nav.uhrkorrektur(e, zm['tow_s']) * 1e6:+.3f}", "µs")
+                row(z, name, value_text(v) if v is not None else "–", units.get(name, ""))
+            if tm:
+                row(z, "clock correction Δt_SV at the time mark",
+                    f"{nav.clock_correction(e, tm['tow_s']) * 1e6:+.3f}", "µs")
             z.setExpanded(True)
         for sf in k.subframes:
-            par = "".join("✓" if x else "✗" for x in sf.paritaet)
-            z = zeile(None, f"Subframe {sf.id}", f"TOW {sf.tow_s:.0f} s · Parität {par}")
-            zeile(z, "erstes Bit", sf.bit)
-            zeile(z, "Polarität", "invertiert" if sf.invertiert else "normal")
-            for name, v in sf.felder.items():
-                zeile(z, name, wert_text(v), einheiten.get(name, ""))
+            par = "".join("✓" if x else "✗" for x in sf.parity)
+            z = row(None, f"Subframe {sf.id}", f"TOW {sf.tow_s:.0f} s · parity {par}")
+            row(z, "first bit", sf.bit)
+            row(z, "polarity", "inverted" if sf.inverted else "normal")
+            for name, v in sf.fields.items():
+                row(z, name, value_text(v), units.get(name, ""))
         if not k.subframes:
-            zeile(None, k.hinweis)
+            row(None, k.note)
 
-    def speichere(self):
-        if not self.kanaele:
+    def save(self):
+        if not self.channels:
             return
-        pfad, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self, "Navigationsdaten speichern", str(self.haupt.vorschlag("nav.json")), "JSON (*.json)")
-        if pfad:
-            with open(pfad, "w", encoding="utf-8") as fh:
-                json.dump(nav.ergebnis_dict(self.kanaele, self.quelle), fh, indent=2,
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save navigation data", str(self.main.suggest("nav.json")), "JSON (*.json)")
+        if path:
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(nav.result_dict(self.channels, self.source), fh, indent=2,
                           ensure_ascii=False)
-            self.haupt.log(f"Gespeichert: {pfad}")
+            self.main.log(f"Saved: {path}")
 
 
-# ---------------------------------------------------------------- Reiter: Position
+# ---------------------------------------------------------------- tab: position
 
-class PosReiter(QtWidgets.QWidget):
-    def __init__(self, haupt):
+class PosTab(QtWidgets.QWidget):
+    def __init__(self, main):
         super().__init__()
-        self.haupt = haupt
-        self.loesungen = []
-        self.zus = None
-        einst = haupt.einst
+        self.main = main
+        self.solutions = []
+        self.summ = None
+        settings = main.settings
         lay = QtWidgets.QVBoxLayout(self)
-        kopf = QtWidgets.QHBoxLayout()
-        self.intervall = _zahlfeld(1.0, 0.1, 10, 1, 0.5, "s")
-        self.maske = _zahlfeld(5.0, 0, 40, 0, 5, "°")
-        self.referenz = QtWidgets.QLineEdit(str(einst.value("position/referenz", "JO31jf")))
-        self.referenz.setMaximumWidth(90)
-        self.iono = QtWidgets.QCheckBox("Ionosphäre")
+        head = QtWidgets.QHBoxLayout()
+        self.interval = _number_field(1.0, 0.1, 10, 1, 0.5, "s")
+        self.mask = _number_field(5.0, 0, 40, 0, 5, "°")
+        self.reference = QtWidgets.QLineEdit(str(settings.value("position/reference", "JO31jf")))
+        self.reference.setMaximumWidth(90)
+        self.iono = QtWidgets.QCheckBox("Ionosphere")
         self.iono.setChecked(True)
-        self.tropo = QtWidgets.QCheckBox("Troposphäre")
+        self.tropo = QtWidgets.QCheckBox("Troposphere")
         self.tropo.setChecked(True)
-        for name, w, tip in (("Epochenabstand", self.intervall, "eine Lösung je Intervall"),
-                             ("Elevationsmaske", self.maske, "tiefere Satelliten verwerfen"),
-                             ("Referenz-Locator", self.referenz,
-                              "bekannter Standort für die Plausibilitätsprüfung (leer = keine)")):
+        for name, w, tip in (("Epoch interval", self.interval, "one solution per interval"),
+                             ("Elevation mask", self.mask, "reject lower satellites"),
+                             ("Reference locator", self.reference,
+                              "known location for the plausibility check (empty = none)")):
             v = QtWidgets.QVBoxLayout()
             lbl = QtWidgets.QLabel(name)
             lbl.setToolTip(tip)
             w.setToolTip(tip)
             v.addWidget(lbl)
             v.addWidget(w)
-            kopf.addLayout(v)
+            head.addLayout(v)
         v = QtWidgets.QVBoxLayout()
         v.addWidget(self.iono)
         v.addWidget(self.tropo)
-        kopf.addLayout(v)
-        kopf.addWidget(_hinweis(
-            "Pseudoentfernungen aus Tracking (Codeperioden) und Navigationsdaten (Sendezeit), "
-            "Korrekturen für Satellitenuhr, Erddrehung, Ionosphäre und Troposphäre, Lösung nach "
-            "kleinsten Quadraten. Braucht ≥ 4 Satelliten mit vollständiger Ephemeride; fehlende "
-            "Schritte laufen automatisch vorher."), 1)
-        kn = QtWidgets.QVBoxLayout()
-        self.knopf = QtWidgets.QPushButton("Position bestimmen")
-        self.knopf.clicked.connect(self.start)
-        self.speichern = QtWidgets.QPushButton("Ergebnis speichern …")
-        self.speichern.setEnabled(False)
-        self.speichern.clicked.connect(self.speichere)
-        kn.addWidget(self.knopf)
-        kn.addWidget(self.speichern)
-        kopf.addLayout(kn)
-        lay.addLayout(kopf)
+        head.addLayout(v)
+        head.addWidget(_note(
+            "Pseudoranges from tracking (code periods) and navigation data (transmit time), "
+            "corrections for satellite clock, Earth rotation, ionosphere and troposphere, "
+            "least-squares solution. Needs ≥ 4 satellites with a complete ephemeris; missing "
+            "steps run automatically first."), 1)
+        bt = QtWidgets.QVBoxLayout()
+        self.button = QtWidgets.QPushButton("Determine position")
+        self.button.clicked.connect(self.start)
+        self.save_button = QtWidgets.QPushButton("Save result …")
+        self.save_button.setEnabled(False)
+        self.save_button.clicked.connect(self.save)
+        bt.addWidget(self.button)
+        bt.addWidget(self.save_button)
+        head.addLayout(bt)
+        lay.addLayout(head)
 
         split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         self.text = QtWidgets.QLabel("–")
         self.text.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         self.text.setWordWrap(True)
         self.text.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
-        rollen = QtWidgets.QScrollArea()
-        rollen.setWidgetResizable(True)
-        rollen.setWidget(self.text)
-        split.addWidget(rollen)
-        rechts = QtWidgets.QWidget()
-        g = QtWidgets.QGridLayout(rechts)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.text)
+        split.addWidget(scroll)
+        right = QtWidgets.QWidget()
+        g = QtWidgets.QGridLayout(right)
         g.setContentsMargins(0, 0, 0, 0)
-        self.p_himmel = _plot("Himmelsansicht (Mitte = Zenit, Kreise 30°/60°)")
-        self.p_himmel.setAspectLocked(True)
-        self.p_himmel.hideAxis("bottom")
-        self.p_himmel.hideAxis("left")
-        self.p_himmel.showGrid(False, False)
-        self.p_wolke = _plot("Position je Epoche relativ zum Mittel", "Ost [m]", "Nord [m]")
-        self.p_wolke.setAspectLocked(True)
-        self.p_res = _plot("Residuen (gemessen − berechnet)", "Zeit [s]", "m")
-        _legende(self.p_res)
-        g.addWidget(self.p_himmel, 0, 0)
-        g.addWidget(self.p_wolke, 0, 1)
+        self.p_sky = _plot("Sky view (centre = zenith, circles 30°/60°)")
+        self.p_sky.setAspectLocked(True)
+        self.p_sky.hideAxis("bottom")
+        self.p_sky.hideAxis("left")
+        self.p_sky.showGrid(False, False)
+        self.p_cloud = _plot("Position per epoch relative to the mean", "east [m]", "north [m]")
+        self.p_cloud.setAspectLocked(True)
+        self.p_res = _plot("Residuals (measured − computed)", "time [s]", "m")
+        _legend(self.p_res)
+        g.addWidget(self.p_sky, 0, 0)
+        g.addWidget(self.p_cloud, 0, 1)
         g.addWidget(self.p_res, 1, 0, 1, 2)
         g.setRowStretch(0, 3)
         g.setRowStretch(1, 2)
-        split.addWidget(rechts)
+        split.addWidget(right)
         split.setSizes([480, 900])
         lay.addWidget(split, 1)
 
     def start(self):
-        tr, nr = self.haupt.track_reiter, self.haupt.nav_reiter
-        if nr.kanaele and tr.spuren and nr.quelle == tr.quelle:
-            self.rechne()
-        elif tr.spuren:
-            nr.dekodiere()
-            self.rechne()
+        tt, nt = self.main.track_tab, self.main.nav_tab
+        if nt.channels and tt.tracks and nt.source == tt.source:
+            self.compute()
+        elif tt.tracks:
+            nt.decode()
+            self.compute()
         else:
-            self.haupt.log("Noch kein Tracking für diese Datei – suche und verfolge zuerst …")
-            tr.start(danach=lambda: (nr.dekodiere(), self.rechne()))
+            self.main.log("No tracking for this file yet – searching and tracking first …")
+            tt.start(then=lambda: (nt.decode(), self.compute()))
 
-    def rechne(self):
-        tr, nr = self.haupt.track_reiter, self.haupt.nav_reiter
-        if not tr.spuren or not nr.kanaele:
+    def compute(self):
+        tt, nt = self.main.track_tab, self.main.nav_tab
+        if not tt.tracks or not nt.channels:
             return
-        kan, hinweise = po.kanaele_aus(tr.spuren, nr.kanaele)
-        iono = next((k.iono_utc for k in nr.kanaele if k.iono_utc), None)
+        chans, notes = po.channels_from(tt.tracks, nt.channels)
+        iono = next((k.iono_utc for k in nt.channels if k.iono_utc), None)
         if self.iono.isChecked() and iono is None:
-            hinweise.append("keine Ionosphärenparameter empfangen – Klobuchar mit Standardwerten")
-        for h in hinweise:
-            self.haupt.log("  " + h)
-        if len(kan) < 4:
-            self.text.setText(f"<b>Keine Position:</b> nur {len(kan)} Satellit(en) mit Zeitmarke "
-                              "und vollständiger Ephemeride, nötig sind 4.<br>"
-                              + "<br>".join(hinweise)
-                              + "<br>Tipp: Aufnahme von mindestens 40 s verwenden.")
-            self.loesungen, self.zus = [], None
-            self.speichern.setEnabled(False)
+            notes.append("no ionosphere parameters received – Klobuchar with default values")
+        for h in notes:
+            self.main.log("  " + h)
+        if len(chans) < 4:
+            self.text.setText(f"<b>No position:</b> only {len(chans)} satellite(s) with time mark "
+                              "and complete ephemeris, 4 are needed.<br>"
+                              + "<br>".join(notes)
+                              + "<br>Tip: use a recording of at least 40 s.")
+            self.solutions, self.summ = [], None
+            self.save_button.setEnabled(False)
             return
-        kor = po.Korrekturen(ionosphaere=self.iono.isChecked(),
-                             troposphaere=self.tropo.isChecked(), iono_parameter=iono)
-        self.fs = tr.spuren[0].fs
-        self.loesungen = po.positionen(kan, self.fs, self.intervall.value(), kor,
-                                       self.maske.value())
-        ref = self.referenz.text().strip() or None
-        self.haupt.einst.setValue("position/referenz", self.referenz.text().strip())
+        corr = po.Corrections(ionosphere=self.iono.isChecked(),
+                              troposphere=self.tropo.isChecked(), iono_params=iono)
+        self.fs = tt.tracks[0].fs
+        self.solutions = po.positions(chans, self.fs, self.interval.value(), corr,
+                                      self.mask.value())
+        ref = self.reference.text().strip() or None
+        self.main.settings.setValue("position/reference", self.reference.text().strip())
         if ref:
             try:
-                po.maidenhead_feld(ref)
+                po.maidenhead_square(ref)
             except (ValueError, IndexError):
-                self.haupt.log(f"Referenz-Locator '{ref}' ungültig – keine Prüfung")
+                self.main.log(f"reference locator '{ref}' invalid – no check")
                 ref = None
-        woche = next((k.woche for k in nr.kanaele if k.woche is not None), None)
-        self.zus = po.zusammenfassung(self.loesungen, ref, woche,
-                                      iono["dt_ls"] if iono else None, kan) if self.loesungen else None
-        self.hinweise = hinweise
-        self.quelle = tr.quelle
-        self.zeige()
+        week = next((k.week for k in nt.channels if k.week is not None), None)
+        self.summ = po.summary(self.solutions, ref, week,
+                               iono["dt_ls"] if iono else None, chans) if self.solutions else None
+        self.notes = notes
+        self.source = tt.source
+        self.show_result()
 
-    def zeige(self):
-        z = self.zus
-        self.speichern.setEnabled(bool(z))
-        for p in (self.p_himmel, self.p_wolke, self.p_res):
+    def show_result(self):
+        z = self.summ
+        self.save_button.setEnabled(bool(z))
+        for p in (self.p_sky, self.p_cloud, self.p_res):
             p.clear()
         if not z:
-            self.text.setText("<b>Keine Lösung gefunden.</b>")
+            self.text.setText("<b>No solution found.</b>")
             return
-        st, d = z["streuung_m"], z["dop"]
-        zeilen = [
-            f"<span style='font-size:15pt'><b>{z['breite']:.6f}° N &nbsp; {z['laenge']:.6f}° O"
+        sp, d = z["spread_m"], z["dop"]
+        lines = [
+            f"<span style='font-size:15pt'><b>{z['lat']:.6f}° N &nbsp; {z['lon']:.6f}° E"
             f"</b></span>",
-            f"<span style='font-size:13pt'>Locator <b>{z['locator']}</b> &nbsp; Höhe "
-            f"{z['hoehe']:.0f} m (Ellipsoid)</span>",
-            f"Mittel über {z['epochen']} Epochen, Satelliten {', '.join(map(str, z['satelliten']))}",
-            f"Streuung: Ost {st['ost']:.1f} m · Nord {st['nord']:.1f} m · Höhe {st['oben']:.1f} m",
+            f"<span style='font-size:13pt'>Locator <b>{z['locator']}</b> &nbsp; height "
+            f"{z['height']:.0f} m (ellipsoid)</span>",
+            f"Mean over {z['epochs']} epochs, satellites {', '.join(map(str, z['satellites']))}",
+            f"Spread: east {sp['east']:.1f} m · north {sp['north']:.1f} m · up {sp['up']:.1f} m",
             f"DOP: PDOP {d['pdop']:.1f} · HDOP {d['hdop']:.1f} · VDOP {d['vdop']:.1f} · "
             f"TDOP {d['tdop']:.1f}",
-            f"Zeit: {z['gps_zeit']} = <b>{z['utc']}</b>",
-            f"Empfängeruhr-Drift {z['uhrdrift_ppm']:+.3f} ppm" if z.get("uhrdrift_ppm") is not None
-            else "",
+            f"Time: {z['gps_time']} = <b>{z['utc']}</b>",
+            f"Receiver clock drift {z['clock_drift_ppm']:+.3f} ppm"
+            if z.get("clock_drift_ppm") is not None else "",
         ]
-        if z.get("pruefung"):
-            zeilen.append("<br><b>Plausibilität:</b>")
-            for p in z["pruefung"]:
-                farbe = _farbe("gruen") if p["ok"] else _farbe("rot")
-                zeilen.append(f"<span style='color:{farbe}'>{'✓' if p['ok'] else '✗'}</span> "
-                              f"{p['text']}")
-        self.text.setText("<br>".join(x for x in zeilen if x))
-        self.haupt.log(f"Position: {z['breite']:.6f}° {z['laenge']:.6f}° {z['locator']}, "
-                       f"Höhe {z['hoehe']:.0f} m, PDOP {d['pdop']:.1f}")
-        # Himmelsansicht
-        mitte = self.loesungen[len(self.loesungen) // 2]
-        _himmel(self.p_himmel, {p: (az, el, "#1f77b4" if p in mitte.sats else "#d62728")
-                                for p, (az, el) in mitte.az_el.items()})
-        # Wolke
-        mittel = np.array(z["ecef"])
-        r = po.enu_matrix(z["breite"], z["laenge"])
-        enu = np.array([r @ (l.ecef - mittel) for l in self.loesungen])
-        t = np.array([l.sample / self.fs for l in self.loesungen])
-        farben = [pg.intColor(int(255 * (x - t[0]) / max(t[-1] - t[0], 1e-9)), 300, maxValue=200)
-                  for x in t]
-        self.p_wolke.addItem(pg.ScatterPlotItem(enu[:, 0], enu[:, 1], size=7, brush=farben,
+        if z.get("checks"):
+            lines.append("<br><b>Plausibility:</b>")
+            for p in z["checks"]:
+                color = _color("green") if p["ok"] else _color("red")
+                lines.append(f"<span style='color:{color}'>{'✓' if p['ok'] else '✗'}</span> "
+                             f"{p['text']}")
+        self.text.setText("<br>".join(x for x in lines if x))
+        self.main.log(f"Position: {z['lat']:.6f}° {z['lon']:.6f}° {z['locator']}, "
+                      f"height {z['height']:.0f} m, PDOP {d['pdop']:.1f}")
+        # sky view
+        mid = self.solutions[len(self.solutions) // 2]
+        _sky(self.p_sky, {p: (az, el, "#1f77b4" if p in mid.sats else "#d62728")
+                          for p, (az, el) in mid.az_el.items()})
+        # cloud
+        mean = np.array(z["ecef"])
+        r = po.enu_matrix(z["lat"], z["lon"])
+        enu = np.array([r @ (l.ecef - mean) for l in self.solutions])
+        t = np.array([l.sample / self.fs for l in self.solutions])
+        brushes = [pg.intColor(int(255 * (x - t[0]) / max(t[-1] - t[0], 1e-9)), 300, maxValue=200)
+                   for x in t]
+        self.p_cloud.addItem(pg.ScatterPlotItem(enu[:, 0], enu[:, 1], size=7, brush=brushes,
                                                 pen=None))
-        self.p_wolke.plot([0], [0], pen=None, symbol="+", symbolSize=18, symbolBrush="r",
+        self.p_cloud.plot([0], [0], pen=None, symbol="+", symbolSize=18, symbolBrush="r",
                           symbolPen=pg.mkPen("r", width=2))
-        weite = max(30.0, 1.3 * float(np.abs(enu[:, :2]).max()))
-        self.p_wolke.setRange(xRange=(-weite, weite), yRange=(-weite, weite))
-        # Residuen
-        prns = sorted({p for l in self.loesungen for p in l.residuen})
+        extent = max(30.0, 1.3 * float(np.abs(enu[:, :2]).max()))
+        self.p_cloud.setRange(xRange=(-extent, extent), yRange=(-extent, extent))
+        # residuals
+        prns = sorted({p for l in self.solutions for p in l.residuals})
         for i, p in enumerate(prns):
-            tt = [l.sample / self.fs for l in self.loesungen if p in l.residuen]
-            rr = [l.residuen[p] for l in self.loesungen if p in l.residuen]
-            self.p_res.plot(tt, rr, pen=pg.mkPen(FARBEN[i % len(FARBEN)], width=1.5),
+            tt = [l.sample / self.fs for l in self.solutions if p in l.residuals]
+            rr = [l.residuals[p] for l in self.solutions if p in l.residuals]
+            self.p_res.plot(tt, rr, pen=pg.mkPen(COLORS[i % len(COLORS)], width=1.5),
                             name=f"PRN {p}")
 
-    def speichere(self):
-        if not self.zus:
+    def save(self):
+        if not self.summ:
             return
-        pfad, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self, "Position speichern", str(self.haupt.vorschlag("position.json")), "JSON (*.json)")
-        if pfad:
-            with open(pfad, "w", encoding="utf-8") as fh:
-                json.dump(po.ergebnis_dict(self.loesungen, self.zus, self.quelle, self.hinweise),
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save position", str(self.main.suggest("position.json")), "JSON (*.json)")
+        if path:
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(po.result_dict(self.solutions, self.summ, self.source, self.notes),
                           fh, indent=2, ensure_ascii=False)
-            self.haupt.log(f"Gespeichert: {pfad}")
+            self.main.log(f"Saved: {path}")
 
 
-# ---------------------------------------------------------------- Reiter: Live
+# ---------------------------------------------------------------- tab: live
 
-class LiveArbeiter(QtCore.QThread):
-    """Führt den Live-Empfänger in einem eigenen Thread aus."""
-    zustand = QtCore.Signal(object)
+class LiveWorker(QtCore.QThread):
+    """Runs the live receiver in its own thread."""
+    state = QtCore.Signal(object)
 
-    def __init__(self, empfaenger, eltern=None):
-        super().__init__(eltern)
-        self.emp = empfaenger
-        self.stopp = threading.Event()
+    def __init__(self, receiver, parent=None):
+        super().__init__(parent)
+        self.rx = receiver
+        self.stop = threading.Event()
 
     def run(self):
         try:
-            self.emp.lauf(self.stopp, self.zustand.emit, takt=0.5)
-        except Exception as e:                       # pragma: no cover - Anzeige
-            self.zustand.emit({"beendet": True, "fehler": f"{type(e).__name__}: {e}"})
+            self.rx.run(self.stop, self.state.emit, interval=0.5)
+        except Exception as e:                       # pragma: no cover - display
+            self.state.emit({"finished": True, "error": f"{type(e).__name__}: {e}"})
 
 
-class LiveReiter(QtWidgets.QWidget):
-    QUELLEN = ("HackRF (live)", "Aufnahme wiedergeben – Echtzeit",
-               "Aufnahme wiedergeben – so schnell wie möglich")
-    SPALTEN = ("PRN", "Zustand", "C/N0 [dB-Hz]", "Doppler [Hz]", "Lock", "Subframes",
-               "Ephemeride", "Azimut", "Elevation", "Residuum [m]")
-    W_SPALTEN = ("Prüfung", "Art", "jetzt", "höchste", "Befund")
+class LiveTab(QtWidgets.QWidget):
+    SOURCES = ("HackRF (live)", "Replay recording – real time",
+               "Replay recording – as fast as possible")
+    COLUMNS = ("PRN", "State", "C/N0 [dB-Hz]", "Doppler [Hz]", "Lock", "Subframes",
+               "Ephemeris", "Azimuth", "Elevation", "Residual [m]")
+    G_COLUMNS = ("Check", "Kind", "Now", "Highest", "Finding")
 
-    def __init__(self, haupt):
+    def __init__(self, main):
         super().__init__()
-        self.haupt = haupt
-        self.arbeiter = None
-        einst = haupt.einst
+        self.main = main
+        self.worker = None
+        settings = main.settings
         lay = QtWidgets.QVBoxLayout(self)
-        kopf = QtWidgets.QHBoxLayout()
-        self.quelle = QtWidgets.QComboBox()
-        self.quelle.addItems(self.QUELLEN)
-        self.quelle.setCurrentIndex(int(einst.value("live/quelle", 0)))
-        self.mitschnitt = QtWidgets.QCheckBox("Rohdaten mitschneiden")
-        self.mitschnitt.setToolTip("schreibt die IQ-Daten nebenbei in eine Datei "
-                                   "(8 MB/s bei 4 MS/s), Ordner wie die gewählte Aufnahme")
-        self.speicher = QtWidgets.QCheckBox("Ephemeriden-Zwischenspeicher")
-        self.speicher.setChecked(einst.value("live/speicher", "true") in ("true", True))
-        self.speicher.setToolTip("Bahndaten speichern und beim nächsten Start verwenden "
-                                 "(gültig 2 h) – erste Position nach wenigen Sekunden.\n"
-                                 "Bei der Wiedergabe von Aufnahmen nicht verwendet.\n"
-                                 + live.standard_speicherpfad())
-        self.knopf = QtWidgets.QPushButton("Start")
-        self.knopf.setMinimumWidth(110)
-        self.knopf.clicked.connect(self.knopf_gedrueckt)
-        kopf.addWidget(QtWidgets.QLabel("Quelle"))
-        kopf.addWidget(self.quelle)
-        self.waechter_an = QtWidgets.QCheckBox("Wächter")
-        self.waechter_an.setChecked(einst.value("live/waechter", "true") in ("true", True))
-        self.waechter_an.setToolTip("Störungs- und Spoofing-Wächter: Pegel, Spektrum, C/N0, "
-                                    "doppelte Korrelationsspitzen, Position, Zeit, Bahndaten")
-        kopf.addWidget(self.mitschnitt)
-        kopf.addWidget(self.speicher)
-        kopf.addWidget(self.waechter_an)
-        kopf.addWidget(_hinweis(
-            "Live-Betrieb: Suche, Tracking, Navigationsdaten und Position laufen fortlaufend. "
-            "HackRF-Verstärkung wie im Reiter „1 · Aufnahme“; nur Empfang. Ohne gespeicherte "
-            "Ephemeriden dauert die erste Position 30–40 s."), 1)
-        kopf.addWidget(self.knopf)
-        lay.addLayout(kopf)
+        head = QtWidgets.QHBoxLayout()
+        self.source = QtWidgets.QComboBox()
+        self.source.addItems(self.SOURCES)
+        self.source.setCurrentIndex(int(settings.value("live/source", 0)))
+        self.capture = QtWidgets.QCheckBox("Capture raw data")
+        self.capture.setToolTip("also writes the IQ data to a file "
+                                "(8 MB/s at 4 MS/s), same folder as the chosen recording")
+        self.cache = QtWidgets.QCheckBox("Ephemeris cache")
+        self.cache.setChecked(settings.value("live/cache", "true") in ("true", True))
+        self.cache.setToolTip("save orbit data and use it at the next start "
+                              "(valid 2 h) – first position after a few seconds.\n"
+                              "Not used when replaying recordings.\n"
+                              + live.default_cache_path())
+        self.button = QtWidgets.QPushButton("Start")
+        self.button.setMinimumWidth(110)
+        self.button.clicked.connect(self.button_pressed)
+        head.addWidget(QtWidgets.QLabel("Source"))
+        head.addWidget(self.source)
+        self.guard_on = QtWidgets.QCheckBox("Guard")
+        self.guard_on.setChecked(settings.value("live/guard", "true") in ("true", True))
+        self.guard_on.setToolTip("jamming and spoofing guard: level, spectrum, C/N0, "
+                                 "double correlation peaks, position, time, ephemerides")
+        head.addWidget(self.capture)
+        head.addWidget(self.cache)
+        head.addWidget(self.guard_on)
+        head.addWidget(_note(
+            "Live operation: search, tracking, navigation data and position run continuously. "
+            "HackRF gain as in the tab “1 · Recording”; receive only. Without cached "
+            "ephemerides the first position takes 30–40 s."), 1)
+        head.addWidget(self.button)
+        lay.addLayout(head)
         self.status = QtWidgets.QLabel("–")
-        zeile = QtWidgets.QHBoxLayout()
-        zeile.addWidget(self.status, 1)
-        self.ampel = QtWidgets.QLabel("")
-        self.ampel.setToolTip("Gesamtbild des Wächters – Einzelheiten in der Tabelle "
-                              "„Wächter“ links unten")
-        zeile.addWidget(self.ampel)
-        lay.addLayout(zeile)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(self.status, 1)
+        self.light = QtWidgets.QLabel("")
+        self.light.setToolTip("overall picture of the guard – details in the table "
+                              "“Guard” at the bottom left")
+        row.addWidget(self.light)
+        lay.addLayout(row)
 
         split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
-        links = QtWidgets.QWidget()
-        ll = QtWidgets.QVBoxLayout(links)
+        left = QtWidgets.QWidget()
+        ll = QtWidgets.QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
-        self.text = QtWidgets.QLabel("Bereit.")
+        self.text = QtWidgets.QLabel("Ready.")
         self.text.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         self.text.setWordWrap(True)
         self.text.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
         ll.addWidget(self.text, 1)
-        self.tabelle = QtWidgets.QTableWidget(0, len(self.SPALTEN))
-        self.tabelle.setHorizontalHeaderLabels(self.SPALTEN)
-        self.tabelle.verticalHeader().hide()
-        self.tabelle.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        self.tabelle.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
-        ll.addWidget(self.tabelle, 1)
-        ll.addWidget(QtWidgets.QLabel("<b>Wächter</b> – Störung (Jamming) und Täuschung (Spoofing)"))
-        self.w_tabelle = QtWidgets.QTableWidget(0, len(self.W_SPALTEN))
-        self.w_tabelle.setHorizontalHeaderLabels(self.W_SPALTEN)
-        self.w_tabelle.verticalHeader().hide()
-        self.w_tabelle.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        kopf_w = self.w_tabelle.horizontalHeader()
-        kopf_w.setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
-        kopf_w.setStretchLastSection(True)
-        ll.addWidget(self.w_tabelle, 1)
-        split.addWidget(links)
-        rechts = QtWidgets.QWidget()
-        g = QtWidgets.QVBoxLayout(rechts)
+        self.table = QtWidgets.QTableWidget(0, len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        ll.addWidget(self.table, 1)
+        ll.addWidget(QtWidgets.QLabel("<b>Guard</b> – jamming and spoofing"))
+        self.g_table = QtWidgets.QTableWidget(0, len(self.G_COLUMNS))
+        self.g_table.setHorizontalHeaderLabels(self.G_COLUMNS)
+        self.g_table.verticalHeader().hide()
+        self.g_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        head_g = self.g_table.horizontalHeader()
+        head_g.setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        head_g.setStretchLastSection(True)
+        ll.addWidget(self.g_table, 1)
+        split.addWidget(left)
+        right = QtWidgets.QWidget()
+        g = QtWidgets.QVBoxLayout(right)
         g.setContentsMargins(0, 0, 0, 0)
-        self.p_himmel = _plot("Himmelsansicht (blau benutzt, grau ohne Ephemeride, rot verworfen)")
-        self.p_himmel.setAspectLocked(True)
-        self.p_himmel.hideAxis("bottom")
-        self.p_himmel.hideAxis("left")
-        self.p_himmel.showGrid(False, False)
-        self.p_wolke = _plot("Positionen relativ zum gleitenden Mittel", "Ost [m]", "Nord [m]")
-        self.p_wolke.setAspectLocked(True)
-        g.addWidget(self.p_himmel, 1)
-        g.addWidget(self.p_wolke, 1)
-        split.addWidget(rechts)
+        self.p_sky = _plot("Sky view (blue used, grey without ephemeris, red rejected)")
+        self.p_sky.setAspectLocked(True)
+        self.p_sky.hideAxis("bottom")
+        self.p_sky.hideAxis("left")
+        self.p_sky.showGrid(False, False)
+        self.p_cloud = _plot("Positions relative to the moving mean", "east [m]", "north [m]")
+        self.p_cloud.setAspectLocked(True)
+        g.addWidget(self.p_sky, 1)
+        g.addWidget(self.p_cloud, 1)
+        split.addWidget(right)
         split.setSizes([800, 500])
         lay.addWidget(split, 1)
-        _himmel(self.p_himmel, {})
+        _sky(self.p_sky, {})
 
-    # ---- Start/Stopp
-    def knopf_gedrueckt(self):
-        if self.arbeiter is not None:
-            self.stoppe()
+    # ---- start/stop
+    def button_pressed(self):
+        if self.worker is not None:
+            self.stop()
         else:
-            self.starte()
+            self.start()
 
-    def starte(self, programm=None):
-        h = self.haupt
-        art = self.quelle.currentIndex()
-        h.einst.setValue("live/quelle", art)
-        h.einst.setValue("live/speicher", self.speicher.isChecked())
-        h.einst.setValue("live/waechter", self.waechter_an.isChecked())
-        speicher = live.standard_speicherpfad() if self.speicher.isChecked() else None
+    def start(self, program=None):
+        m = self.main
+        kind = self.source.currentIndex()
+        m.settings.setValue("live/source", kind)
+        m.settings.setValue("live/cache", self.cache.isChecked())
+        m.settings.setValue("live/guard", self.guard_on.isChecked())
+        cache = live.default_cache_path() if self.cache.isChecked() else None
         try:
-            if art == 0:
-                par = h.aufnahme_reiter.aufnahme_parameter()
-                mit = None
-                if self.mitschnitt.isChecked():
-                    mit = str(h.vorschlag(time.strftime("gps_live_%Y%m%d_%H%M%S.bin")))
-                quelle = live.HackRFQuelle(par, mitschnitt=mit, programm=programm)
-                h.log("Live mit HackRF (nur Empfang): " + " ".join(quelle.befehl))
-                if mit:
-                    h.log(f"  Mitschnitt: {mit}")
+            if kind == 0:
+                par = m.record_tab.record_params()
+                cap = None
+                if self.capture.isChecked():
+                    cap = str(m.suggest(time.strftime("gps_live_%Y%m%d_%H%M%S.bin")))
+                source = live.HackRFSource(par, capture=cap, program=program)
+                m.log("Live with HackRF (receive only): " + " ".join(source.command))
+                if cap:
+                    m.log(f"  capture: {cap}")
             else:
-                e = h.eingabe()
+                e = m.input()
                 if e is None:
                     return
-                quelle = live.DateiQuelle(e["datei"], e["fs"], e["format"],
-                                          tempo=1.0 if art == 1 else 0.0)
-                speicher = None
-                h.log(f"Live-Wiedergabe: {e['datei']}")
+                source = live.FileSource(e["file"], e["fs"], e["format"],
+                                         speed=1.0 if kind == 1 else 0.0)
+                cache = None
+                m.log(f"Live replay: {e['file']}")
         except (FileNotFoundError, ValueError) as ex:
             QtWidgets.QMessageBox.warning(self, "GPS-Lab", str(ex))
             return
-        lp = live.LiveParameter(fs=quelle.fs, speicher=speicher,
-                                referenz=h.pos_reiter.referenz.text().strip() or None,
-                                maske_grad=h.pos_reiter.maske.value(),
-                                ionosphaere=h.pos_reiter.iono.isChecked(),
-                                troposphaere=h.pos_reiter.tropo.isChecked(),
-                                warte_auf_suche=art == 2,
-                                waechter=self.waechter_an.isChecked())
-        self.arbeiter = LiveArbeiter(live.LiveEmpfaenger(quelle, lp), self)
-        self.arbeiter.zustand.connect(self.zeige)
-        self.arbeiter.finished.connect(self._beendet)
-        self.knopf.setText("Stopp")
-        self.quelle.setEnabled(False)
-        self.text.setText("Läuft – Satellitensuche …")
-        self.arbeiter.start()
+        lp = live.LiveParams(fs=source.fs, cache=cache,
+                             reference=m.pos_tab.reference.text().strip() or None,
+                             mask_deg=m.pos_tab.mask.value(),
+                             ionosphere=m.pos_tab.iono.isChecked(),
+                             troposphere=m.pos_tab.tropo.isChecked(),
+                             wait_for_search=kind == 2,
+                             guard=self.guard_on.isChecked())
+        self.worker = LiveWorker(live.LiveReceiver(source, lp), self)
+        self.worker.state.connect(self.show_state)
+        self.worker.finished.connect(self._finished)
+        self.button.setText("Stop")
+        self.source.setEnabled(False)
+        self.text.setText("Running – satellite search …")
+        self.worker.start()
 
-    def stoppe(self, warten=False):
-        if self.arbeiter is not None:
-            self.arbeiter.stopp.set()
-            if warten:
-                self.arbeiter.wait(8000)
+    def stop(self, wait=False):
+        if self.worker is not None:
+            self.worker.stop.set()
+            if wait:
+                self.worker.wait(8000)
 
-    def _beendet(self):
-        self.arbeiter = None
-        self.knopf.setText("Start")
-        self.quelle.setEnabled(True)
+    def _finished(self):
+        self.worker = None
+        self.button.setText("Start")
+        self.source.setEnabled(True)
 
-    # ---- Anzeige
-    def zeige(self, z: dict):
-        h = self.haupt
-        for m in z.get("meldungen", []):
-            h.log("  " + m.strip())
-        if z.get("fehler"):
-            h.log("FEHLER: " + z["fehler"])
-        if "laufzeit_s" not in z:
-            self.status.setText(z.get("fehler") or "beendet")
+    # ---- display
+    def show_state(self, z: dict):
+        m = self.main
+        for msg in z.get("messages", []):
+            m.log("  " + msg.strip())
+        if z.get("error"):
+            m.log("ERROR: " + z["error"])
+        if "runtime_s" not in z:
+            self.status.setText(z.get("error") or "finished")
             return
-        teile = [f"{z['quelle']}: {z['laufzeit_s']:.0f} s"]
-        if z["pegel_dbfs"] is not None:
-            teile.append(f"Pegel {z['pegel_dbfs']:.1f} dBFS")
-        if z["auslastung"] is not None:
-            teile.append(f"Rechenlast {100 * z['auslastung']:.0f} % eines Kerns")
-        if z["verworfen_s"] or z["luecken_s"]:
-            rot = _farbe("rot")
-            teile.append(f"<span style='color:{rot}'>verworfen {z['verworfen_s']:.1f} s</span>")
-        if z["suche_laeuft"]:
-            teile.append("Satellitensuche läuft")
-        if z.get("beendet"):
-            teile.append("<b>beendet</b>")
-        self.status.setText(" · ".join(teile))
-        self._zeige_waechter(z.get("waechter"))
+        parts = [f"{z['source']}: {z['runtime_s']:.0f} s"]
+        if z["level_dbfs"] is not None:
+            parts.append(f"level {z['level_dbfs']:.1f} dBFS")
+        if z["load"] is not None:
+            parts.append(f"compute load {100 * z['load']:.0f} % of one core")
+        if z["dropped_s"] or z["gaps_s"]:
+            red = _color("red")
+            parts.append(f"<span style='color:{red}'>dropped {z['dropped_s']:.1f} s</span>")
+        if z["search_running"]:
+            parts.append("satellite search running")
+        if z.get("finished"):
+            parts.append("<b>finished</b>")
+        self.status.setText(" · ".join(parts))
+        self._show_guard(z.get("guard"))
 
-        # Kanaltabelle
-        kan = z["kanaele"]
-        self.tabelle.setRowCount(len(kan))
-        for i, k in enumerate(kan):
-            werte = (str(k["prn"]), k["zustand"],
-                     "–" if k["cn0"] is None else f"{k['cn0']:.1f}",
-                     "–" if k["doppler"] is None else f"{k['doppler']:+.0f}",
-                     "–" if k["lock"] is None else f"{k['lock']:.2f}",
-                     str(k["subframes"]), k["ephemeride"] or "–",
-                     "–" if k["az"] is None else f"{k['az']:.0f}°",
-                     "–" if k["el"] is None else f"{k['el']:.0f}°",
-                     "–" if k["residuum"] is None else f"{k['residuum']:+.1f}")
-            for j, w in enumerate(werte):
+        # channel table
+        chans = z["channels"]
+        self.table.setRowCount(len(chans))
+        for i, k in enumerate(chans):
+            values = (str(k["prn"]), k["state"],
+                      "–" if k["cn0"] is None else f"{k['cn0']:.1f}",
+                      "–" if k["doppler"] is None else f"{k['doppler']:+.0f}",
+                      "–" if k["lock"] is None else f"{k['lock']:.2f}",
+                      str(k["subframes"]), k["ephemeris"] or "–",
+                      "–" if k["az"] is None else f"{k['az']:.0f}°",
+                      "–" if k["el"] is None else f"{k['el']:.0f}°",
+                      "–" if k["residual"] is None else f"{k['residual']:+.1f}")
+            for j, w in enumerate(values):
                 it = QtWidgets.QTableWidgetItem(w)
                 if j != 1:
                     it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-                if k["benutzt"]:
-                    it.setForeground(QtGui.QColor(_farbe("gruen")))
-                self.tabelle.setItem(i, j, it)
+                if k["used"]:
+                    it.setForeground(QtGui.QColor(_color("green")))
+                self.table.setItem(i, j, it)
 
-        # Position
-        l, zz = z["loesung"], z["zusammenfassung"]
-        if l is None:
-            zeilen = ["<span style='font-size:14pt'>Noch keine Position</span>",
-                      z["hinweis"] or ""]
+        # position
+        s, zz = z["solution"], z["summary"]
+        if s is None:
+            lines = ["<span style='font-size:14pt'>No position yet</span>",
+                     z["note"] or ""]
         else:
-            d = l["dop"]
-            alt = l["alter_s"] > 5
-            grau = _farbe("grau")
-            kopf = (f"<span style='color:{_farbe('rot')}'><b>Letzte Position vor "
-                    f"{l['alter_s']:.0f} s</b> – zurzeit keine Lösung: {z['hinweis']}</span>"
-                    if alt else "")
-            zeilen = [
-                kopf,
-                f"<span style='font-size:15pt{'; color:' + grau if alt else ''}'><b>"
-                f"{l['breite']:.6f}° N &nbsp; {l['laenge']:.6f}° O</b></span>",
-                f"<span style='font-size:13pt'>Locator <b>{l['locator']}</b> &nbsp; Höhe "
-                f"{l['hoehe']:.0f} m &nbsp; <b>{l['uhrzeit_utc']} UTC</b></span>",
-                f"{len(l['satelliten'])} Satelliten ({', '.join(map(str, l['satelliten']))}) · "
-                f"PDOP {d['pdop']:.1f} · HDOP {d['hdop']:.1f} · Residuen {l['rms']:.1f} m",
-                f"Erste Position nach {z['erste_position_s']:.1f} s",
+            d = s["dop"]
+            stale = s["age_s"] > 5
+            grey = _color("grey")
+            head = (f"<span style='color:{_color('red')}'><b>Last position "
+                    f"{s['age_s']:.0f} s ago</b> – currently no solution: {z['note']}</span>"
+                    if stale else "")
+            lines = [
+                head,
+                f"<span style='font-size:15pt{'; color:' + grey if stale else ''}'><b>"
+                f"{s['lat']:.6f}° N &nbsp; {s['lon']:.6f}° E</b></span>",
+                f"<span style='font-size:13pt'>Locator <b>{s['locator']}</b> &nbsp; height "
+                f"{s['height']:.0f} m &nbsp; <b>{s['time_utc']} UTC</b></span>",
+                f"{len(s['satellites'])} satellites ({', '.join(map(str, s['satellites']))}) · "
+                f"PDOP {d['pdop']:.1f} · HDOP {d['hdop']:.1f} · residuals {s['rms']:.1f} m",
+                f"First position after {z['first_fix_s']:.1f} s",
             ]
             if zz:
-                st = zz["streuung_m"]
-                zeilen.append(f"Mittel der letzten {zz['epochen']} Lösungen: {zz['breite']:.6f}° "
-                              f"{zz['laenge']:.6f}° {zz['locator']} · Streuung O/N/H "
-                              f"{st['ost']:.1f}/{st['nord']:.1f}/{st['oben']:.1f} m")
-                if zz.get("uhrdrift_ppm") is not None:
-                    zeilen.append(f"Empfängeruhr-Drift {zz['uhrdrift_ppm']:+.3f} ppm")
-                for p in zz.get("pruefung", []):
-                    farbe = _farbe("gruen") if p["ok"] else _farbe("rot")
-                    zeilen.append(f"<span style='color:{farbe}'>{'✓' if p['ok'] else '✗'}</span> "
-                                  f"{p['text']}")
-        self.text.setText("<br>".join(x for x in zeilen if x))
+                sp = zz["spread_m"]
+                lines.append(f"Mean of the last {zz['epochs']} solutions: {zz['lat']:.6f}° "
+                             f"{zz['lon']:.6f}° {zz['locator']} · spread E/N/U "
+                             f"{sp['east']:.1f}/{sp['north']:.1f}/{sp['up']:.1f} m")
+                if zz.get("clock_drift_ppm") is not None:
+                    lines.append(f"Receiver clock drift {zz['clock_drift_ppm']:+.3f} ppm")
+                for p in zz.get("checks", []):
+                    color = _color("green") if p["ok"] else _color("red")
+                    lines.append(f"<span style='color:{color}'>{'✓' if p['ok'] else '✗'}</span> "
+                                 f"{p['text']}")
+        self.text.setText("<br>".join(x for x in lines if x))
 
-        # Himmelsansicht
+        # sky view
         sats = {}
-        for k in kan:
+        for k in chans:
             if k["az"] is None:
                 continue
-            verworfen = l is not None and k["prn"] in l["verworfen"]
-            farbe = "#d62728" if verworfen else ("#1f77b4" if k["benutzt"] else "#999999")
-            sats[k["prn"]] = (k["az"], k["el"], farbe)
-        _himmel(self.p_himmel, sats)
+            rejected = s is not None and k["prn"] in s["rejected"]
+            color = "#d62728" if rejected else ("#1f77b4" if k["used"] else "#999999")
+            sats[k["prn"]] = (k["az"], k["el"], color)
+        _sky(self.p_sky, sats)
 
-        # Positionswolke relativ zum gleitenden Mittel
-        self.p_wolke.clear()
-        if zz and z["punkte"]:
-            pkt = np.array(z["punkte"])
-            r = po.enu_matrix(zz["breite"], zz["laenge"])
-            enu = (pkt[:, :3] - np.array(zz["ecef"])) @ r.T
-            t = pkt[:, 3]
-            farben = [pg.intColor(int(255 * (x - t[0]) / max(t[-1] - t[0], 1e-9)), 300,
-                                  maxValue=200) for x in t]
-            self.p_wolke.addItem(pg.ScatterPlotItem(enu[:, 0], enu[:, 1], size=6, brush=farben,
+        # position cloud relative to the moving mean
+        self.p_cloud.clear()
+        if zz and z["points"]:
+            pts = np.array(z["points"])
+            r = po.enu_matrix(zz["lat"], zz["lon"])
+            enu = (pts[:, :3] - np.array(zz["ecef"])) @ r.T
+            t = pts[:, 3]
+            brushes = [pg.intColor(int(255 * (x - t[0]) / max(t[-1] - t[0], 1e-9)), 300,
+                                   maxValue=200) for x in t]
+            self.p_cloud.addItem(pg.ScatterPlotItem(enu[:, 0], enu[:, 1], size=6, brush=brushes,
                                                     pen=None))
-            self.p_wolke.plot([enu[-1, 0]], [enu[-1, 1]], pen=None, symbol="o", symbolSize=12,
+            self.p_cloud.plot([enu[-1, 0]], [enu[-1, 1]], pen=None, symbol="o", symbolSize=12,
                               symbolBrush=None, symbolPen=pg.mkPen("k", width=2))
-            self.p_wolke.plot([0], [0], pen=None, symbol="+", symbolSize=18,
+            self.p_cloud.plot([0], [0], pen=None, symbol="+", symbolSize=18,
                               symbolPen=pg.mkPen("r", width=2))
-            weite = max(30.0, 1.2 * float(np.abs(enu[-120:, :2]).max()))
-            self.p_wolke.setRange(xRange=(-weite, weite), yRange=(-weite, weite))
+            extent = max(30.0, 1.2 * float(np.abs(enu[-120:, :2]).max()))
+            self.p_cloud.setRange(xRange=(-extent, extent), yRange=(-extent, extent))
 
-
-    def _zeige_waechter(self, w):
-        from .waechter import STUFEN
-        if not w:
-            self.ampel.setText("")
-            self.w_tabelle.setRowCount(0)
+    def _show_guard(self, g):
+        from .guard import LEVELS
+        if not g:
+            self.light.setText("")
+            self.g_table.setRowCount(0)
             return
-        farbe = (_farbe("gruen"), _farbe("orange"), _farbe("rot"))[w["stufe"]]
-        hoechste = w.get("hoechste", w["stufe"])
-        nachher = "" if hoechste <= w["stufe"] else \
-            f" <span style='color:{_farbe('grau')}'>(zwischendurch {STUFEN[hoechste]})</span>"
-        self.ampel.setText(f"<span style='color:{farbe}; font-size:16pt'>●</span> "
-                           f"<b>Wächter: {w['text']}</b>{nachher}")
-        pr = w["pruefungen"]
-        self.w_tabelle.setRowCount(len(pr))
-        for i, p in enumerate(pr):
-            if p["aktiv"]:
-                befund = p["text"]
-                if p["max_stufe"] > p["stufe"]:
-                    befund += f"  ·  zuvor: {p['max_text']}"
-                if p.get("folge"):
-                    befund += "  (Folge der Störung)"
-                werte = (p["name"], p["art"], STUFEN[p["stufe"]], STUFEN[p["max_stufe"]], befund)
+        color = (_color("green"), _color("orange"), _color("red"))[g["level"]]
+        highest = g.get("highest", g["level"])
+        before = "" if highest <= g["level"] else \
+            f" <span style='color:{_color('grey')}'>(in between {LEVELS[highest]})</span>"
+        self.light.setText(f"<span style='color:{color}; font-size:16pt'>●</span> "
+                           f"<b>Guard: {g['text']}</b>{before}")
+        checks = g["checks"]
+        self.g_table.setRowCount(len(checks))
+        for i, p in enumerate(checks):
+            if p["active"]:
+                finding = p["text"]
+                if p["max_level"] > p["level"]:
+                    finding += f"  ·  before: {p['max_text']}"
+                if p.get("consequence"):
+                    finding += "  (consequence of the jamming)"
+                values = (p["name"], p["kind"], LEVELS[p["level"]], LEVELS[p["max_level"]],
+                          finding)
             else:
-                werte = (p["name"], p["art"], "–", "–", "noch nicht prüfbar")
-            for j, t in enumerate(werte):
+                values = (p["name"], p["kind"], "–", "–", "not checkable yet")
+            for j, t in enumerate(values):
                 it = QtWidgets.QTableWidgetItem(t)
-                if p["aktiv"] and j in (2, 3):
-                    st = p["stufe"] if j == 2 else p["max_stufe"]
-                    _markiere(it, ("ok", "teil", "fehler")[st])
-                elif not p["aktiv"]:
-                    it.setForeground(QtGui.QColor(_farbe("grau")))
-                self.w_tabelle.setItem(i, j, it)
+                if p["active"] and j in (2, 3):
+                    lv = p["level"] if j == 2 else p["max_level"]
+                    _mark(it, ("ok", "partial", "error")[lv])
+                elif not p["active"]:
+                    it.setForeground(QtGui.QColor(_color("grey")))
+                self.g_table.setItem(i, j, it)
 
 
-# ---------------------------------------------------------------- Testsignal-Dialog
+# ---------------------------------------------------------------- test signal dialog
 
-class TestsignalDialog(QtWidgets.QDialog):
+class TestSignalDialog(QtWidgets.QDialog):
     def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowTitle("Synthetisches Testsignal erzeugen")
+        self.setWindowTitle("Generate synthetic test signal")
         lay = QtWidgets.QFormLayout(self)
-        lay.addRow(_hinweis("Erzeugt eine GPS-Aufnahme als Datei – zum Ausprobieren ohne "
-                            "Hardware. Solche Signale dürfen niemals ausgesendet werden."))
-        self.dauer = _zahlfeld(3.0, 0.1, 120, 1, 1, "s")
-        self.anzahl = _zahlfeld(6, 1, 12)
-        self.cn0_min = _zahlfeld(32.0, 20, 60, 1, 1, "dB-Hz")
-        self.cn0_max = _zahlfeld(46.0, 20, 60, 1, 1, "dB-Hz")
-        self.ppm = _zahlfeld(1.5, -30, 30, 2, 0.5, "ppm")
-        self.seed = _zahlfeld(1, 0, 10**6)
-        self.navnachricht = QtWidgets.QCheckBox("echte Navigationsnachricht (sonst Zufallsbits)")
-        self.navnachricht.setChecked(True)
-        self.navnachricht.setToolTip("Subframe 1 beginnt nach 2 s; für eine vollständige "
-                                     "Ephemeride mindestens 21 s Dauer wählen")
-        lay.addRow("Dauer", self.dauer)
-        lay.addRow("Satelliten", self.anzahl)
-        lay.addRow("C/N0 von", self.cn0_min)
-        lay.addRow("C/N0 bis", self.cn0_max)
-        lay.addRow("Quarzversatz", self.ppm)
-        lay.addRow("Zufallsstartwert", self.seed)
-        lay.addRow("", self.navnachricht)
-        kn = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok |
+        lay.addRow(_note("Generates a GPS recording as a file – for trying things out without "
+                         "hardware. Such signals must never be transmitted."))
+        self.duration = _number_field(3.0, 0.1, 120, 1, 1, "s")
+        self.count = _number_field(6, 1, 12)
+        self.cn0_min = _number_field(32.0, 20, 60, 1, 1, "dB-Hz")
+        self.cn0_max = _number_field(46.0, 20, 60, 1, 1, "dB-Hz")
+        self.ppm = _number_field(1.5, -30, 30, 2, 0.5, "ppm")
+        self.seed = _number_field(1, 0, 10**6)
+        self.nav_message = QtWidgets.QCheckBox("real navigation message (otherwise random bits)")
+        self.nav_message.setChecked(True)
+        self.nav_message.setToolTip("subframe 1 starts after 2 s; for a complete "
+                                    "ephemeris choose a duration of at least 21 s")
+        lay.addRow("Duration", self.duration)
+        lay.addRow("Satellites", self.count)
+        lay.addRow("C/N0 from", self.cn0_min)
+        lay.addRow("C/N0 to", self.cn0_max)
+        lay.addRow("Crystal offset", self.ppm)
+        lay.addRow("Random seed", self.seed)
+        lay.addRow("", self.nav_message)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok |
                                         QtWidgets.QDialogButtonBox.Cancel)
-        kn.accepted.connect(self.accept)
-        kn.rejected.connect(self.reject)
-        lay.addRow(kn)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addRow(bb)
 
 
-# ---------------------------------------------------------------- Hauptfenster
+# ---------------------------------------------------------------- main window
 
-class Hauptfenster(QtWidgets.QMainWindow):
-    def __init__(self, einstellungen: QtCore.QSettings | None = None):
+class MainWindow(QtWidgets.QMainWindow):
+    def __init__(self, settings: QtCore.QSettings | None = None):
         super().__init__()
-        self.setWindowTitle(f"GPS-Lab {__version__} – GPS-Empfänger in Software")
+        self.setWindowTitle(f"GPS-Lab {__version__} – GPS software receiver")
         self.setWindowIcon(icon())
-        self.einst = einstellungen or QtCore.QSettings("j-lab", "GPS-Lab")
+        self.settings = settings or QtCore.QSettings("j-lab", "GPS-Lab")
         self.acq_dict = None
-        self.arbeiter = []
+        self.workers = []
 
-        zentral = QtWidgets.QWidget()
-        lay = QtWidgets.QVBoxLayout(zentral)
+        central = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(central)
 
-        # Dateiauswahl
-        dbox = QtWidgets.QGroupBox("Aufnahme")
-        dl = QtWidgets.QHBoxLayout(dbox)
-        self.datei = QtWidgets.QLineEdit(self.einst.value("datei", ""))
-        self.datei.setPlaceholderText("IQ-Datei von hackrf_transfer (z. B. gps_l1.bin)")
-        self.datei.editingFinished.connect(self.datei_geaendert)
-        oeffnen = QtWidgets.QPushButton("Öffnen …")
-        oeffnen.clicked.connect(self.oeffne)
+        # file selection
+        fbox = QtWidgets.QGroupBox("Recording")
+        fl = QtWidgets.QHBoxLayout(fbox)
+        self.file = QtWidgets.QLineEdit(self.settings.value("file", ""))
+        self.file.setPlaceholderText("IQ file from hackrf_transfer (e.g. gps_l1.bin)")
+        self.file.editingFinished.connect(self.file_changed)
+        open_button = QtWidgets.QPushButton("Open …")
+        open_button.clicked.connect(self.open_file)
         self.format = QtWidgets.QComboBox()
         self.format.addItems(["int8", "uint8", "int16", "float32"])
-        self.format.setCurrentText(self.einst.value("format", "int8"))
+        self.format.setCurrentText(self.settings.value("format", "int8"))
         self.format.setToolTip("int8 = HackRF (hackrf_transfer), uint8 = RTL-SDR")
-        self.fs = _zahlfeld(float(self.einst.value("fs_mhz", 4.0)), 1.1, 40, 3, 0.5, "MS/s")
-        self.fc = _zahlfeld(float(self.einst.value("fc_mhz", 1575.42)), 1500, 1700, 6, 0.001, "MHz")
-        dl.addWidget(self.datei, 1)
-        dl.addWidget(oeffnen)
-        for name, w in (("Format", self.format), ("Abtastrate", self.fs), ("Mitte", self.fc)):
-            dl.addWidget(QtWidgets.QLabel(name))
-            dl.addWidget(w)
-        lay.addWidget(dbox)
+        self.fs = _number_field(float(self.settings.value("fs_mhz", 4.0)), 1.1, 40, 3, 0.5, "MS/s")
+        self.fc = _number_field(float(self.settings.value("fc_mhz", 1575.42)), 1500, 1700, 6,
+                                0.001, "MHz")
+        fl.addWidget(self.file, 1)
+        fl.addWidget(open_button)
+        for name, w in (("Format", self.format), ("Sample rate", self.fs), ("Centre", self.fc)):
+            fl.addWidget(QtWidgets.QLabel(name))
+            fl.addWidget(w)
+        lay.addWidget(fbox)
 
-        self.reiter = QtWidgets.QTabWidget()
-        self.aufnahme_reiter = AufnahmeReiter(self)
-        self.acq_reiter = AcqReiter(self)
-        self.track_reiter = TrackReiter(self)
-        self.nav_reiter = NavReiter(self)
-        self.pos_reiter = PosReiter(self)
-        self.live_reiter = LiveReiter(self)
-        self.reiter.addTab(self.aufnahme_reiter, "1 · Aufnahme")
-        self.reiter.addTab(self.acq_reiter, "2 · Satellitensuche")
-        self.reiter.addTab(self.track_reiter, "3 · Tracking")
-        self.reiter.addTab(self.nav_reiter, "4 · Navigation")
-        self.reiter.addTab(self.pos_reiter, "5 · Position")
-        self.reiter.addTab(self.live_reiter, "6 · Live")
+        self.tabs = QtWidgets.QTabWidget()
+        self.record_tab = RecordTab(self)
+        self.acq_tab = AcqTab(self)
+        self.track_tab = TrackTab(self)
+        self.nav_tab = NavTab(self)
+        self.pos_tab = PosTab(self)
+        self.live_tab = LiveTab(self)
+        self.tabs.addTab(self.record_tab, "1 · Recording")
+        self.tabs.addTab(self.acq_tab, "2 · Satellite search")
+        self.tabs.addTab(self.track_tab, "3 · Tracking")
+        self.tabs.addTab(self.nav_tab, "4 · Navigation")
+        self.tabs.addTab(self.pos_tab, "5 · Position")
+        self.tabs.addTab(self.live_tab, "6 · Live")
 
-        self.protokoll = QtWidgets.QPlainTextEdit()
-        self.protokoll.setReadOnly(True)
-        self.protokoll.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
-        self.protokoll.setMaximumBlockCount(5000)
+        self.log_view = QtWidgets.QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
+        self.log_view.setMaximumBlockCount(5000)
         split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
-        split.addWidget(self.reiter)
-        split.addWidget(self.protokoll)
+        split.addWidget(self.tabs)
+        split.addWidget(self.log_view)
         split.setSizes([800, 130])
         lay.addWidget(split, 1)
-        self.setCentralWidget(zentral)
+        self.setCentralWidget(central)
 
-        # Statuszeile mit Fortschritt und Copyright
-        self.fortschritt = QtWidgets.QProgressBar()
-        self.fortschritt.setRange(0, 0)
-        self.fortschritt.setMaximumWidth(160)
-        self.fortschritt.hide()
-        self.statusBar().addWidget(self.fortschritt)
-        fuss = QtWidgets.QLabel("Copyright Stefan Junger")
-        self.statusBar().addPermanentWidget(fuss)
+        # status bar with progress and copyright
+        self.progress = QtWidgets.QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setMaximumWidth(160)
+        self.progress.hide()
+        self.statusBar().addWidget(self.progress)
+        footer = QtWidgets.QLabel("Copyright Stefan Junger")
+        self.statusBar().addPermanentWidget(footer)
 
-        self._menue()
-        geo = self.einst.value("geometrie")
+        self._menu()
+        geo = self.settings.value("geometry")
         if geo is not None:
             self.restoreGeometry(geo)
         else:
             self.resize(1400, 950)
-        self.log(f"GPS-Lab {__version__} – nur Empfang. Datei wählen, dann Reiter von links "
-                 "nach rechts durchgehen.")
+        self.log(f"GPS-Lab {__version__} – receive only. Choose a file, then go through the tabs "
+                 "from left to right.")
 
-    def _menue(self):
-        m = self.menuBar().addMenu("&Datei")
-        a = m.addAction("Aufnahme öffnen …", self.oeffne)
+    def _menu(self):
+        m = self.menuBar().addMenu("&File")
+        a = m.addAction("Open recording …", self.open_file)
         a.setShortcut(QtGui.QKeySequence.Open)
-        m.addAction("Testsignal erzeugen …", self.testsignal)
+        m.addAction("Generate test signal …", self.test_signal)
         m.addSeparator()
-        a = m.addAction("Beenden", self.close)
+        a = m.addAction("Quit", self.close)
         a.setShortcut(QtGui.QKeySequence.Quit)
-        h = self.menuBar().addMenu("&Hilfe")
-        h.addAction("Über GPS-Lab", self.ueber)
+        h = self.menuBar().addMenu("&Help")
+        h.addAction("About GPS-Lab", self.about)
 
-    # ---- Hilfen für die Reiter
+    # ---- helpers for the tabs
     def log(self, text):
-        self.protokoll.appendPlainText(text)
+        self.log_view.appendPlainText(text)
 
-    def eingabe(self, stumm=False):
-        pfad = self.datei.text().strip()
-        if not pfad or not os.path.isfile(os.path.expanduser(pfad)):
-            if not stumm:
-                QtWidgets.QMessageBox.warning(self, "GPS-Lab", "Bitte zuerst eine vorhandene "
-                                              "Aufnahme auswählen (Datei → Öffnen).")
+    def input(self, quiet=False):
+        path = self.file.text().strip()
+        if not path or not os.path.isfile(os.path.expanduser(path)):
+            if not quiet:
+                QtWidgets.QMessageBox.warning(self, "GPS-Lab", "Please choose an existing "
+                                              "recording first (File → Open).")
             return None
         fs = self.fs.value() * 1e6
-        return {"datei": os.path.expanduser(pfad), "format": self.format.currentText(),
+        return {"file": os.path.expanduser(path), "format": self.format.currentText(),
                 "fs": fs, "fc": self.fc.value() * 1e6}
 
-    def vorschlag(self, name):
-        pfad = self.datei.text().strip()
-        basis = Path(pfad).expanduser().parent if pfad else Path.home()
-        return basis / name if name else basis
+    def suggest(self, name):
+        path = self.file.text().strip()
+        base = Path(path).expanduser().parent if path else Path.home()
+        return base / name if name else base
 
-    def starte(self, titel, fn, fertig, knoepfe):
-        self.log(titel)
-        for k in knoepfe:
-            k.setEnabled(False)
-        self.fortschritt.show()
-        self.statusBar().showMessage(titel)
-        w = Arbeiter(fn, self)
-        w.meldung.connect(self.log)
+    def run_job(self, title, fn, done, buttons):
+        self.log(title)
+        for b in buttons:
+            b.setEnabled(False)
+        self.progress.show()
+        self.statusBar().showMessage(title)
+        w = Worker(fn, self)
+        w.message.connect(self.log)
 
-        def ende():
-            for k in knoepfe:
-                k.setEnabled(True)
-            if not any(a.isRunning() for a in self.arbeiter if a is not w):
-                self.fortschritt.hide()
+        def end():
+            for b in buttons:
+                b.setEnabled(True)
+            if not any(a.isRunning() for a in self.workers if a is not w):
+                self.progress.hide()
                 self.statusBar().clearMessage()
-            if w in self.arbeiter:
-                self.arbeiter.remove(w)
+            if w in self.workers:
+                self.workers.remove(w)
 
         def ok(r):
-            ende()
-            fertig(r)
+            end()
+            done(r)
 
-        def fehler(text):
-            ende()
-            self.log("FEHLER: " + text.splitlines()[0])
-            QtWidgets.QMessageBox.critical(self, "GPS-Lab – Fehler", text)
+        def failed(text):
+            end()
+            self.log("ERROR: " + text.splitlines()[0])
+            QtWidgets.QMessageBox.critical(self, "GPS-Lab – error", text)
 
-        w.ergebnis.connect(ok)
-        w.fehler.connect(fehler)
-        self.arbeiter.append(w)
+        w.result.connect(ok)
+        w.error.connect(failed)
+        self.workers.append(w)
         w.start()
 
-    # ---- Aktionen
-    def oeffne(self):
-        pfad, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Aufnahme öffnen", str(self.vorschlag("")),
-            "IQ-Aufnahmen (*.bin *.iq *.cs8 *.cu8 *.cs16 *.cf32 *.raw);;Alle Dateien (*)")
-        if pfad:
-            self.datei.setText(pfad)
-            self.datei_geaendert()
+    # ---- actions
+    def open_file(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Open recording", str(self.suggest("")),
+            "IQ recordings (*.bin *.iq *.cs8 *.cu8 *.cs16 *.cf32 *.raw);;All files (*)")
+        if path:
+            self.file.setText(path)
+            self.file_changed()
 
-    def datei_geaendert(self):
+    def file_changed(self):
         self.acq_dict = None
-        pfad = self.datei.text().strip()
-        tr = getattr(self, "track_reiter", None)
-        if tr is not None and tr.quelle and tr.quelle != os.path.expanduser(pfad):
-            tr.spuren, tr.quelle = [], ""        # Spuren gehören zur alten Datei
-        if pfad and os.path.isfile(os.path.expanduser(pfad)):
-            self.log(f"Aufnahme: {pfad}")
-            meta = os.path.expanduser(pfad) + ".json"
+        path = self.file.text().strip()
+        tt = getattr(self, "track_tab", None)
+        if tt is not None and tt.source and tt.source != os.path.expanduser(path):
+            tt.tracks, tt.source = [], ""        # tracks belong to the old file
+        if path and os.path.isfile(os.path.expanduser(path)):
+            self.log(f"Recording: {path}")
+            meta = os.path.expanduser(path) + ".json"
             if os.path.isfile(meta):
                 try:
                     with open(meta, encoding="utf-8") as fh:
                         m = json.load(fh)
                     self.fs.setValue(m["fs"] / 1e6)
                     self.format.setCurrentText(m["format"])
-                    self.log("  synthetische Aufnahme – Einstellungen aus .json übernommen")
+                    self.log("  synthetic recording – settings taken from .json")
                 except (OSError, ValueError, KeyError):
                     pass
 
-    def testsignal(self):
-        dlg = TestsignalDialog(self)
+    def test_signal(self):
+        dlg = TestSignalDialog(self)
         if dlg.exec() != QtWidgets.QDialog.Accepted:
             return
-        pfad, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self, "Testsignal speichern unter", str(self.vorschlag("testsignal.bin")),
-            "IQ-Aufnahmen (*.bin)")
-        if not pfad:
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save test signal as", str(self.suggest("testsignal.bin")),
+            "IQ recordings (*.bin)")
+        if not path:
             return
-        from .signalgen import erzeuge_datei, zufalls_szenario
+        from .signalgen import generate_file, random_scenario
         fs = self.fs.value() * 1e6
-        sz = zufalls_szenario(dlg.anzahl.value(), fs=fs, ppm=dlg.ppm.value(), seed=dlg.seed.value(),
-                              cn0_bereich=(dlg.cn0_min.value(), dlg.cn0_max.value()),
-                              nav_tow_s=300628.0 if dlg.navnachricht.isChecked() else None)
-        dauer = dlg.dauer.value()
+        sz = random_scenario(dlg.count.value(), fs=fs, ppm=dlg.ppm.value(), seed=dlg.seed.value(),
+                             cn0_range=(dlg.cn0_min.value(), dlg.cn0_max.value()),
+                             nav_tow_s=300628.0 if dlg.nav_message.isChecked() else None)
+        duration = dlg.duration.value()
 
-        def arbeit(meldung):
+        def job(message):
             for s in sz.sats:
-                meldung(f"  PRN {s.prn:2d}: Doppler {sz.gemessener_doppler(s):+6.0f} Hz, "
-                        f"Codephase {s.code_phase:7.2f} Chips, C/N0 {s.cn0:.1f} dB-Hz")
-            erzeuge_datei(pfad, sz, dauer, "int8")
-            return pfad
+                message(f"  PRN {s.prn:2d}: Doppler {sz.measured_doppler(s):+6.0f} Hz, "
+                        f"code phase {s.code_phase:7.2f} chips, C/N0 {s.cn0:.1f} dB-Hz")
+            generate_file(path, sz, duration, "int8")
+            return path
 
-        def fertig(p):
+        def done(p):
             self.format.setCurrentText("int8")
-            self.datei.setText(p)
-            self.datei_geaendert()
-            self.log(f"Testsignal geschrieben: {p} (Sollwerte in {p}.json)")
+            self.file.setText(p)
+            self.file_changed()
+            self.log(f"Test signal written: {p} (expected values in {p}.json)")
 
-        self.starte("Erzeuge Testsignal …", arbeit, fertig, [])
+        self.run_job("Generating test signal …", job, done, [])
 
-    def ueber(self):
+    def about(self):
         QtWidgets.QMessageBox.about(
-            self, "Über GPS-Lab",
+            self, "About GPS-Lab",
             f"<h3>GPS-Lab {__version__}</h3>"
-            "<p>GPS-L1-Empfänger in Software für IQ-Aufnahmen des HackRF One – ein "
-            "Lernprojekt: Satellitensuche, Tracking, Navigationsnachricht und "
-            "Positionsbestimmung, Stufe für Stufe.</p>"
-            "<p><b>Nur Empfang.</b> Synthetische Signale werden ausschließlich als Datei "
-            "erzeugt und dürfen niemals ausgesendet werden.</p>"
-            "<p>Copyright Stefan Junger<br>Lizenz: GNU General Public License v3.0 "
-            "(GPL-3.0), siehe Datei LICENSE.</p>")
+            "<p>GPS L1 software receiver for IQ recordings of the HackRF One – a "
+            "learning project: satellite search, tracking, navigation message, "
+            "position and live operation, stage by stage.</p>"
+            "<p><b>Receive only.</b> Synthetic signals are generated as files only "
+            "and must never be transmitted.</p>"
+            "<p>Copyright Stefan Junger<br>License: GNU General Public License v3.0 "
+            "(GPL-3.0), see the file LICENSE.</p>")
 
     def closeEvent(self, ev):
-        self.aufnahme_reiter.stoppe_aufnahme()
-        self.live_reiter.stoppe(warten=True)
-        self.einst.setValue("datei", self.datei.text())
-        self.einst.setValue("format", self.format.currentText())
-        self.einst.setValue("fs_mhz", self.fs.value())
-        self.einst.setValue("fc_mhz", self.fc.value())
-        self.einst.setValue("geometrie", self.saveGeometry())
-        for w in self.arbeiter:
+        self.record_tab.stop_recording()
+        self.live_tab.stop(wait=True)
+        self.settings.setValue("file", self.file.text())
+        self.settings.setValue("format", self.format.currentText())
+        self.settings.setValue("fs_mhz", self.fs.value())
+        self.settings.setValue("fc_mhz", self.fc.value())
+        self.settings.setValue("geometry", self.saveGeometry())
+        for w in self.workers:
             w.wait(2000)
         super().closeEvent(ev)
 
 
-def macos_programmname(name: str = "GPS-Lab") -> bool:
-    """Setzt unter macOS den Namen in der Menüleiste (sonst steht dort "Python").
+def macos_app_name(name: str = "GPS-Lab") -> bool:
+    """Sets the name in the macOS menu bar (otherwise it shows "Python").
 
-    Das Programm läuft im Python-Interpreter; macOS nimmt den Namen aus dessen
-    Programmpaket. Vor dem Start von Qt wird CFBundleName im Info-Verzeichnis
-    des Pakets ersetzt (über die Objective-C-Laufzeit, ohne Zusatzpaket).
+    The program runs in the Python interpreter; macOS takes the name from its
+    application bundle. Before Qt starts, CFBundleName in the bundle's info
+    dictionary is replaced (via the Objective-C runtime, without extra packages).
     """
     if sys.platform != "darwin":
         return False
@@ -1950,23 +1958,23 @@ def macos_programmname(name: str = "GPS-Lab") -> bool:
         objc.objc_getClass.argtypes = [ctypes.c_char_p]
         objc.sel_registerName.restype = ctypes.c_void_p
         objc.sel_registerName.argtypes = [ctypes.c_char_p]
-        senden = objc.objc_msgSend
-        senden.restype = ctypes.c_void_p
+        send = objc.objc_msgSend
+        send.restype = ctypes.c_void_p
 
-        def nachricht(obj, sel, *args):
-            senden.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_void_p] * len(args)
-            return senden(obj, objc.sel_registerName(sel), *args)
+        def msg(obj, sel, *args):
+            send.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_void_p] * len(args)
+            return send(obj, objc.sel_registerName(sel), *args)
 
-        def text(t):
-            senden.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p]
-            return senden(objc.objc_getClass(b"NSString"),
-                          objc.sel_registerName(b"stringWithUTF8String:"), t.encode())
+        def nsstring(t):
+            send.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p]
+            return send(objc.objc_getClass(b"NSString"),
+                        objc.sel_registerName(b"stringWithUTF8String:"), t.encode())
 
-        paket = nachricht(objc.objc_getClass(b"NSBundle"), b"mainBundle")
-        for wahl in (b"localizedInfoDictionary", b"infoDictionary"):
-            info = nachricht(paket, wahl)
+        bundle = msg(objc.objc_getClass(b"NSBundle"), b"mainBundle")
+        for which in (b"localizedInfoDictionary", b"infoDictionary"):
+            info = msg(bundle, which)
             if info:
-                nachricht(info, b"setObject:forKey:", text(name), text("CFBundleName"))
+                msg(info, b"setObject:forKey:", nsstring(name), nsstring("CFBundleName"))
         return True
     except (OSError, AttributeError, TypeError):
         return False
@@ -1975,17 +1983,17 @@ def macos_programmname(name: str = "GPS-Lab") -> bool:
 def main(argv=None):
     import multiprocessing
     multiprocessing.freeze_support()
-    macos_programmname("GPS-Lab")
+    macos_app_name("GPS-Lab")
     app = QtWidgets.QApplication(sys.argv if argv is None else argv)
     app.setApplicationName("GPS-Lab")
     app.setOrganizationName("j-lab")
     app.setWindowIcon(icon())
-    fenster = Hauptfenster()
+    window = MainWindow()
     args = app.arguments()[1:]
     if args and os.path.isfile(args[0]):
-        fenster.datei.setText(args[0])
-        fenster.datei_geaendert()
-    fenster.show()
+        window.file.setText(args[0])
+        window.file_changed()
+    window.show()
     return app.exec()
 
 

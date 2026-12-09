@@ -1,16 +1,16 @@
-"""C/A-Code-Generator für GPS-L1 (PRN 1–32) nach IS-GPS-200.
+"""C/A code generator for GPS L1 (PRN 1–32) according to IS-GPS-200.
 
-Der C/A-Code ist ein Gold-Code der Länge 1023, gebildet aus zwei
-10-stufigen Schieberegistern:
+The C/A code is a Gold code of length 1023, formed from two 10-stage
+shift registers:
 
   G1 = 1 + x^3 + x^10
   G2 = 1 + x^2 + x^3 + x^6 + x^8 + x^9 + x^10
 
-Jeder Satellit greift G2 an zwei eigenen Stellen ab (Phase Selector);
-das XOR dieser Abgriffe entspricht einer satellitenspezifischen
-Verzögerung des G2-Codes. Ergebnis: 32 nahezu orthogonale Codes.
+Each satellite taps G2 at two specific stages (phase selector); the XOR of
+these taps equals a satellite-specific delay of the G2 code. Result: 32
+nearly orthogonal codes.
 
-Konvention: Logikwert 0 -> +1, Logikwert 1 -> -1.
+Convention: logic value 0 -> +1, logic value 1 -> -1.
 """
 
 from __future__ import annotations
@@ -19,9 +19,9 @@ from functools import lru_cache
 
 import numpy as np
 
-from .konstanten import CODE_LEN, F_CHIP
+from .constants import CODE_LEN, F_CHIP
 
-# G2-Abgriffe (Phase Selector) für PRN 1–32 laut IS-GPS-200, Tabelle 3-Ia
+# G2 taps (phase selector) for PRN 1–32 per IS-GPS-200, table 3-Ia
 G2_TAPS = {
     1: (2, 6),   2: (3, 7),   3: (4, 8),   4: (5, 9),   5: (1, 9),
     6: (2, 10),  7: (1, 8),   8: (2, 9),   9: (3, 10), 10: (2, 3),
@@ -32,8 +32,8 @@ G2_TAPS = {
     31: (3, 8),  32: (4, 9),
 }
 
-# Erste 10 Chips (oktal) laut IS-GPS-200, Tabelle 3-Ia – dienen als Prüfwerte
-ERSTE_CHIPS_OKTAL = {
+# First 10 chips (octal) per IS-GPS-200, table 3-Ia – used as check values
+FIRST_CHIPS_OCTAL = {
     1: 0o1440,  2: 0o1620,  3: 0o1710,  4: 0o1744,  5: 0o1133,  6: 0o1455,
     7: 0o1131,  8: 0o1454,  9: 0o1626, 10: 0o1504, 11: 0o1642, 12: 0o1750,
     13: 0o1764, 14: 0o1772, 15: 0o1775, 16: 0o1776, 17: 0o1156, 18: 0o1467,
@@ -45,9 +45,9 @@ ERSTE_CHIPS_OKTAL = {
 
 @lru_cache(maxsize=None)
 def ca_code_bits(prn: int) -> np.ndarray:
-    """C/A-Code als Logikfolge (0/1, uint8, 1023 Chips)."""
+    """C/A code as logic sequence (0/1, uint8, 1023 chips)."""
     if prn not in G2_TAPS:
-        raise ValueError(f"PRN {prn} ungültig (erlaubt: 1–32)")
+        raise ValueError(f"invalid PRN {prn} (allowed: 1–32)")
     g1 = [1] * 10
     g2 = [1] * 10
     t1, t2 = G2_TAPS[prn]
@@ -63,16 +63,16 @@ def ca_code_bits(prn: int) -> np.ndarray:
 
 
 def ca_code(prn: int) -> np.ndarray:
-    """C/A-Code als ±1-Folge (float32, 1023 Chips)."""
+    """C/A code as ±1 sequence (float32, 1023 chips)."""
     return (1.0 - 2.0 * ca_code_bits(prn)).astype(np.float32)
 
 
 def sampled_code(prn: int, fs: float, n: int, code_phase: float = 0.0,
                  chip_rate: float = F_CHIP) -> np.ndarray:
-    """C/A-Code mit Abtastrate fs auf n Samples abgetastet.
+    """C/A code sampled at rate fs for n samples.
 
-    code_phase: Codephase [Chips] beim ersten Sample
-    chip_rate:  Chiprate [Chips/s] (inkl. Code-Doppler, falls gewünscht)
+    code_phase: code phase [chips] at the first sample
+    chip_rate:  chip rate [chips/s] (including code Doppler if desired)
     """
     code = ca_code(prn)
     chips = code_phase + np.arange(n) * (chip_rate / fs)
@@ -80,9 +80,9 @@ def sampled_code(prn: int, fs: float, n: int, code_phase: float = 0.0,
     return code[idx]
 
 
-def erste_chips_oktal(prn: int, anzahl: int = 10) -> int:
-    """Die ersten `anzahl` Chips (Logikwerte) als Zahl – zum Vergleich mit IS-GPS-200."""
-    wert = 0
-    for b in ca_code_bits(prn)[:anzahl]:
-        wert = (wert << 1) | int(b)
-    return wert
+def first_chips_octal(prn: int, count: int = 10) -> int:
+    """The first `count` chips (logic values) as a number – for comparison with IS-GPS-200."""
+    value = 0
+    for b in ca_code_bits(prn)[:count]:
+        value = (value << 1) | int(b)
+    return value

@@ -1,0 +1,262 @@
+"""Tests of stage 6A: jamming and spoofing guard.
+
+All jamming and spoofing signals exist only as files or in memory –
+they are never transmitted.
+"""
+
+import copy
+import math
+
+import numpy as np
+import pytest
+
+from gpslab import guard as gd
+from gpslab import live
+from gpslab import navigation as nv
+from gpslab import position as po
+from gpslab.signalgen import Jammer, SatSignal, Scenario, generate, generate_file
+
+T_START = 300626.0
+WEEK = 2448
+
+
+def _gps_unix(tow):
+    return nv.GPS_EPOCH.timestamp() + WEEK * nv.WEEK_S + tow - po.DEFAULT_LEAP_SECONDS
+
+
+# ---------------------------------------------------------------- generator
+def test_jammer_in_generator():
+    sz = Scenario(fs=2e6, seed=1, sats=[SatSignal(prn=3, cn0=45, start_s=0.5)],
+                  jammers=[Jammer("cw", 30.0, 1e5, 0.2, 0.4), Jammer("noise", 10.0, 0, 0.6)])
+    x = generate(sz, int(0.8 * sz.fs))
+    p = [10 * np.log10(np.mean(np.abs(x[i:i + 200000]) ** 2)) for i in range(0, x.size, 200000)]
+    quiet = p[0]
+    assert p[2] - quiet == pytest.approx(30.0, abs=0.3)     # 0.2–0.4 s: continuous wave
+    assert p[4] - quiet == pytest.approx(0.0, abs=0.3)      # quiet in between
+    assert p[7] - quiet == pytest.approx(10.4, abs=0.4)     # from 0.6 s: noise (+1 part noise floor)
+    # spectrum: line exactly at 100 kHz
+    seg = x[int(0.25 * sz.fs):int(0.25 * sz.fs) + 8192]
+    f = np.fft.fftfreq(seg.size, 1 / sz.fs)
+    assert f[np.argmax(np.abs(np.fft.fft(seg)))] == pytest.approx(1e5, abs=300)
+    with pytest.raises(ValueError):
+        generate(Scenario(fs=2e6, jammers=[Jammer("pulse", 10.0)]), 1000)
+
+
+# ---------------------------------------------------------------- single checks
+def _noise(rng, n, sigma=3.4):
+    return ((rng.standard_normal(n) + 1j * rng.standard_normal(n)) * sigma / math.sqrt(2)) \
+        .astype(np.complex64)
+
+
+def test_level_spectrum_and_hold():
+    fs = 2e6
+    g = gd.Guard(fs)
+    rng = np.random.default_rng(2)
+    n = 4096 * 32
+    for t in range(1, 13):
+        g.spectrum(float(t), _noise(rng, n))
+    assert g.level_ref == pytest.approx(10 * math.log10(3.4 ** 2 / 128 ** 2), abs=0.2)
+    assert g.p["level"].level == 0 and g.p["spectrum"].level == 0
+    # weak continuous wave: level hardly changed, but a new line
+    tt = np.arange(n) / fs
+    for t in range(13, 16):
+        g.spectrum(float(t), _noise(rng, n) + (1.5 * np.exp(2j * np.pi * 250e3 * tt))
+                   .astype(np.complex64))
+    assert g.p["level"].level == 0
+    assert g.p["spectrum"].level == 2 and "+250.0 kHz" in g.p["spectrum"].text
+    assert g.traffic_light()["jamming"] == 2 and g.traffic_light()["spoofing"] == 0
+    # noise jammer +7 dB
+    g.spectrum(16.0, _noise(rng, n, 3.4 * 10 ** (7 / 20)))
+    assert g.p["level"].level == 2
+    # hold: the level drops only after hold_s without a finding
+    for t in range(17, 25):
+        g.spectrum(float(t), _noise(rng, n))
+    assert g.p["level"].level == 2
+    for t in range(25, 30):
+        g.spectrum(float(t), _noise(rng, n))
+    assert g.p["level"].level == 0 and g.p["level"].max_level == 2
+    assert any("normal again" in e for e in g.events)
+
+
+def test_cn0_checks_and_consequences():
+    g = gd.Guard(2e6)
+    values = {3: 33.0, 8: 36.0, 14: 41.0, 22: 30.0}
+    for t in range(0, 40):
+        g.channels(float(t), values)
+    assert g.p["cn0_drop"].level == 0 and g.p["cn0_pattern"].level == 0
+    # all 9 dB weaker at the same time
+    for t in range(40, 45):
+        g.channels(float(t), {p: c - 9.0 for p, c in values.items()})
+    assert g.p["cn0_drop"].level == 2 and "shadowing" in g.p["cn0_drop"].text
+    # three losses in a short time
+    for i, prn in enumerate((3, 8, 14)):
+        g.loss(45.0 + i, prn)
+    assert g.p["losses"].level == 1
+    # consequence: a position jump after the jamming started does not count as spoofing
+    g._set(50.0, "jump", 2, "position jumped by 900 m")
+    a = g.traffic_light()
+    assert a["spoofing"] == 0 and a["consequences"] == ["jump"] and "corrupted" in a["text"]
+    # spoofing pattern: all strong and equal
+    g2 = gd.Guard(2e6)
+    for t in range(0, 5):
+        g2.channels(float(t), {p: 47.0 + 0.1 * (p % 3) for p in (1, 4, 9, 17, 23)})
+    assert g2.p["cn0_pattern"].level == 1 and "almost equal" in g2.p["cn0_pattern"].text
+    assert g2.traffic_light()["text"].startswith("Spoofing")
+    g3 = gd.Guard(2e6)
+    g3.channels(0.0, {1: 58.0, 4: 40.0, 9: 35.0, 17: 44.0})
+    assert "unnaturally strong" in g3.p["cn0_pattern"].text
+
+
+class _S:
+    """Minimal solution for the position, clock and time checks."""
+
+    def __init__(self, ecef, clock_m, t_gps):
+        self.ecef, self.clock_m, self.t_gps = np.asarray(ecef, float), clock_m, t_gps
+
+
+def test_position_clock_time():
+    f = po.maidenhead_square("JO31jf")
+    ref = po.lla_to_ecef(f["lat"], f["lon"], 0.0)
+    g = gd.Guard(2e6, reference_ecef=ref)
+    here = po.lla_to_ecef(f["lat"] + 0.005, f["lon"], 80.0)
+    rng = np.random.default_rng(1)
+    for t in range(30):
+        g.solution(float(t), _S(here + rng.normal(0, 15, 3), 1000.0 + 105.0 * t, T_START + t),
+                   gps_expected=T_START + t + 0.4)
+    for k in ("position", "jump", "clock", "time"):
+        assert g.p[k].level == 0, (k, g.p[k].text)
+    assert g.p["position"].text.startswith("0.6 km")
+    # spoofer takes over: position 2 km away, clock jumps by 20 µs, time +40 s
+    away = po.lla_to_ecef(f["lat"] + 0.02, f["lon"] + 0.01, 80.0)
+    for t in range(30, 34):
+        g.solution(float(t), _S(away, 1000.0 + 105.0 * t + 6000.0, T_START + t + 40.0),
+                   gps_expected=T_START + t)
+    assert g.p["jump"].level == 2 and "jumped" in g.p["jump"].text
+    assert g.p["clock"].level == 1 and "20.0 µs" in g.p["clock"].text
+    assert g.p["time"].level == 2 and "+40.0 s" in g.p["time"].text
+    assert g.p["position"].level == 0                      # 2 km: still in the reference area
+    g._set(40.0, "position", 0, "")
+    g.solution(40.0, _S(po.lla_to_ecef(52.52, 13.40, 40.0), 0.0, T_START + 40))
+    assert g.p["position"].level == 2                      # Berlin instead of Düsseldorf
+    # week change in the time comparison
+    g2 = gd.Guard(2e6)
+    g2.solution(0.0, _S(here, 0.0, 1.0), gps_expected=604799.0)
+    assert g2.p["time"].level == 0 and "+2.0 s" in g2.p["time"].text
+
+
+def test_ephemeris():
+    g = gd.Guard(2e6)
+    eph = nv.example_ephemeris(7, nv.toe_for(T_START), WEEK)
+    g.ephemeris(1.0, 7, eph, copy.deepcopy(eph))
+    assert g.p["ephemeris"].level == 0 and "matches" in g.p["ephemeris"].text
+    wrong = copy.deepcopy(eph)
+    wrong["m0"] += 1e-4                                    # ≈ 2.7 km along the orbit
+    g.ephemeris(2.0, 7, wrong, eph)
+    assert g.p["ephemeris"].level == 1 and "deviates" in g.p["ephemeris"].text
+    impossible = copy.deepcopy(eph)
+    impossible["sqrt_a"] *= 1.05
+    g.ephemeris(3.0, 7, impossible)
+    assert g.p["ephemeris"].level == 2 and "impossible" in g.p["ephemeris"].text
+
+
+def test_peak_job():
+    fs = 2e6
+    real = SatSignal(prn=12, doppler=1500.0, code_phase=200.0, cn0=42.0)
+    fake = SatSignal(prn=12, doppler=1500.0, code_phase=650.0, cn0=46.0)
+    other = SatSignal(prn=5, doppler=-800.0, code_phase=900.0, cn0=44.0)
+    n = int(0.05 * fs)
+    for sats, expected in (([real, other], False), ([real, other, fake], True)):
+        iq = generate(Scenario(fs=fs, seed=3, sats=sats), n)
+        chans = [(12, 1500.0, 200.0 * fs / 1.023e6), (5, -800.0, 900.0 * fs / 1.023e6)]
+        res = {e["prn"]: e for e in gd.peak_job(iq, 0, fs, chans, 40)["results"]}
+        assert res[5]["z2"] < 7.0
+        if not expected:
+            assert res[12]["z2"] < 7.0 and res[12]["tracking_strongest"]
+        else:
+            e = res[12]
+            assert e["z2"] > 20 and not e["tracking_strongest"]   # the weaker one is tracked
+            assert abs(abs(e["offset_chips"]) - 450.0) < 2.0
+            assert 2.0 < e["separation_db"] < 6.0
+
+
+def test_time_from_filename():
+    import time
+    t = gd.time_from_filename("/x/gps_live_20261209_182533.bin")
+    assert time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) == "2026-12-09 18:25:33"
+    assert gd.time_from_filename("/x/recording.bin") is None
+
+
+# ---------------------------------------------------------------- live with scenarios
+def _cache(path, sz):
+    c = live.EphemerisCache(path)
+    for s in sz.sats:
+        e = nv.example_ephemeris(s.prn, nv.toe_for(T_START), WEEK)
+        e["week"] = WEEK
+        c.remember(s.prn, e)
+    return path
+
+
+def _run(path, sz, eph, history=None):
+    q = live.FileSource(path, sz.fs, speed=0, reference_time=_gps_unix(T_START))
+    msgs = []
+    r = live.LiveReceiver(q, live.LiveParams(fs=sz.fs, cache=eph, wait_for_search=True),
+                          message=msgs.append)
+    cb = None
+    if history is not None:
+        cb = lambda z: history.append((z["runtime_s"], z["guard"]["level"]))
+    z = r.run(callback=cb, interval=0.0)
+    return r, z["guard"], "\n".join(msgs)
+
+
+@pytest.fixture(scope="module")
+def folder(tmp_path_factory):
+    return tmp_path_factory.mktemp("guard")
+
+
+def test_live_continuous_wave(folder):
+    """First 12 s undisturbed (no false alarm), then a continuous wave: jamming, no spoofing."""
+    sz, _ = gd.example_scenario("JO31jf", 18.0, max_sats=5,
+                                jammers=[Jammer("cw", 25.0, 213e3, 12.0)])
+    path = str(folder / "cw.bin")
+    generate_file(path, sz, 18.0)
+    history = []
+    r, g, text = _run(path, sz, _cache(str(folder / "cw.json"), sz), history)
+    before = [s for t, s in history if t < 12.0]
+    assert before and max(before) == 0, text
+    p = {x["key"]: x for x in g["checks"]}
+    assert p["level"]["max_level"] == 2 and p["spectrum"]["max_level"] == 2, text
+    assert "+212.9 kHz" in p["spectrum"]["max_text"]
+    assert p["time"]["level"] == 0
+    assert g["jamming"] == 2 and g["spoofing"] == 0 and g["text"].startswith("Jamming"), g
+    assert "Guard alarm: Spectrum" in text
+
+
+def test_live_spoofer_from_start(folder):
+    """Spoofer (stronger, 60 km away, time +60 s) is found instead of the real signals."""
+    sz, _ = gd.example_scenario("JO31jf", 16.0, max_sats=5,
+                                spoofer={"locator": "JO31nr", "cn0": 48.0, "time_offset_s": 60.0})
+    path = str(folder / "spoof.bin")
+    generate_file(path, sz, 16.0)
+    r, g, text = _run(path, sz, _cache(str(folder / "spoof.json"), sz))
+    p = {x["key"]: x for x in g["checks"]}
+    assert r.first_fix_s is not None and r.first_fix_s < 9.0, text
+    assert p["position"]["level"] == 2 and "km from the reference location" in p["position"]["text"]
+    assert p["time"]["level"] == 2 and "+60.0 s" in p["time"]["text"]
+    assert p["cn0_pattern"]["max_level"] == 1
+    assert p["peaks"]["level"] >= 1 and p["peaks"]["active"], text
+    assert p["level"]["level"] == 0
+    assert g["spoofing"] == 2 and g["jamming"] == 0 and g["text"].startswith("Spoofing")
+
+
+def test_live_spoofer_later(folder):
+    """Spoofer appears after 8 s next to the tracked real signals: double peaks."""
+    sz, _ = gd.example_scenario("JO31jf", 16.0, max_sats=5,
+                                spoofer={"locator": "JO31nr", "cn0": 48.0, "start_s": 8.0})
+    path = str(folder / "later.bin")
+    generate_file(path, sz, 16.0)
+    r, g, text = _run(path, sz, _cache(str(folder / "later.json"), sz))
+    p = {x["key"]: x for x in g["checks"]}
+    assert p["peaks"]["level"] == 2, text
+    assert "the weaker one is being tracked" in p["peaks"]["text"]
+    assert p["position"]["level"] == 0                     # real signals are still tracked
+    assert g["spoofing"] == 2 and g["jamming"] == 0

@@ -1,4 +1,4 @@
-"""Ermöglicht den Aufruf als `python -m gpslab …`."""
+"""Allows running as `python -m gpslab …`."""
 import sys
 
 from .cli import main

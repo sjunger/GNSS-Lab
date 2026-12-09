@@ -473,7 +473,8 @@ class NavKanal:
         """Erster gültiger Subframe: Sample ↔ GPS-Sendezeit (Grundlage für Stufe 4)."""
         for sf in self.subframes:
             if sf.paritaet[1]:
-                return {"sample": sf.sample, "tow_s": sf.tow_s, "bit": sf.bit}
+                return {"sample": sf.sample, "tow_s": sf.tow_s, "bit": sf.bit,
+                        "periode": int(self.strom.periode[sf.bit])}
         return None
 
     def als_dict(self) -> dict:
@@ -576,6 +577,11 @@ def ergebnis_dict(kanaele: Sequence[NavKanal], quelle: str = "") -> dict:
 # ---------------------------------------------------------------------------
 # Kodierer: Navigationsnachricht für synthetische Signale
 # ---------------------------------------------------------------------------
+def toe_fuer(tow_s: float) -> float:
+    """Bezugszeit t_oe der Beispiel-Ephemeriden: nächste volle 2-Stunden-Marke."""
+    return (math.floor(tow_s / 7200) * 7200 + 7200) % WOCHE_S
+
+
 def beispiel_ephemeride(prn: int, toe: float, woche: int) -> dict:
     """Plausible, reproduzierbare Bahn- und Uhrparameter für einen Satelliten."""
     r = np.random.default_rng(1000 + prn)
@@ -645,8 +651,7 @@ def kodiere_nachricht(prn: int, tow_start_s: float, n_bits: int, woche: int,
     vor = int(round((tow_start_s - erstes_sf * SUBFRAME_S) * 50))
     anzahl = int(math.ceil((vor + n_bits) / BITS_PRO_SUBFRAME)) + 1
     if eph is None:
-        toe = (math.floor(tow_start_s / 7200) * 7200 + 7200) % WOCHE_S
-        eph = beispiel_ephemeride(prn, toe, woche)
+        eph = beispiel_ephemeride(prn, toe_fuer(tow_start_s), woche)
     iono = dict(BEISPIEL_IONO_UTC if iono_utc is None else iono_utc, sv_id=SV_ID_IONO, data_id=1)
     teile = []
     d29s = d30s = 0

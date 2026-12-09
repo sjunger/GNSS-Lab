@@ -71,6 +71,9 @@ def test_oberflaeche_alle_reiter(app, tmp_path):
     w.nav_reiter.tab.selectRow(1)
     app.processEvents()
     assert w.nav_reiter.baum.topLevelItemCount() >= 2
+    w.pos_reiter.start()                 # 3 s reichen nicht für Ephemeriden
+    app.processEvents()
+    assert "Keine Position" in w.pos_reiter.text.text()
     w.close()
     assert einst.value("datei") == datei
     # Neues Fenster: Navigation direkt – Suche und Tracking laufen automatisch vorher

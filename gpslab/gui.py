@@ -8,6 +8,7 @@ Die Oberfläche bedient dieselben Funktionen wie die Kommandozeile:
   Reiter "Satellitensuche"  – Stufe 1, Acquisition (gpslab acq)
   Reiter "Tracking"         – Stufe 2, Tracking (gpslab track)
   Reiter "Navigation"       – Stufe 3, Navigationsnachricht (gpslab nav)
+  Reiter "Position"         – Stufe 4, Positionsbestimmung (gpslab pos)
 Rechenintensive Schritte laufen in einem Hintergrund-Thread.
 """
 
@@ -30,10 +31,12 @@ except ImportError as e:  # pragma: no cover
 
 from . import __version__
 from . import iq as iqm
-from .acquisition import AcqParameter, acquire, korrelation, nachsuche, samples_pro_ms
+from .acquisition import (AcqParameter, acquire, korrelation, nachsuche, samples_pro_ms,
+                          suche_gestuft)
 from .konstanten import F_CHIP, F_L1
 from . import navigation as nav
 from . import hackrf
+from . import position as po
 from .tracking import (MODUS_PLL, TrackParameter, lade, speichere, starts_aus_acq,
                        verfolge_alle)
 
@@ -685,13 +688,8 @@ class TrackReiter(QtWidgets.QWidget):
             erg_acq = None
             if acq is None:
                 meldung("Keine Satellitensuche für diese Datei – führe sie zuerst aus …")
-                n = samples_pro_ms(e["fs"])
-                start = int(round(skip * e["fs"] / 1000))
-                iq = iqm.read_iq(datei, e["format"], start, max(acq_par.ms, nach) * n,
-                                 remove_dc=True)
-                erg_acq = acquire(iq, acq_par, start_sample=start)
-                if nach and erg_acq.versatz_sicher:
-                    nachsuche(erg_acq, iq, nach)
+                erg_acq, iq = suche_gestuft(datei, e["format"], acq_par, skip_ms=skip,
+                                            nachsuche_ms=nach, meldung=meldung)
                 acq = erg_acq.als_dict()
                 erg_acq = (erg_acq, iq, datei)
             starts = starts_aus_acq(acq)
@@ -1002,6 +1000,222 @@ class NavReiter(QtWidgets.QWidget):
             self.haupt.log(f"Gespeichert: {pfad}")
 
 
+# ---------------------------------------------------------------- Reiter: Position
+
+class PosReiter(QtWidgets.QWidget):
+    def __init__(self, haupt):
+        super().__init__()
+        self.haupt = haupt
+        self.loesungen = []
+        self.zus = None
+        einst = haupt.einst
+        lay = QtWidgets.QVBoxLayout(self)
+        kopf = QtWidgets.QHBoxLayout()
+        self.intervall = _zahlfeld(1.0, 0.1, 10, 1, 0.5, "s")
+        self.maske = _zahlfeld(5.0, 0, 40, 0, 5, "°")
+        self.referenz = QtWidgets.QLineEdit(str(einst.value("position/referenz", "JO31jf")))
+        self.referenz.setMaximumWidth(90)
+        self.iono = QtWidgets.QCheckBox("Ionosphäre")
+        self.iono.setChecked(True)
+        self.tropo = QtWidgets.QCheckBox("Troposphäre")
+        self.tropo.setChecked(True)
+        for name, w, tip in (("Epochenabstand", self.intervall, "eine Lösung je Intervall"),
+                             ("Elevationsmaske", self.maske, "tiefere Satelliten verwerfen"),
+                             ("Referenz-Locator", self.referenz,
+                              "bekannter Standort für die Plausibilitätsprüfung (leer = keine)")):
+            v = QtWidgets.QVBoxLayout()
+            lbl = QtWidgets.QLabel(name)
+            lbl.setToolTip(tip)
+            w.setToolTip(tip)
+            v.addWidget(lbl)
+            v.addWidget(w)
+            kopf.addLayout(v)
+        v = QtWidgets.QVBoxLayout()
+        v.addWidget(self.iono)
+        v.addWidget(self.tropo)
+        kopf.addLayout(v)
+        kopf.addWidget(_hinweis(
+            "Pseudoentfernungen aus Tracking (Codeperioden) und Navigationsdaten (Sendezeit), "
+            "Korrekturen für Satellitenuhr, Erddrehung, Ionosphäre und Troposphäre, Lösung nach "
+            "kleinsten Quadraten. Braucht ≥ 4 Satelliten mit vollständiger Ephemeride; fehlende "
+            "Schritte laufen automatisch vorher."), 1)
+        kn = QtWidgets.QVBoxLayout()
+        self.knopf = QtWidgets.QPushButton("Position bestimmen")
+        self.knopf.clicked.connect(self.start)
+        self.speichern = QtWidgets.QPushButton("Ergebnis speichern …")
+        self.speichern.setEnabled(False)
+        self.speichern.clicked.connect(self.speichere)
+        kn.addWidget(self.knopf)
+        kn.addWidget(self.speichern)
+        kopf.addLayout(kn)
+        lay.addLayout(kopf)
+
+        split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        self.text = QtWidgets.QLabel("–")
+        self.text.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.text.setWordWrap(True)
+        self.text.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
+        rollen = QtWidgets.QScrollArea()
+        rollen.setWidgetResizable(True)
+        rollen.setWidget(self.text)
+        split.addWidget(rollen)
+        rechts = QtWidgets.QWidget()
+        g = QtWidgets.QGridLayout(rechts)
+        g.setContentsMargins(0, 0, 0, 0)
+        self.p_himmel = _plot("Himmelsansicht (Mitte = Zenit, Kreise 30°/60°)")
+        self.p_himmel.setAspectLocked(True)
+        self.p_himmel.hideAxis("bottom")
+        self.p_himmel.hideAxis("left")
+        self.p_himmel.showGrid(False, False)
+        self.p_wolke = _plot("Position je Epoche relativ zum Mittel", "Ost [m]", "Nord [m]")
+        self.p_wolke.setAspectLocked(True)
+        self.p_res = _plot("Residuen (gemessen − berechnet)", "Zeit [s]", "m")
+        _legende(self.p_res)
+        g.addWidget(self.p_himmel, 0, 0)
+        g.addWidget(self.p_wolke, 0, 1)
+        g.addWidget(self.p_res, 1, 0, 1, 2)
+        g.setRowStretch(0, 3)
+        g.setRowStretch(1, 2)
+        split.addWidget(rechts)
+        split.setSizes([480, 900])
+        lay.addWidget(split, 1)
+
+    def start(self):
+        tr, nr = self.haupt.track_reiter, self.haupt.nav_reiter
+        if nr.kanaele and tr.spuren and nr.quelle == tr.quelle:
+            self.rechne()
+        elif tr.spuren:
+            nr.dekodiere()
+            self.rechne()
+        else:
+            self.haupt.log("Noch kein Tracking für diese Datei – suche und verfolge zuerst …")
+            tr.start(danach=lambda: (nr.dekodiere(), self.rechne()))
+
+    def rechne(self):
+        tr, nr = self.haupt.track_reiter, self.haupt.nav_reiter
+        if not tr.spuren or not nr.kanaele:
+            return
+        kan, hinweise = po.kanaele_aus(tr.spuren, nr.kanaele)
+        iono = next((k.iono_utc for k in nr.kanaele if k.iono_utc), None)
+        if self.iono.isChecked() and iono is None:
+            hinweise.append("keine Ionosphärenparameter empfangen – Klobuchar mit Standardwerten")
+        for h in hinweise:
+            self.haupt.log("  " + h)
+        if len(kan) < 4:
+            self.text.setText(f"<b>Keine Position:</b> nur {len(kan)} Satellit(en) mit Zeitmarke "
+                              "und vollständiger Ephemeride, nötig sind 4.<br>"
+                              + "<br>".join(hinweise)
+                              + "<br>Tipp: Aufnahme von mindestens 40 s verwenden.")
+            self.loesungen, self.zus = [], None
+            self.speichern.setEnabled(False)
+            return
+        kor = po.Korrekturen(ionosphaere=self.iono.isChecked(),
+                             troposphaere=self.tropo.isChecked(), iono_parameter=iono)
+        self.fs = tr.spuren[0].fs
+        self.loesungen = po.positionen(kan, self.fs, self.intervall.value(), kor,
+                                       self.maske.value())
+        ref = self.referenz.text().strip() or None
+        self.haupt.einst.setValue("position/referenz", self.referenz.text().strip())
+        if ref:
+            try:
+                po.maidenhead_feld(ref)
+            except (ValueError, IndexError):
+                self.haupt.log(f"Referenz-Locator '{ref}' ungültig – keine Prüfung")
+                ref = None
+        woche = next((k.woche for k in nr.kanaele if k.woche is not None), None)
+        self.zus = po.zusammenfassung(self.loesungen, ref, woche,
+                                      iono["dt_ls"] if iono else None, kan) if self.loesungen else None
+        self.hinweise = hinweise
+        self.quelle = tr.quelle
+        self.zeige()
+
+    def zeige(self):
+        z = self.zus
+        self.speichern.setEnabled(bool(z))
+        for p in (self.p_himmel, self.p_wolke, self.p_res):
+            p.clear()
+        if not z:
+            self.text.setText("<b>Keine Lösung gefunden.</b>")
+            return
+        st, d = z["streuung_m"], z["dop"]
+        zeilen = [
+            f"<span style='font-size:15pt'><b>{z['breite']:.6f}° N &nbsp; {z['laenge']:.6f}° O"
+            f"</b></span>",
+            f"<span style='font-size:13pt'>Locator <b>{z['locator']}</b> &nbsp; Höhe "
+            f"{z['hoehe']:.0f} m (Ellipsoid)</span>",
+            f"Mittel über {z['epochen']} Epochen, Satelliten {', '.join(map(str, z['satelliten']))}",
+            f"Streuung: Ost {st['ost']:.1f} m · Nord {st['nord']:.1f} m · Höhe {st['oben']:.1f} m",
+            f"DOP: PDOP {d['pdop']:.1f} · HDOP {d['hdop']:.1f} · VDOP {d['vdop']:.1f} · "
+            f"TDOP {d['tdop']:.1f}",
+            f"Zeit: {z['gps_zeit']} = <b>{z['utc']}</b>",
+            f"Empfängeruhr-Drift {z['uhrdrift_ppm']:+.3f} ppm" if z.get("uhrdrift_ppm") is not None
+            else "",
+        ]
+        if z.get("pruefung"):
+            zeilen.append("<br><b>Plausibilität:</b>")
+            for p in z["pruefung"]:
+                farbe = "#1a7f37" if p["ok"] else "#c0392b"
+                zeilen.append(f"<span style='color:{farbe}'>{'✓' if p['ok'] else '✗'}</span> "
+                              f"{p['text']}")
+        self.text.setText("<br>".join(x for x in zeilen if x))
+        self.haupt.log(f"Position: {z['breite']:.6f}° {z['laenge']:.6f}° {z['locator']}, "
+                       f"Höhe {z['hoehe']:.0f} m, PDOP {d['pdop']:.1f}")
+        # Himmelsansicht
+        hp = self.p_himmel
+        w = np.linspace(0, 2 * np.pi, 181)
+        for r in (30, 60, 90):
+            hp.plot(r * np.sin(w), r * np.cos(w), pen=pg.mkPen("#bbb"))
+        for a in range(0, 360, 45):
+            hp.plot([0, 90 * np.sin(np.radians(a))], [0, 90 * np.cos(np.radians(a))],
+                    pen=pg.mkPen("#ddd"))
+        for txt, x, y in (("N", 0, 98), ("O", 98, 0), ("S", 0, -98), ("W", -98, 0)):
+            t = pg.TextItem(txt, color="#555", anchor=(0.5, 0.5))
+            t.setPos(x, y)
+            hp.addItem(t)
+        mitte = self.loesungen[len(self.loesungen) // 2]
+        for p, (az, el) in mitte.az_el.items():
+            r = 90 - el
+            x, y = r * np.sin(np.radians(az)), r * np.cos(np.radians(az))
+            farbe = "#1f77b4" if p in mitte.sats else "#d62728"
+            hp.plot([x], [y], pen=None, symbol="o", symbolSize=24, symbolBrush=farbe,
+                    symbolPen=None)
+            t = pg.TextItem(str(p), color="w", anchor=(0.5, 0.5))
+            t.setPos(x, y)
+            hp.addItem(t)
+        hp.setRange(xRange=(-105, 105), yRange=(-105, 105))
+        # Wolke
+        mittel = np.array(z["ecef"])
+        r = po.enu_matrix(z["breite"], z["laenge"])
+        enu = np.array([r @ (l.ecef - mittel) for l in self.loesungen])
+        t = np.array([l.sample / self.fs for l in self.loesungen])
+        farben = [pg.intColor(int(255 * (x - t[0]) / max(t[-1] - t[0], 1e-9)), 300, maxValue=200)
+                  for x in t]
+        self.p_wolke.addItem(pg.ScatterPlotItem(enu[:, 0], enu[:, 1], size=7, brush=farben,
+                                                pen=None))
+        self.p_wolke.plot([0], [0], pen=None, symbol="+", symbolSize=18, symbolBrush="r",
+                          symbolPen=pg.mkPen("r", width=2))
+        weite = max(30.0, 1.3 * float(np.abs(enu[:, :2]).max()))
+        self.p_wolke.setRange(xRange=(-weite, weite), yRange=(-weite, weite))
+        # Residuen
+        prns = sorted({p for l in self.loesungen for p in l.residuen})
+        for i, p in enumerate(prns):
+            tt = [l.sample / self.fs for l in self.loesungen if p in l.residuen]
+            rr = [l.residuen[p] for l in self.loesungen if p in l.residuen]
+            self.p_res.plot(tt, rr, pen=pg.mkPen(FARBEN[i % len(FARBEN)], width=1.5),
+                            name=f"PRN {p}")
+
+    def speichere(self):
+        if not self.zus:
+            return
+        pfad, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Position speichern", str(self.haupt.vorschlag("position.json")), "JSON (*.json)")
+        if pfad:
+            with open(pfad, "w", encoding="utf-8") as fh:
+                json.dump(po.ergebnis_dict(self.loesungen, self.zus, self.quelle, self.hinweise),
+                          fh, indent=2, ensure_ascii=False)
+            self.haupt.log(f"Gespeichert: {pfad}")
+
+
 # ---------------------------------------------------------------- Testsignal-Dialog
 
 class TestsignalDialog(QtWidgets.QDialog):
@@ -1075,10 +1289,12 @@ class Hauptfenster(QtWidgets.QMainWindow):
         self.acq_reiter = AcqReiter(self)
         self.track_reiter = TrackReiter(self)
         self.nav_reiter = NavReiter(self)
+        self.pos_reiter = PosReiter(self)
         self.reiter.addTab(self.aufnahme_reiter, "1 · Aufnahme")
         self.reiter.addTab(self.acq_reiter, "2 · Satellitensuche")
         self.reiter.addTab(self.track_reiter, "3 · Tracking")
         self.reiter.addTab(self.nav_reiter, "4 · Navigation")
+        self.reiter.addTab(self.pos_reiter, "5 · Position")
 
         self.protokoll = QtWidgets.QPlainTextEdit()
         self.protokoll.setReadOnly(True)

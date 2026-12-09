@@ -449,3 +449,37 @@ def nachsuche(erg: AcqErgebnis, iq: np.ndarray, ms: int) -> List[int]:
                 k.hinweis = "Sat-Doppler außerhalb des Bereichs"
     erg.rechenzeit += time.time() - t0
     return neu
+
+
+def suche_gestuft(path: str, fmt: str, par: AcqParameter, skip_ms: float = 100,
+                  nachsuche_ms: int = 400, lang_ms: int = 200, min_sats: int = 4,
+                  meldung=print) -> tuple:
+    """Satellitensuche, die bei wenigen Funden automatisch länger integriert.
+
+    1. Schnelle Suche mit par.ms (Standard 20 ms) und – wenn der Quarzversatz
+       sicher ist – Nachsuche mit nachsuche_ms im schmalen Fenster.
+    2. Weniger als min_sats gefunden: erneute Suche mit lang_ms über den
+       vollen Doppler-Bereich (≈10·log10(lang_ms/par.ms) dB empfindlicher),
+       danach wieder Nachsuche.
+    Rückgabe (AcqErgebnis, iq-Ausschnitt).
+    """
+    from dataclasses import replace
+    from .iq import read_iq
+    n = samples_pro_ms(par.fs)
+    start = int(round(skip_ms * par.fs / 1000))
+    ms_lesen = max(par.ms, nachsuche_ms or 0, lang_ms or 0)
+    iq = read_iq(path, fmt, start, ms_lesen * n, remove_dc=True)
+    if iq.size < par.ms * n:
+        raise ValueError("Aufnahme zu kurz für die Satellitensuche")
+    erg = acquire(iq, par, start_sample=start)
+    if nachsuche_ms and iq.size >= nachsuche_ms * n:
+        nachsuche(erg, iq, nachsuche_ms)
+    if len(erg.gefunden()) < min_sats and lang_ms and lang_ms > par.ms and iq.size >= lang_ms * n:
+        meldung(f"  nur {len(erg.gefunden())} Satellit(en) mit {par.ms} ms – suche mit "
+                f"{lang_ms} ms Integration erneut …")
+        erg2 = acquire(iq, replace(par, ms=lang_ms), start_sample=start)
+        if nachsuche_ms and nachsuche_ms > lang_ms and iq.size >= nachsuche_ms * n:
+            nachsuche(erg2, iq, nachsuche_ms)
+        if len(erg2.gefunden()) > len(erg.gefunden()):
+            erg = erg2
+    return erg, iq

@@ -238,3 +238,82 @@ def navigation(kanaele, fs: float, datei: Optional[str] = None, anzeigen: bool =
     ax.grid(alpha=0.3, axis="x")
     fig.tight_layout()
     _ausgeben(plt, fig, datei, anzeigen)
+
+
+def position(loesungen, zus: dict, fs: float, referenz: Optional[str] = None,
+             datei: Optional[str] = None, anzeigen: bool = True):
+    """Positionswolke, Himmelsansicht, DOP/Satelliten und Residuen."""
+    plt = _plt(anzeigen)
+    from .position import enu_matrix, lla_zu_ecef, maidenhead_feld
+    fig = plt.figure(figsize=(14, 10))
+    mittel = np.array(zus["ecef"])
+    r = enu_matrix(zus["breite"], zus["laenge"])
+    enu = np.array([r @ (l.ecef - mittel) for l in loesungen])
+    t = np.array([l.sample / fs for l in loesungen])
+
+    ax = fig.add_subplot(2, 2, 1)
+    sc = ax.scatter(enu[:, 0], enu[:, 1], c=t, s=12, cmap="viridis")
+    fig.colorbar(sc, ax=ax, label="Zeit [s]")
+    ax.plot(0, 0, "r+", ms=14, mew=2, label="Mittelwert")
+    weite = max(30.0, 1.3 * float(np.abs(enu[:, :2]).max()))
+    if referenz:
+        f = maidenhead_feld(referenz)
+        mitte = r @ (lla_zu_ecef(f["lat"], f["lon"], zus["hoehe"]) - mittel)
+        d = float(np.hypot(mitte[0], mitte[1]))
+        richtung = np.degrees(np.arctan2(mitte[0], mitte[1])) % 360
+        if d < weite:
+            ax.plot(mitte[0], mitte[1], "kx", ms=10, label=f"Mitte {referenz}")
+        else:
+            ax.annotate("", xy=(0.9 * weite * mitte[0] / d, 0.9 * weite * mitte[1] / d),
+                        xytext=(0, 0), arrowprops=dict(arrowstyle="->", color="0.4"))
+        ax.text(0.02, 0.02, f"Mitte {referenz}: {d:.0f} m in Richtung {richtung:.0f}°",
+                transform=ax.transAxes, fontsize=8, color="0.3")
+    ax.set_xlim(-weite, weite)
+    ax.set_ylim(-weite, weite)
+    ax.set_aspect("equal")
+    ax.set_xlabel("Ost [m]")
+    ax.set_ylabel("Nord [m]")
+    ax.set_title(f"Positionen je Epoche – Mittel {zus['breite']:.5f}° {zus['laenge']:.5f}° "
+                 f"({zus['locator']})", fontsize=10)
+    ax.legend(fontsize=8)
+    ax.grid(alpha=0.3)
+
+    ax = fig.add_subplot(2, 2, 2, projection="polar")
+    ax.set_theta_zero_location("N")
+    ax.set_theta_direction(-1)
+    mitte = loesungen[len(loesungen) // 2]
+    for p, (az, el) in mitte.az_el.items():
+        farbe = "tab:blue" if p in mitte.sats else "tab:red"
+        ax.plot(np.radians(az), 90 - el, "o", ms=12, color=farbe)
+        ax.annotate(str(p), (np.radians(az), 90 - el), color="white", ha="center", va="center",
+                    fontsize=8, weight="bold")
+    ax.set_rlim(0, 90)
+    ax.set_rticks([0, 30, 60, 90])
+    ax.set_yticklabels(["90°", "60°", "30°", "0°"])
+    ax.set_title("Himmelsansicht (Mitte = Zenit, rot = verworfen)", fontsize=10)
+
+    ax = fig.add_subplot(2, 2, 3)
+    for k in ("pdop", "hdop", "vdop"):
+        ax.plot(t, [l.dop[k] for l in loesungen], label=k.upper())
+    ax2 = ax.twinx()
+    ax2.step(t, [len(l.sats) for l in loesungen], "k:", where="mid", label="Satelliten")
+    ax2.set_ylabel("Satelliten")
+    ax2.set_ylim(0, max(len(l.sats) for l in loesungen) + 2)
+    ax.set_xlabel("Zeit [s]")
+    ax.set_title("Geometrie (DOP) und Anzahl Satelliten", fontsize=10)
+    ax.legend(fontsize=8, loc="upper left")
+    ax.grid(alpha=0.3)
+
+    ax = fig.add_subplot(2, 2, 4)
+    prns = sorted({p for l in loesungen for p in l.residuen})
+    for p in prns:
+        tt = [l.sample / fs for l in loesungen if p in l.residuen]
+        ax.plot(tt, [l.residuen[p] for l in loesungen if p in l.residuen], ".-", ms=3, lw=0.8,
+                label=f"PRN {p}")
+    ax.set_xlabel("Zeit [s]")
+    ax.set_ylabel("m")
+    ax.set_title("Residuen (gemessen − berechnet)", fontsize=10)
+    ax.legend(fontsize=8)
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    _ausgeben(plt, fig, datei, anzeigen)

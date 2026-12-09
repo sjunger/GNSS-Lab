@@ -20,7 +20,7 @@ synthetischen Daten automatisch getestet (inspiriert vom 40C3-Vortrag
 | 1 | Acquisition (Satellitensuche) | fertig | `gpslab acq` → [Doku](docs/stufe1_acquisition.md) |
 | 2 | Tracking (DLL, FLL/PLL, Bitsync) | fertig | `gpslab track` → [Doku](docs/stufe2_tracking.md) |
 | 3 | Navigationsnachricht (Parität, TOW, Woche, Ephemeriden, Uhr) | fertig | `gpslab nav` → [Doku](docs/stufe3_navigation.md) |
-| 4 | Positionsbestimmung | geplant | |
+| 4 | Positionsbestimmung (Pseudoentfernungen, Korrekturen, DOP, Locator, Plausibilität) | fertig | `gpslab pos` → [Doku](docs/stufe4_position.md) |
 | 5 | Live-Betrieb und Oberfläche | geplant | |
 | 6 | Erweiterungen (Jamming/Spoofing, Galileo, …) | später | |
 
@@ -49,19 +49,20 @@ Manuell (Entwicklung): `python3 -m venv .venv && .venv/bin/pip install -e ".[dev
 
 ## Oberfläche und Kommandozeile
 
-Die **Oberfläche** führt in vier Reitern durch die Stufen:
+Die **Oberfläche** führt in fünf Reitern durch die Stufen:
 
 1. **Aufnahme:** mit dem HackRF aufnehmen (Start/Stopp, Live-Pegel), danach Pegel und Spektrum.
 2. **Satellitensuche:** Balkendiagramm, Tabelle und Korrelationsfläche.
 3. **Tracking:** Bits, C/N0, Doppler, Lock sowie eine Detailansicht je Kanal.
 4. **Navigation:** Subframes, Parität, GPS-Zeit, Ephemeriden und Uhrkorrektur.
+5. **Position:** Koordinaten, Locator, DOP, Himmelsansicht und Plausibilitätsprüfung.
 
 Über *Datei → Testsignal erzeugen* lässt sich ohne Hardware eine
 synthetische Aufnahme erstellen. Einstellungen und die zuletzt geöffnete Datei
 merkt sich das Programm.
 
 Die **Kommandozeile** bietet dieselben Funktionen und eignet sich für Skripte:
-`gpslab aufnahme | info | synth | acq | track | trackplot | nav` (jeweils mit `--help`).
+`gpslab aufnahme | info | synth | acq | track | trackplot | nav | pos` (jeweils mit `--help`).
 
 ## Aufnahme mit dem HackRF
 
@@ -99,6 +100,7 @@ gpslab acq  ~/gps_l1.bin --plot          # Satelliten suchen
 gpslab acq  ~/gps_l1.bin --nachsuche 400 --json ergebnisse/acq.json
 gpslab track ~/gps_l1.bin --acq ergebnisse/acq.json --plot   # Satelliten verfolgen
 gpslab nav ~/gps_l1.bin --json ergebnisse/nav.json            # Navigationsnachricht
+gpslab pos ~/gps_l1_60s.bin --plot                            # Position (≥ 40 s Aufnahme)
 
 # Ohne Hardware: synthetische Aufnahme erzeugen und auswerten
 gpslab synth test.bin --dauer 1 --seed 1
@@ -116,6 +118,7 @@ gpslab/
   acquisition.py   Stufe 1: PCPS-Acquisition, Versatzschätzung, Plausibilität
   tracking.py      Stufe 2: DLL, FLL/PLL, Bitsync, C/N0, Lock, Falsch-Lock-Detektor
   navigation.py    Stufe 3: Subframes, Parität, Ephemeriden, Uhrkorrektur, Kodierer
+  position.py      Stufe 4: Bahnen, Pseudoentfernungen, Korrekturen, Ausgleich, DOP, Locator
   plots.py         Grafiken für die Kommandozeile (matplotlib)
   hackrf.py        Aufnahme über hackrf_transfer (nur Empfang, Sendeoptionen gesperrt)
   cli.py           Kommandozeile `gpslab`
@@ -132,7 +135,7 @@ referenz/          ursprüngliches Skript gps_acq.py (Ausgangspunkt)
 ## Tests
 
 ```bash
-.venv/bin/pytest          # ca. 40 s, inkl. Oberflächen-Rauchtest (offscreen)
+.venv/bin/pytest          # ca. 1 min, inkl. Oberflächen-Rauchtest (offscreen)
 ```
 
 Geprüft werden u. a. die ersten 10 Chips aller 32 PRNs gegen IS-GPS-200, die
@@ -143,7 +146,9 @@ Abtastraten). Für das Tracking werden Code- und Trägerfehler, Bitgrenze,
 fehlerfreie Navigationsbits und C/N0 gegen die Sollwerte des Generators
 geprüft (45 bis 31 dB-Hz). Die Navigationsnachricht wird mit einem echten
 Subframe als Prüfvektor, mit gestörten Bitströmen und Ende zu Ende geprüft,
-einschließlich der Zeitmarke gegen den Generator.
+einschließlich der Zeitmarke gegen den Generator. Für die Position erzeugt
+der Generator bahnkonsistente Signale zu einem frei wählbaren Empfängerort;
+die Lösung muss diesen Ort auf wenige Meter treffen.
 
 ## Lizenz
 

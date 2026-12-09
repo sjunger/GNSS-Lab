@@ -308,22 +308,19 @@ def _soll_vergleich(args, erg):
 # --------------------------------------------------------------------------- track
 
 def _acq_fuer_tracking(args) -> dict:
-    """Startwerte: aus --acq JSON oder durch eigene Acquisition."""
-    from .acquisition import AcqParameter, acquire, nachsuche, samples_pro_ms
-    from .iq import read_iq
+    """Startwerte: aus --acq JSON oder durch eigene (gestufte) Acquisition."""
+    from .acquisition import AcqParameter, suche_gestuft
     if args.acq:
         with open(args.acq, encoding="utf-8") as fh:
             return json.load(fh)
     print("Keine --acq-Datei angegeben: führe zuerst die Acquisition aus …")
     par = AcqParameter(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
                        doppler_mitte=_mittenversatz(args))
-    n = samples_pro_ms(args.fs)
-    start = int(round(args.skip * args.fs / 1000))
-    ms_lesen = max(args.ms, args.nachsuche or 0)
-    iq = read_iq(args.datei, args.format, start, ms_lesen * n, remove_dc=True)
-    erg = acquire(iq, par, start_sample=start)
-    if args.nachsuche:
-        nachsuche(erg, iq, args.nachsuche)
+    try:
+        erg, _iq = suche_gestuft(args.datei, args.format, par, skip_ms=args.skip,
+                                 nachsuche_ms=args.nachsuche, lang_ms=args.lang_ms)
+    except ValueError as e:
+        sys.exit(str(e))
     print(f"  gefunden: {', '.join(str(k.prn) for k in erg.gefunden()) or 'keine'} "
           f"({erg.rechenzeit:.1f} s)")
     return erg.als_dict()
@@ -510,6 +507,90 @@ def cmd_nav(args):
         plots.navigation(kanaele, spuren[0].fs if spuren else args.fs, args.bild, args.plot)
 
 
+# --------------------------------------------------------------------------- pos
+
+def _nav_und_spuren(args):
+    from .navigation import dekodiere, referenz_aus_datei
+    if args.spur:
+        from .tracking import lade
+        _pruefe_datei(args.spur)
+        spuren, meta = lade(args.spur)
+        print(f"Spuren aus {args.spur} (Quelle {meta.get('quelle')})")
+        quelle = meta.get("quelle") or args.datei
+    else:
+        spuren, _par = _spuren_berechnen(args)
+        quelle = args.datei
+    if args.prn:
+        spuren = [sp for sp in spuren if sp.prn in args.prn]
+    return spuren, dekodiere(spuren, referenz_aus_datei(quelle)), quelle
+
+
+def cmd_pos(args):
+    from . import position as po
+    spuren, navk, quelle = _nav_und_spuren(args)
+    kan, hinweise = po.kanaele_aus(spuren, navk)
+    iono = next((k.iono_utc for k in navk if k.iono_utc), None)
+    if not args.ohne_iono and iono is None:
+        hinweise.append("Keine Ionosphärenparameter empfangen (Subframe 4, Seite 18) – "
+                        "Klobuchar mit Standardwerten")
+    kor = po.Korrekturen(ionosphaere=not args.ohne_iono, troposphaere=not args.ohne_tropo,
+                         iono_parameter=iono)
+    print(f"Satelliten mit Zeitmarke und Ephemeride: "
+          f"{', '.join(str(k.prn) for k in kan) or 'keine'}")
+    for h in hinweise:
+        print("  Hinweis: " + h)
+    if len(kan) < 4:
+        sys.exit("Für eine Position werden mindestens 4 Satelliten mit vollständiger Ephemeride "
+                 "gebraucht – längere Aufnahme (≥ 40 s) verwenden.")
+    fs = spuren[0].fs
+    t0 = time.time()
+    ls = po.positionen(kan, fs, args.intervall, kor, args.maske)
+    if not ls:
+        sys.exit("Keine Lösung gefunden.")
+    woche = next((k.woche for k in navk if k.woche is not None), None)
+    ls_sek = iono["dt_ls"] if iono else None
+    z = po.zusammenfassung(ls, args.referenz, woche, ls_sek, kan)
+    print(f"{len(ls)} Epochen im Abstand {args.intervall:g} s gelöst ({time.time() - t0:.2f} s)\n")
+    print("   t [s]  Sats  Breite [°]   Länge [°]   Höhe [m]  PDOP  HDOP  RMS [m]  Uhr [km]")
+    schritt = max(1, len(ls) // 12)
+    for l in ls[::schritt]:
+        la, lo, h = l.lla
+        print(f"  {(l.sample / fs):6.1f}  {len(l.sats):4d}  {la:10.6f}  {lo:10.6f}  {h:9.1f}  "
+              f"{l.dop['pdop']:4.1f}  {l.dop['hdop']:4.1f}  {l.rms:7.1f}  {l.uhr_m / 1000:8.2f}")
+    st = z["streuung_m"]
+    print(f"""
+Position (Mittel über {z['epochen']} Epochen):
+  Breite {z['breite']:.6f}°  Länge {z['laenge']:.6f}°  Höhe {z['hoehe']:.1f} m über Ellipsoid
+  Locator {z['locator']}
+  Streuung Ost {st['ost']:.1f} m, Nord {st['nord']:.1f} m, Höhe {st['oben']:.1f} m
+  DOP: GDOP {z['dop']['gdop']:.1f}  PDOP {z['dop']['pdop']:.1f}  HDOP {z['dop']['hdop']:.1f}  \
+VDOP {z['dop']['vdop']:.1f}  TDOP {z['dop']['tdop']:.1f}
+  Zeit: {z['gps_zeit']} = {z['utc']} (GPS − UTC = {z['schaltsekunden']} s)
+  Empfängeruhr: Fehler {z['uhrfehler_ms']:+.3f} ms (willkürlicher Start), Drift {z['uhrdrift_ppm']:+.3f} ppm""")
+    sats = ls[len(ls) // 2]
+    print("\n  PRN  Azimut  Elevation  Residuum [m]")
+    for p in sorted(sats.az_el):
+        az, el = sats.az_el[p]
+        r = sats.residuen.get(p)
+        print(f"  {p:3d}  {az:5.0f}°  {el:8.1f}°  " + (f"{r:+11.1f}" if r is not None else "  verworfen"))
+    if z.get("doppler"):
+        print("\nDoppler-Kontrolle (Bahn ↔ Träger):")
+        for p, w in sorted(z["doppler"]["satelliten"].items()):
+            print(f"  PRN {p:2d}: Bahn {w['bahn_hz']:+8.1f} Hz, gemessen {w['gemessen_hz']:+8.1f} Hz, "
+                  f"Differenz {w['differenz_hz']:+7.1f} Hz")
+    if "pruefung" in z:
+        print(f"\nPlausibilität (Referenz {args.referenz}):")
+        for p in z["pruefung"]:
+            print(f"  {'✓' if p['ok'] else '✗'} {p['text']}")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(po.ergebnis_dict(ls, z, quelle, hinweise), fh, indent=2, ensure_ascii=False)
+        print(f"\nErgebnis gespeichert: {args.json}")
+    if args.plot or args.bild:
+        from . import plots
+        plots.position(ls, z, fs, args.referenz, args.bild, args.plot)
+
+
 # --------------------------------------------------------------------------- aufnahme
 
 def cmd_aufnahme(args):
@@ -557,6 +638,8 @@ def _tracking_optionen(p):
     p.add_argument("--doppler", type=_zahl, default=10000, help="Acquisition: Suchbereich ± [Hz]")
     p.add_argument("--nachsuche", type=int, default=400, metavar="MS",
                    help="Acquisition: Nachsuche mit MS ms (Standard 400, 0 = aus)")
+    p.add_argument("--lang-ms", type=int, default=200, metavar="MS",
+                   help="Acquisition: bei weniger als 4 Funden erneut mit MS ms (Standard 200, 0 = aus)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -673,6 +756,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ohne-soll", action="store_true",
                    help="keinen Vergleich mit DATEI.json (synthetische Sollwerte)")
     p.set_defaults(func=cmd_nav)
+
+    p = sub.add_parser("pos", help="Stufe 4: Position bestimmen")
+    _gemeinsame_eingabe(p)
+    p.add_argument("--spur", metavar="NPZ",
+                   help="gespeicherte Spuren aus 'gpslab track --npz' (sonst wird verfolgt)")
+    _tracking_optionen(p)
+    p.add_argument("--intervall", type=float, default=1.0, help="Abstand der Epochen [s] (Standard 1)")
+    p.add_argument("--maske", type=float, default=5.0, help="Elevationsmaske [°] (Standard 5)")
+    p.add_argument("--ohne-iono", action="store_true", help="ohne Ionosphärenkorrektur")
+    p.add_argument("--ohne-tropo", action="store_true", help="ohne Troposphärenkorrektur")
+    p.add_argument("--referenz", default="JO31jf",
+                   help="Locator für die Plausibilitätsprüfung (Standard JO31jf, '' = keine)")
+    p.add_argument("--json", metavar="DATEI", help="Ergebnis als JSON speichern")
+    p.add_argument("--plot", action="store_true", help="Grafiken anzeigen")
+    p.add_argument("--bild", metavar="PNG", help="Grafik als Datei speichern")
+    p.set_defaults(func=cmd_pos)
     return ap
 
 

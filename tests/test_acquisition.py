@@ -145,3 +145,22 @@ def test_schwacher_satellit_ueber_signifikanz():
     assert k.ratio < 2.5 and k.signifikanz > 12 and k.ok
     assert abs(_dcp(k.code_phase_chips, 940.0)) < 0.25
     assert not erg.kanal(14).gefunden
+
+
+def test_suche_gestuft(tmp_path):
+    """Schwache Satelliten: 20 ms reichen nicht, die gestufte Suche nimmt 200 ms."""
+    from gpslab.acquisition import AcqParameter, acquire, suche_gestuft
+    from gpslab.iq import read_iq
+    from gpslab.signalgen import SatSignal, Szenario, erzeuge_datei
+    pfad = str(tmp_path / "schwach.bin")
+    sz = Szenario(fs=4e6, ppm=0.6, seed=12, sats=[
+        SatSignal(prn=p, doppler=d, code_phase=c, cn0=31.0)
+        for p, d, c in ((3, 1500, 100), (9, -2200, 400), (17, 800, 900), (25, -300, 222))])
+    erzeuge_datei(pfad, sz, 0.55)
+    par = AcqParameter(fs=4e6)
+    kurz = acquire(read_iq(pfad, "int8", 400000, 80000, remove_dc=True), par)
+    assert len(kurz.gefunden()) < 4
+    meldungen = []
+    erg, _ = suche_gestuft(pfad, "int8", par, nachsuche_ms=0, meldung=meldungen.append)
+    assert sorted(k.prn for k in erg.gefunden()) == [3, 9, 17, 25]
+    assert erg.parameter.ms == 200 and meldungen

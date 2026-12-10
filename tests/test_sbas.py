@@ -105,3 +105,57 @@ def test_sbas_tracker_symbol_boundary():
     assert tr._boundary(np.array([90.0, 110.0])) is None     # noise: no clear position
     assert tr._boundary(np.array([2143.0, 1588.0])) == 0     # weak signal (S148, 30 dB-Hz)
     assert tr._boundary(np.array([1650.0, 1600.0])) is None
+
+
+class _FakeTracker:
+    """Stands in for an SbasTracker: prompt values of a symbol stream (2 code
+    periods per symbol), of which only the newest `window` periods are kept."""
+
+    def __init__(self, symbols, fs=4e6):
+        self.all_ip = np.repeat(symbols, 2).astype(np.float64)
+        self.fs = fs
+        self.bit_boundary = 0
+        self.k = 0
+        self.k0 = 0
+        self.active = True
+        self.status = "tracking"
+        self.data = {}
+
+    def advance_to(self, k, window=36000):
+        self.k = k
+        self.k0 = max(0, k - window)
+        sl = slice(self.k0, k)
+        n = k - self.k0
+        self.data = {"ip": self.all_ip[sl], "mode": np.ones(n), "cn0": np.full(n, 35.0),
+                     "sample": np.arange(self.k0, k) * self.fs / 1000}
+
+    def advance(self, end):
+        pass
+
+    def track(self, copy=False):
+        import types
+        return types.SimpleNamespace(data=self.data, bit_boundary=(0 - self.k0) % 2,
+                                     k0=self.k0, prn=136)
+
+
+def test_live_decoding_with_a_moving_window():
+    """Messages are found in a window of the newest symbols; the symbol
+    pairing stays right when the window start moves by an odd number of
+    symbols (live replay: only the first message was decoded before)."""
+    rng = np.random.default_rng(3)
+    msgs = [mask_msg([2, 5, 7]), fast_msg([1.5, -2.25, 0.5])] * 4
+    bits = np.concatenate([rng.integers(0, 2, 11).astype(np.uint8)] + msgs)
+    sym = 1.0 - 2.0 * sbas.conv_encode(bits) + rng.normal(0, 0.3, 2 * len(bits))
+    fake = _FakeTracker(sym)
+    lv = sbas.LiveSbas(4e6, None)
+    ch = sbas._LiveChannel(fake)
+    lv.channels[136] = ch
+    total = len(fake.all_ip)
+    for k in range(2200, total + 1, 1001):          # odd steps in symbols as well
+        fake.advance_to(k, window=6000)
+        lv._decode(136, ch)
+    fake.advance_to(total, window=6000)
+    lv._decode(136, ch)
+    assert ch.messages == len(msgs)
+    lv.feed(lambda s: 1000.0 + s / 4e6)
+    assert lv.corr.for_sat(2, 1000.0 + total / 4000, None)["prc"] == 1.5

@@ -146,7 +146,7 @@ Source code: <a href="https://github.com/sjunger/GNSS-Lab">https://github.com/sj
         ["6A", "Guard against jamming and spoofing", c("guard")],
         ["6B", "Galileo E1 incl. OSNMA authentication", c("--system galileo|both")],
         ["6C", "Accuracy: Doppler velocity, carrier smoothing, Kalman filter", c("--solver")],
-        ["6D", "EGNOS (SBAS) corrections, offline", c("sbas") + ", " + c("--sbas")],
+        ["6D", "EGNOS (SBAS) corrections, also live", c("sbas") + ", " + c("--sbas")],
     ], [10, 60, 30]))
 
     # ---------------------------------------------------------------- 2
@@ -256,9 +256,10 @@ gnsslab live --system both                      # live with the HackRF"""))
     a(PAGE + "<h3>Tab 6 · Live</h3>")
     a("<p>Continuous reception from the HackRF – or replay of a recording – with "
       "channel list, sky view and a position every second. Systems: GPS, Galileo or "
-      "both. The column <i>OSNMA</i> shows per Galileo satellite whether its ephemeris "
-      "and clock are authenticated (green), a tag was wrong (red) or the operator sent "
-      "the OSNMA alert (orange). The guard shows its traffic light and the table of all "
+      "both. The column <i>OSNMA/EGNOS</i> shows per Galileo satellite whether its "
+      "ephemeris and clock are authenticated (green), a tag was wrong (red) or the "
+      "operator sent the OSNMA alert (orange); for GPS satellites it shows "
+      "<i>EGNOS</i> when an EGNOS correction applies (check box <i>EGNOS</i>, chapter 10). The guard shows its traffic light and the table of all "
       "checks (chapter 8). Optionally the raw data are captured to a file.</p>")
     a(figure(shots, "tab6_live.png", "Tab 6: live operation (replay of a synthetic recording)"))
 
@@ -287,7 +288,8 @@ gnsslab live --system both                      # live with the HackRF"""))
         ("sbas FILE", "stage 6D: EGNOS/SBAS messages and corrections",
          "--duration, --doppler HZ, --messages"),
         ("live", "stage 5: live operation or replay",
-         "--file, --speed, --capture BIN, --duration, --system, --no-guard, --no-osnma"),
+         "--file, --speed, --capture BIN, --duration, --system, --no-guard, --no-osnma, "
+         "--sbas"),
         ("guard FILE", "stage 6A: check a recording for jamming and spoofing",
          "--start-time, --reference, --cache, --save PNG, --json"),
     ]
@@ -405,8 +407,11 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
                          " overrides)"],
         ["18/26 ionosphere, others", "counted, not applied"],
     ], [32, 68]))
-    a("<p>Not yet available: the EGNOS ionospheric grid, integrity (protection "
-      "levels), EGNOS in live operation and in the user interface.</p>")
+    a("<p>In live operation " + c("gnsslab live --sbas") + " or the check box "
+      "<i>EGNOS</i> in tab 6 receives the SBAS satellites as well. A line "
+      "<i>EGNOS</i> shows each of them, and the column <i>OSNMA/EGNOS</i> marks every GPS "
+      "satellite whose correction applies. Not yet available: the EGNOS ionospheric "
+      "grid and integrity (protection levels).</p>")
 
     # ---------------------------------------------------------------- 11
     a("<h2>11 Files and folders</h2>")

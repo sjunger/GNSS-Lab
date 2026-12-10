@@ -59,8 +59,40 @@ fast correction from a satellite that is not in test mode is used.
 Not done:
 - The ionospheric grid. The IGP band tables were not available reliably here.
 - Integrity (protection levels) and degradation (UDRE → weights).
-- Live operation.
 - Using the GEO satellites as ranging sources.
+
+## Live operation
+
+```bash
+gnsslab live --system both --sbas            # or tab 6, check box "EGNOS"
+```
+
+- The SBAS search waits until the receiver's frequency offset is known
+  (position fix, GPS search or stored drift). It then searches PRN 120–148
+  in 200 ms within ±1.5 kHz of the offset, as a background job like the
+  satellite search. Without a known offset it searches ±6 kHz after 60 s.
+  Up to three SBAS satellites are tracked; the others are searched again
+  every 2 minutes.
+- Every 2 s each SBAS channel decodes the newest 2000 symbols (4 s). Every
+  message lies whole in one of these windows; messages already taken are
+  recognised by their time stamp. The symbol pairing is kept in absolute
+  symbol numbers. Kept relative to the window, it broke as soon as the window
+  start moved by an odd number of symbols: in the first replay only one
+  message per satellite was decoded.
+- The messages get their GPS time from the position fix. Before the first
+  fix the newest 60 messages wait.
+- Display: a line "EGNOS: …" with the state of each SBAS satellite, and in the
+  channel table "EGNOS" for every GPS satellite whose correction applies
+  now (column OSNMA/EGNOS).
+
+Replay of the 15-minute recording (240 s, as fast as possible):
+- S121, S136 and S148 found 5 s after the search started. The first
+  messages came 4 s later.
+- S148 recognised as test mode.
+- 12 GPS satellites corrected.
+- Mean position with EGNOS 0.6 m east and 1 m higher than without, same
+  spread.
+- Compute load 41 % of one core (the SBAS search runs in the search process).
 
 ## Result with a real recording (10 December 2026, 15 min)
 

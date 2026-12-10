@@ -988,7 +988,8 @@ def cmd_live(args):
                          estimator=_estimator_params(args, _centre_offset(args)),
                          systems=("gps", "galileo") if args.system == "both" else (args.system,),
                          offset_prior=None if args.no_stored_drift else (_drift_start() or None),
-                         osnma=not args.no_osnma, osnma_dir=args.osnma_dir)
+                         osnma=not args.no_osnma, osnma_dir=args.osnma_dir,
+                         sbas=args.sbas, sbas_test=args.sbas_test)
     print("Ephemeris cache: " + (cache or "off"))
     print("Ctrl+C stops.\n")
     rx = live.LiveReceiver(source, lp, message=lambda t: print("  " + t))
@@ -1007,6 +1008,11 @@ def cmd_live(args):
           f"dropped {z['dropped_s']:.1f} s")
     if z.get("osnma"):
         print(f"OSNMA: {z['osnma']['summary']}")
+    if z.get("sbas"):
+        b = z["sbas"]
+        print(f"SBAS: {b['summary']}"
+              + (f"; corrected now: {', '.join(f'G{p:02d}' for p in b['corrected'])}"
+                 if b["corrected"] else ""))
     zz = z["summary"]
     if not zz:
         print("No position determined. " + (z["note"] or ""))
@@ -1217,6 +1223,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-guard", action="store_true",
                    help="switch off the jamming and spoofing guard")
     _osnma_options(p)
+    p.add_argument("--sbas", action="store_true",
+                   help="stage 6D: receive EGNOS/SBAS and apply its corrections")
+    p.add_argument("--sbas-test", action="store_true",
+                   help="use SBAS corrections even while type 0 (test mode) is sent")
     _estimator_options(p)
     p.set_defaults(func=cmd_live)
 

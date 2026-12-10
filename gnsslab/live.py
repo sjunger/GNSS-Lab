@@ -51,6 +51,7 @@ from . import inav
 from . import navigation as nv
 from . import osnma
 from . import position as po
+from . import sbas
 from .acquisition import samples_per_ms
 from .constants import F_L1, PRNS
 from .iq import get_format
@@ -487,6 +488,9 @@ class LiveParams:
     # GSC OSNMA server (public key, Merkle tree) are read from this folder
     osnma: bool = True
     osnma_dir: Optional[str] = None
+    # EGNOS/SBAS (stage 6D): track the SBAS satellites and apply their corrections
+    sbas: bool = False
+    sbas_test: bool = False            # use corrections even while type 0 is sent
 
 
 @dataclass
@@ -571,6 +575,12 @@ class LiveReceiver:
         if self.par.osnma and "galileo" in self.par.systems:
             mat, self._osnma_notes = osnma.load_material(self.par.osnma_dir)
             self.osnma = osnma.Receiver(**mat)
+        self.sbas: Optional[sbas.LiveSbas] = None
+        self._sbas_search = None
+        self.next_sbas_search = int(10.0 * self.fs)
+        if self.par.sbas:
+            self.sbas = sbas.LiveSbas(self.fs, self.par.track, self.par.sbas_test,
+                                      window_s=self.par.window_s, report=self.report)
         self._new: List[str] = []
         self.compute_time = 0.0
         self._last = deque(maxlen=50)       # (signal time, compute time) for the load
@@ -614,6 +624,9 @@ class LiveReceiver:
             self.ring.write(start, iq)
             for lc in self.channels.values():
                 lc.tracker.advance(self.ring.end)
+            if self.sbas is not None:
+                self.sbas.advance(self.ring.end)
+                self._check_sbas_search()
             self._losses()
             self._guard_step()
             self._check_search()
@@ -761,6 +774,59 @@ class LiveReceiver:
         if len(systems) > 1 and first:
             gap = 0.5                                 # search the other system right away
         self.next_search = self.ring.end + int(gap * self.fs)
+
+    def _check_sbas_search(self) -> None:
+        """SBAS satellites are geostationary: their Doppler is essentially the
+        receiver's frequency offset. The search waits for a known offset
+        (position fix, GPS search, stored drift) and then covers ±1.5 kHz;
+        without one, after 60 s it covers ±6 kHz."""
+        if self._sbas_search is not None:
+            if not self._sbas_search.done():
+                return
+            try:
+                res = self._sbas_search.result()
+            except (BrokenProcessPool, OSError, RuntimeError):
+                res = None
+            self._sbas_search = None
+            if res is not None:
+                self.sbas.adopt(res, self.ring, self.ring.end)
+        if self.ring.end < self.next_sbas_search or self._search is not None:
+            return
+        free = self.sbas.free_prns()
+        if not free or len(self.sbas.channels) >= self.sbas.max_channels:
+            self.next_sbas_search = self.ring.end + int(60 * self.fs)
+            return
+        offset, _, _ = self._search_offset("galileo")
+        if offset is None and self.ring.end < 60 * self.fs:
+            self.next_sbas_search = self.ring.end + int(5 * self.fs)
+            return
+        span = 1500.0 if offset is not None else 6000.0
+        n = 200 * samples_per_ms(self.fs)
+        if self.ring.end - int(0.1 * self.fs) < n:
+            return
+        iq, start = self.ring.latest(n)
+        self._sbas_search = self._executor().submit(sbas.search_iq, iq, start, self.fs, free,
+                                                    offset or 0.0, span)
+        self.report(f"SBAS search ({len(free)} PRNs, ±{span:.0f} Hz around "
+                    f"{offset or 0.0:+.0f} Hz) running …")
+        # found ones stay; a new search for the others every 2 minutes
+        self.next_sbas_search = self.ring.end + int(120 * self.fs)
+
+    def _sbas_label(self, lc: LiveChannel) -> str:
+        """"EGNOS" when a correction for this GPS satellite applies now."""
+        if self.sbas is None or lc.galileo or lc.eph is None:
+            return ""
+        t = self._gps_time_of(self.ring.end)
+        if t is None:
+            return ""
+        iode = lc.eph.get("iode") if lc.eph else None
+        return "EGNOS" if self.sbas.corr.for_sat(lc.prn, t, iode) is not None else ""
+
+    def _gps_time_of(self, sample: float) -> Optional[float]:
+        if not self.solutions:
+            return None
+        last = self.solutions[-1]
+        return last.t_gps + (sample - last.sample) / self.fs
 
     def _search_offset(self, system: str) -> tuple:
         """Known receiver frequency offset for the next search:
@@ -1030,7 +1096,10 @@ class LiveReceiver:
             if lc.galileo:
                 tow -= po.ggto_s(self.ggto, tow)                 # GST -> GPS time
                 period_s = 0.004
-            chans.append(po.Channel(lc.prn, lc.eph, d["sample"], ok, lc.time_mark[0] - tr.k0,
+            eph = lc.eph
+            if self.sbas is not None and not lc.galileo and "prn" not in eph:
+                eph = lc.eph = dict(eph, prn=lc.prn)        # SBAS corrections need the PRN
+            chans.append(po.Channel(lc.prn, eph, d["sample"], ok, lc.time_mark[0] - tr.k0,
                                     tow, d["f_carrier"], d["carrier_phase"], d["cn0"],
                                     period_s))
         self.pos_channels = chans
@@ -1051,6 +1120,9 @@ class LiveReceiver:
         corr = po.Corrections(ionosphere=self.par.ionosphere,
                               troposphere=self.par.troposphere, iono_params=self.iono,
                               isb=self.par.isb)
+        if self.sbas is not None:
+            self.sbas.feed(self._gps_time_of)
+            corr.sbas = self.sbas.corr
         sol, snapshot = self.estimator.epoch(chans, s, self.t0 + s / self.fs, corr,
                                              self.par.mask_deg)
         if sol is None:
@@ -1114,7 +1186,7 @@ class LiveReceiver:
             "residual": last.residuals.get(lc.prn) if last else None,
             "since_s": (self.ring.end - lc.begin) / self.fs,
             "osnma": self.osnma.label(lc.prn - po.GAL_ID)
-            if lc.galileo and self.osnma is not None else "",
+            if lc.galileo and self.osnma is not None else self._sbas_label(lc),
         }
 
     def load(self) -> Optional[float]:
@@ -1145,6 +1217,8 @@ class LiveReceiver:
             "guard": self.guard.state() if self.guard else None,
             "osnma": None if self.osnma is None else
             dict(self.osnma.status(), summary=self.osnma.summary()),
+            "sbas": None if self.sbas is None else
+            self.sbas.state(self._gps_time_of(self.ring.end)),
         }
         self._new = []
         if last is not None:

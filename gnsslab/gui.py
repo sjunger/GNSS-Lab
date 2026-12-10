@@ -1718,7 +1718,8 @@ class LiveTab(QtWidgets.QWidget):
     SOURCES = ("HackRF (live)", "Replay recording – real time",
                "Replay recording – as fast as possible")
     COLUMNS = ("Satellite", "State", "C/N0 [dB-Hz]", "Doppler [Hz]", "Lock",
-               "Subframes/pages", "Ephemeris", "OSNMA", "Azimuth", "Elevation", "Residual [m]")
+               "Subframes/pages", "Ephemeris", "OSNMA/EGNOS", "Azimuth", "Elevation",
+               "Residual [m]")
     SYSTEMS = (("GPS", ("gps",)), ("Galileo", ("galileo",)),
                ("GPS + Galileo", ("gps", "galileo")))
     G_COLUMNS = ("Check", "Kind", "Now", "Highest", "Finding")
@@ -1727,6 +1728,8 @@ class LiveTab(QtWidgets.QWidget):
         "wrong tag": ("red", "an OSNMA tag does not match the navigation data"),
         "alert": ("orange", "the Galileo operator sent the OSNMA alert message: "
                             "authentication must not be used"),
+        "EGNOS": ("green", "EGNOS fast correction (and long-term correction if its IODE "
+                           "matches) applied to this GPS satellite"),
     }
 
     def __init__(self, main):
@@ -1765,9 +1768,15 @@ class LiveTab(QtWidgets.QWidget):
         self.guard_on.setChecked(settings.value("live/guard", "true") in ("true", True))
         self.guard_on.setToolTip("jamming and spoofing guard: level, spectrum, C/N0, "
                                  "double correlation peaks, position, time, ephemerides")
+        self.sbas_on = QtWidgets.QCheckBox("EGNOS")
+        self.sbas_on.setChecked(settings.value("live/sbas", "false") in ("true", True))
+        self.sbas_on.setToolTip("stage 6D: receive the EGNOS/SBAS satellites (geostationary, "
+                                "low in the south) and apply their corrections to the GPS "
+                                "satellites. Satellites in test mode (type 0) are not used.")
         head.addWidget(self.capture)
         head.addWidget(self.cache)
         head.addWidget(self.guard_on)
+        head.addWidget(self.sbas_on)
         head.addWidget(_note(
             "Live operation: search, tracking, navigation data and position run continuously. "
             "HackRF gain as in the tab “1 · Recording”; receive only. Without cached "
@@ -1838,6 +1847,7 @@ class LiveTab(QtWidgets.QWidget):
         m.settings.setValue("live/source", kind)
         m.settings.setValue("live/cache", self.cache.isChecked())
         m.settings.setValue("live/guard", self.guard_on.isChecked())
+        m.settings.setValue("live/sbas", self.sbas_on.isChecked())
         m.settings.setValue("live/systems", self.systems.currentIndex())
         cache = live.default_cache_path() if self.cache.isChecked() else None
         try:
@@ -1868,6 +1878,7 @@ class LiveTab(QtWidgets.QWidget):
                              troposphere=m.pos_tab.tropo.isChecked(),
                              wait_for_search=kind == 2,
                              guard=self.guard_on.isChecked(),
+                             sbas=self.sbas_on.isChecked(),
                              systems=self.SYSTEMS[self.systems.currentIndex()][1],
                              offset_prior=stored_offset() or None,
                              estimator=m.pos_tab.estimator_params(
@@ -1879,6 +1890,7 @@ class LiveTab(QtWidgets.QWidget):
         self.button.setText("Stop")
         self.source.setEnabled(False)
         self.systems.setEnabled(False)
+        self.sbas_on.setEnabled(False)
         self.text.setText("Running – satellite search …")
         self.worker.start()
 
@@ -1893,6 +1905,7 @@ class LiveTab(QtWidgets.QWidget):
         self.button.setText("Start")
         self.source.setEnabled(True)
         self.systems.setEnabled(True)
+        self.sbas_on.setEnabled(True)
 
     # ---- display
     def show_state(self, z: dict):
@@ -1937,7 +1950,7 @@ class LiveTab(QtWidgets.QWidget):
                     it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
                 if k["used"]:
                     it.setForeground(QtGui.QColor(_color("green")))
-                if j == 7 and w in self.OSNMA_TIPS:                     # OSNMA column
+                if j == 7 and w in self.OSNMA_TIPS:                     # OSNMA/EGNOS column
                     color, tip = self.OSNMA_TIPS[w]
                     it.setForeground(QtGui.QColor(_color(color)))
                     it.setToolTip(tip)
@@ -1986,6 +1999,14 @@ class LiveTab(QtWidgets.QWidget):
         o = z.get("osnma")
         if o and o.get("transmitting"):
             lines.append(f"OSNMA: {o['summary']}")
+        b = z.get("sbas")
+        if b is not None:
+            sats = ", ".join(f"S{c['prn']} {c['status']}"
+                             + (f" ({c['cn0']:.0f} dB-Hz)" if c["cn0"] is not None else "")
+                             for c in b["channels"]) or "searching …"
+            lines.append(f"EGNOS: {sats}"
+                         + (f" · corrected: {len(b['corrected'])} GPS satellites"
+                            if b["corrected"] else ""))
         self.text.setText("<br>".join(x for x in lines if x))
 
         # sky view

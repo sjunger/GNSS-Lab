@@ -486,3 +486,172 @@ def decode_file(path: str, fmt: str = "int8", fs: float = 4e6,
         tracks.append(tr)
         chans.append(ch)
     return chans, tracks
+
+
+# ---------------------------------------------------------------------------
+# live operation
+# ---------------------------------------------------------------------------
+def search_iq(iq: np.ndarray, start: int, fs: float, prns: Sequence[int],
+              center_hz: float, span_hz: float, min_significance: float = 12.0) -> dict:
+    """SBAS search in a block of samples (runs in the search process):
+    200 ms non-coherent around the receiver's frequency offset."""
+    import time as _time
+    from . import acquisition as aq
+    t0 = _time.time()
+    par = aq.AcqParams(fs=fs, ms=min(200, iq.size // aq.samples_per_ms(fs)), prns=list(prns),
+                       doppler_center=center_hz, doppler_max=span_hz, doppler_step=50,
+                       threshold=1.0, z_threshold=0.0)
+    res = aq.acquire(iq, par, start_sample=start)
+    found = [{"prn": c.prn, "doppler": float(c.doppler),
+              "code_start": float(start + c.code_phase_samples), "cn0": float(c.cn0_dbhz)}
+             for c in res.channels if c.significance >= min_significance]
+    return {"found": found, "compute_time": _time.time() - t0, "system": "sbas"}
+
+
+@dataclass
+class _LiveChannel:
+    tracker: SbasTracker
+    seen: set = field(default_factory=set)        # samples of messages already taken
+    parity: Optional[int] = None                  # absolute symbol parity of a pair start
+    inv_g2: Optional[bool] = None
+    messages: int = 0
+    last_type: Optional[int] = None
+    next_decode: int = 0
+
+
+class LiveSbas:
+    """SBAS in live operation: channels, message decoding every 2 s and the
+    corrections. The live receiver calls advance() for every block, gives the
+    search results to adopt(), and passes a function sample → GPS time of week
+    to feed(); before the first position the messages wait."""
+
+    WINDOW_SYMBOLS = 2000          # 4 s: every message lies whole in one window
+    DECODE_EVERY_S = 2.0
+
+    def __init__(self, fs: float, track_par: TrackParams, use_test: bool = False,
+                 max_channels: int = 3, window_s: float = 36.0, report=None):
+        self.fs = fs
+        self.track_par = track_par
+        self.max_channels = max_channels
+        self.window_ms = int(window_s * 1000)
+        self.corr = Corrections(use_test=use_test)
+        self.channels: Dict[int, _LiveChannel] = {}
+        self.lost: Dict[int, str] = {}
+        self.waiting: List[Message] = []
+        self.report = report or (lambda text: None)
+
+    def free_prns(self) -> List[int]:
+        return [p for p in PRNS if p not in self.channels]
+
+    def adopt(self, res: dict, ring, end: int) -> None:
+        from .tracking import ChannelStart
+        new = []
+        target = max(ring.begin, end - int(0.2 * self.fs))
+        for f in res["found"]:
+            if f["prn"] in self.channels or len(self.channels) >= self.max_channels:
+                continue
+            period = self.fs / 1000 / (1 + f["doppler"] / 1575.42e6)
+            m = max(0, int(np.ceil((target - f["code_start"]) / period)))
+            start = ChannelStart(f["prn"], f["doppler"], f["code_start"] + m * period, "sbas")
+            v = SbasTracker(ring, start, self.track_par, window_ms=self.window_ms)
+            v.advance(end)
+            self.channels[f["prn"]] = _LiveChannel(v, next_decode=end + int(
+                self.DECODE_EVERY_S * self.fs))
+            self.lost.pop(f["prn"], None)
+            new.append(f"S{f['prn']} ({f['cn0']:.0f} dB-Hz)")
+        self.report(f"SBAS search done ({res['compute_time']:.1f} s): "
+                    + (("new " + ", ".join(new)) if new else "no SBAS satellite"))
+
+    def advance(self, end: int) -> None:
+        for prn, ch in list(self.channels.items()):
+            ch.tracker.advance(end)
+            if not ch.tracker.active:
+                self.lost[prn] = ch.tracker.status
+                del self.channels[prn]
+                self.report(f"S{prn}: {ch.tracker.status}")
+                continue
+            if end >= ch.next_decode:
+                ch.next_decode = end + int(self.DECODE_EVERY_S * self.fs)
+                self._decode(prn, ch)
+
+    def _decode(self, prn: int, ch: _LiveChannel) -> None:
+        tr = ch.tracker.track(copy=False)
+        soft, k = soft_symbols(tr)
+        if len(soft) < SYMBOLS_PER_MSG + 20:
+            return
+        soft, k = soft[-self.WINDOW_SYMBOLS:], k[-self.WINDOW_SYMBOLS:]
+        samples = tr.data["sample"]
+        # the pairing of symbols must be kept in absolute symbol numbers: the
+        # window start moves by an odd number of symbols from time to time
+        first = int(k[0] + tr.k0) // 2
+        if ch.parity is not None:
+            options = [((ch.parity - first) % 2, ch.inv_g2)]
+        else:
+            options = [(s, g) for s in (0, 1) for g in (False, True)]
+        for shift, inv_g2 in options:
+            bits, _ = viterbi_stream(soft[shift:], inv_g2)
+            starts = find_messages(bits)
+            if not starts:
+                continue
+            ch.parity, ch.inv_g2 = (first + shift) % 2, inv_g2
+            for i, inv in starts:
+                sym = shift + 2 * i
+                sample = float(samples[k[sym]])
+                key = int(round(sample / (0.002 * self.fs)))      # one key per symbol
+                if key in ch.seen or key - 1 in ch.seen or key + 1 in ch.seen:
+                    continue
+                ch.seen.add(key)
+                b = bits[i:i + MSG_BITS] ^ np.uint8(inv)
+                m = Message(prn=prn, symbol=sym, sample=sample, bits=b,
+                            mt=_value(b[8:14]), crc_ok=True)
+                ch.messages += 1
+                if ch.messages == 1:
+                    self.report(f"S{prn}: first message (type {m.mt}, "
+                                f"{NAMES.get(m.mt, '?')})")
+                if m.mt == 0 and ch.last_type != 0:
+                    self.report(f"S{prn}: type 0 – test mode, corrections of this "
+                                f"satellite not used")
+                ch.last_type = m.mt
+                self.waiting.append(m)
+            break
+        if len(ch.seen) > 200:
+            ch.seen = set(sorted(ch.seen)[-100:])
+
+    def feed(self, gps_time_of_sample) -> None:
+        """Hands the waiting messages over to the corrections, in time order
+        (gps_time_of_sample(sample) → GPS second of week, or None)."""
+        if not self.waiting:
+            return
+        if gps_time_of_sample(self.waiting[0].sample) is None:
+            # no time yet: keep the newest messages only (corrections time out anyway)
+            self.waiting = self.waiting[-60:]
+            return
+        for m in sorted(self.waiting, key=lambda m: m.sample):
+            self.corr.add(m, gps_time_of_sample(m.sample))
+        self.waiting = []
+
+    def state(self, t: Optional[float]) -> dict:
+        chans = []
+        for prn, ch in sorted(self.channels.items()):
+            d = ch.tracker.data
+            n = ch.tracker.k - ch.tracker.k0
+            cn0 = d["cn0"][:n]
+            cn0 = cn0[np.isfinite(cn0)]
+            src = self.corr.src.get(prn)
+            if ch.tracker.bit_boundary is None:
+                status = "symbol sync"
+            elif not ch.messages:
+                status = "searching messages"
+            elif src is not None and t is not None and src.test_mode(t):
+                status = "test mode (type 0)"
+            elif src is not None and src.last_mt0 is not None and t is None:
+                status = "test mode (type 0)"
+            else:
+                status = f"corrections for {len(src.fast)} satellites" if src and src.mask \
+                    else "receiving"
+            chans.append({"prn": prn, "cn0": float(cn0[-1]) if cn0.size else None,
+                          "messages": ch.messages, "status": status})
+        corrected = sorted(p for p in self.corr.fast
+                           if t is not None and self.corr.for_sat(p, t, None) is not None)
+        return {"channels": chans, "corrected": corrected, "lost": dict(self.lost),
+                "summary": self.corr.summary()}

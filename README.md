@@ -38,7 +38,7 @@ troubleshooting.
 | 6A | Guard against jamming and spoofing | done | `gnsslab guard` → [docs](docs/stage6_guard.md) |
 | 6C | Accuracy: Doppler velocity, carrier smoothing, Kalman filter | done | `gnsslab pos`/`live --solver` → [docs](docs/stage6_accuracy.md) |
 | 6B | Galileo E1: codes, acquisition, tracking, I/NAV, common GPS + Galileo position, OSNMA | done | `gnsslab pos --system both` → [docs](docs/stage6_galileo.md) |
-| 6D | EGNOS/SBAS: messages, fast and long-term corrections (offline) | first version | `gnsslab sbas`, `gnsslab pos --sbas` → [docs](docs/stage6_sbas.md) |
+| 6D | EGNOS/SBAS: messages, fast and long-term corrections | first version | `gnsslab sbas`, `pos --sbas`, `live --sbas` → [docs](docs/stage6_sbas.md) |
 
 > **Renamed.** Until December 2026 the project was called *GPS-Lab*. The
 > command `gpslab` still works as an alias of `gnsslab`; settings, the

@@ -129,8 +129,9 @@ def test_gui_live_gps_and_galileo(app, tmp_path):
     lt = w.live_tab
     lt.source.setCurrentIndex(2)
     lt.systems.setCurrentIndex(2)                  # GPS + Galileo
+    lt.sbas_on.setChecked(True)                    # EGNOS on (no SBAS signal in the file)
     lt.start()
-    assert not lt.systems.isEnabled()
+    assert not lt.systems.isEnabled() and not lt.sbas_on.isEnabled()
     t = time.time()
     while lt.worker is not None and time.time() - t < 120:
         app.processEvents()
@@ -143,6 +144,8 @@ def test_gui_live_gps_and_galileo(app, tmp_path):
     log = w.log_view.toPlainText()
     assert "satellite search GPS" in log and "satellite search Galileo" in log
     assert settings.value("live/systems") == 2
+    assert settings.value("live/sbas") in (True, "true") and lt.sbas_on.isEnabled()
+    assert "EGNOS:" in lt.text.text()
     w.close()
 
 

@@ -116,21 +116,26 @@ Source code: <a href="https://github.com/sjunger/GNSS-Lab">https://github.com/sj
 """)
 
     # ---------------------------------------------------------------- contents
-    a(PAGE + "<h2>Contents</h2><ol>"
-      "<li>Introduction</li><li>Requirements</li><li>Installation and start</li>"
-      "<li>Quick start</li><li>The user interface</li><li>Command line</li>"
-      "<li>Live operation</li><li>Guard against jamming and spoofing</li>"
-      "<li>Galileo and OSNMA</li><li>Files and folders</li><li>Troubleshooting</li>"
-      "<li>Further reading and licence</li></ol>")
+    chapters = ["Introduction", "Requirements", "Installation and start", "Quick start",
+                "The user interface", "Command line", "Live operation",
+                "Guard against jamming and spoofing", "Galileo and OSNMA", "EGNOS (SBAS)",
+                "Files and folders", "Troubleshooting", "Further reading and licence"]
+    half = (len(chapters) + 1) // 2
+    cols = ["<br>".join(f"{i + 1}. {chapters[i]}" for i in rng)
+            for rng in (range(half), range(half, len(chapters)))]
+    a(PAGE + "<h2>Contents</h2><table width='100%' cellpadding='0'><tr>"
+      f"<td width='50%' valign='top'>{cols[0]}</td>"
+      f"<td width='50%' valign='top'>{cols[1]}</td></tr></table>")
 
     # ---------------------------------------------------------------- 1
     a("<h2>1 Introduction</h2>")
     a("<p>GNSS-Lab is a GNSS receiver written in Python. It processes raw IQ samples "
       "recorded with a <b>HackRF One</b> – from the search for satellites to your own "
       "position – and it does so step by step: every stage of a satellite receiver is "
-      "its own module that can be run, visualised and checked on its own. Synthetic "
-      "test signals with known content allow every stage to be tested without any "
-      "hardware.</p>")
+      "its own module that can be run, visualised and checked on its own – also with "
+      "synthetic test signals, without any hardware. Every stage is available in the "
+      "user interface (one tab per stage) and on the command line (" + c("gnsslab") +
+      ").</p>")
     a(table(["Stage", "What happens", "Command"], [
         ["–", "Record with the HackRF, check level and spectrum", c("record") + ", " + c("info")],
         ["1", "Acquisition: which satellites are there, Doppler, code phase", c("acq")],
@@ -141,9 +146,8 @@ Source code: <a href="https://github.com/sjunger/GNSS-Lab">https://github.com/sj
         ["6A", "Guard against jamming and spoofing", c("guard")],
         ["6B", "Galileo E1 incl. OSNMA authentication", c("--system galileo|both")],
         ["6C", "Accuracy: Doppler velocity, carrier smoothing, Kalman filter", c("--solver")],
+        ["6D", "EGNOS (SBAS) corrections, offline", c("sbas") + ", " + c("--sbas")],
     ], [10, 60, 30]))
-    a("<p>All functions are available in a graphical user interface (six tabs, one per "
-      "stage) and on the command line (" + c("gnsslab") + ").</p>")
 
     # ---------------------------------------------------------------- 2
     a(PAGE + "<h2>2 Requirements</h2>")
@@ -252,8 +256,10 @@ gnsslab live --system both                      # live with the HackRF"""))
     a(PAGE + "<h3>Tab 6 · Live</h3>")
     a("<p>Continuous reception from the HackRF – or replay of a recording – with "
       "channel list, sky view and a position every second. Systems: GPS, Galileo or "
-      "both. The guard shows its traffic light and the table of all checks "
-      "(chapter 8). Optionally the raw data are captured to a file.</p>")
+      "both. The column <i>OSNMA</i> shows per Galileo satellite whether its ephemeris "
+      "and clock are authenticated (green), a tag was wrong (red) or the operator sent "
+      "the OSNMA alert (orange). The guard shows its traffic light and the table of all "
+      "checks (chapter 8). Optionally the raw data are captured to a file.</p>")
     a(figure(shots, "tab6_live.png", "Tab 6: live operation (replay of a synthetic recording)"))
 
     # ---------------------------------------------------------------- 6
@@ -277,7 +283,9 @@ gnsslab live --system both                      # live with the HackRF"""))
         ("nav FILE", "stage 3: navigation message (Galileo with OSNMA)",
          "--tracks NPZ, --json, --plot, --no-osnma, --osnma-dir DIR"),
         ("pos FILE", "stage 4: position",
-         "--solver ekf|ls, --no-smoothing, --dynamics, --isb, --reference, --plot"),
+         "--solver ekf|ls, --no-smoothing, --dynamics, --isb, --reference, --plot, --sbas"),
+        ("sbas FILE", "stage 6D: EGNOS/SBAS messages and corrections",
+         "--duration, --doppler HZ, --messages"),
         ("live", "stage 5: live operation or replay",
          "--file, --speed, --capture BIN, --duration, --system, --no-guard, --no-osnma"),
         ("guard FILE", "stage 6A: check a recording for jamming and spoofing",
@@ -286,12 +294,7 @@ gnsslab live --system both                      # live with the HackRF"""))
     a(table(["Command", "Purpose", "Important options"],
             [[c(x), esc(y), c(z)] for x, y, z in cmds], [20, 32, 48]))
     a("<h3>Examples</h3>")
-    a(pre("""gnsslab acq rec.bin --refine 400 --json acq.json
-gnsslab track rec.bin --acq acq.json --npz tracks.npz
-gnsslab nav rec.bin --tracks tracks.npz --system galileo
-gnsslab pos rec.bin --system both --plot
-gnsslab live --file rec.bin --speed 0 --system both
-# test scenarios – files only, never transmit
+    a(pre("""# test scenarios – files only, never transmit
 gnsslab synth jam.bin --locator JO31jf --fs 2M --duration 20 \\
     --jammer cw:25:200k:12
 gnsslab synth spoof.bin --locator JO31jf --fs 2M --duration 20 \\
@@ -371,21 +374,48 @@ gnsslab guard spoof.bin --fs 2M"""))
                                     "tags are still checked against the root key"],
         ["“authenticated: E..”", "tags over ephemeris and clock of these satellites "
                                  "are correct"],
+        ["“root key … from an earlier run”", "the root key of the last run was stored "
+                                             "and checked again: tags are checked at once"],
+        ["“OSNMA ALERT MESSAGE”", "the Galileo operator sent the alert (checked with the "
+                                  "Merkle tree): do not rely on OSNMA for now"],
     ], [32, 68]))
     a("<p>To check the root key signature, register at the European GNSS Service Centre "
       "(GSC) OSNMA server, download the public key (" + c(".crt") + " or " + c(".xml") +
       ") and optionally the Merkle tree file, and copy them into the folder " +
-      c("osnma") + " in the cache folder (chapter 10) or give the folder with " +
-      c("--osnma-dir") + ".</p>")
+      c("osnma") + " in the cache folder (chapter 11) or give the folder with " +
+      c("--osnma-dir") + ". With the Merkle tree file, public keys sent by the "
+      "satellites themselves (DSM-PKR) are verified and used as well.</p>")
 
     # ---------------------------------------------------------------- 10
-    a("<h2>10 Files and folders</h2>")
+    a(PAGE + "<h2>10 EGNOS (SBAS)</h2>")
+    a("<p>EGNOS satellites are geostationary and transmit on L1 with C/A codes like GPS "
+      "(PRN 120–148). Their messages (250 bit/s, one per second) carry corrections for "
+      "the GPS satellites. GNSS-Lab finds and decodes them in the same recording and "
+      "applies them to the position:</p>")
+    a(pre("""gnsslab sbas rec.bin --doppler -500     # messages and corrections
+gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
+    a("<p>" + c("--doppler") + " is the receiver's frequency offset (a GEO satellite "
+      "has almost no Doppler); without it the search covers ±6 kHz.</p>")
+    a(table(["Message type", "Use"], [
+        ["1 PRN mask", "which satellites the corrections belong to"],
+        ["2–5 fast corrections", "added to the pseudorange (valid 18 s)"],
+        ["24/25 long-term corrections", "satellite position and clock – only if the "
+                                        "IODE matches the broadcast ephemeris"],
+        ["0 do not use", "corrections are not used for 60 s (" + c("--sbas-test") +
+                         " overrides)"],
+        ["18/26 ionosphere, others", "counted, not applied"],
+    ], [32, 68]))
+    a("<p>Not yet available: the EGNOS ionospheric grid, integrity (protection "
+      "levels), EGNOS in live operation and in the user interface.</p>")
+
+    # ---------------------------------------------------------------- 11
+    a("<h2>11 Files and folders</h2>")
     a(table(["What", "macOS", "Linux", "Windows"], [
         ["Cache folder", c("~/Library/Caches/GNSS-Lab"), c("~/.cache/gnsslab"),
          c("%LOCALAPPDATA%\\GNSS-Lab")],
         ["Ephemeris cache", c("ephemerides.json"), "same", "same"],
         ["Stored clock drift", c("drift.json"), "same", "same"],
-        ["OSNMA key files", c("osnma/"), "same", "same"],
+        ["OSNMA key files, stored root key", c("osnma/"), "same", "same"],
         ["GUI settings", "system settings of <i>j-lab / GNSS-Lab</i>",
          c("~/.config/j-lab/"), "registry"],
     ], [22, 28, 25, 25]))
@@ -395,8 +425,8 @@ gnsslab guard spoof.bin --fs 2M"""))
       "Environment variables " + c("GNSSLAB_DRIFT_FILE") + " and " +
       c("GNSSLAB_OSNMA_DIR") + " override the paths.</p>")
 
-    # ---------------------------------------------------------------- 11
-    a(PAGE + "<h2>11 Troubleshooting</h2>")
+    # ---------------------------------------------------------------- 12
+    a(PAGE + "<h2>12 Troubleshooting</h2>")
     a(table(["Problem", "What to do"], [
         ["No satellites found", "check antenna power (bias tee), antenna position "
                                 "(open sky), level −35 … −15 dBFS; without TCXO use " +
@@ -414,10 +444,12 @@ gnsslab guard spoof.bin --fs 2M"""))
                                                  "with " + c("--no-stored-drift")],
         ["Qt error “xcb” on Linux", c("sudo apt install libxcb-cursor0 libxkbcommon-x11-0")],
         ["HackRF busy", "only one program may use the HackRF – close SDR software"],
+        ["EGNOS: no messages", "EGNOS satellites stand low in the south – the antenna "
+                               "needs a view to the south"],
     ], [30, 70]))
 
-    # ---------------------------------------------------------------- 12
-    a("<h2>12 Further reading and licence</h2>")
+    # ---------------------------------------------------------------- 13
+    a("<h2>13 Further reading and licence</h2>")
     a("<p>The folder " + c("docs") + " describes every stage in detail, with the "
       "underlying theory, design decisions and test results:</p>")
     a(table(["Document", "Content"], [
@@ -429,10 +461,11 @@ gnsslab guard spoof.bin --fs 2M"""))
         [c("stage6_guard.md"), "guard against jamming and spoofing"],
         [c("stage6_accuracy.md"), "Kalman filter, carrier smoothing, velocity"],
         [c("stage6_galileo.md"), "Galileo E1, I/NAV, OSNMA"],
+        [c("stage6_sbas.md"), "EGNOS / SBAS"],
     ], [35, 65]))
     a("<p>GNSS-Lab is free software under the GNU General Public License v3.0 or later "
-      "(see " + c("LICENSE") + "). It comes with no warranty.</p>")
-    a("<p>Copyright Stefan Junger · <a href=\"https://j-lab.io/\">https://j-lab.io/</a></p>")
+      "(see " + c("LICENSE") + "). It comes with no warranty. Copyright Stefan Junger · "
+      "<a href=\"https://j-lab.io/\">https://j-lab.io/</a></p>")
     return "<html><body>" + "".join(s) + "</body></html>"
 
 

@@ -18,8 +18,8 @@ been given yet).
 > Generated GPS signals must never be transmitted.
 
 **Manual:** [docs/GNSS-Lab-Manual.pdf](docs/GNSS-Lab-Manual.pdf) – user manual
-(PDF, 15 pages) with installation, quick start, all tabs of the user interface
-with screenshots, command line reference, live operation, guard, OSNMA and
+(PDF, 16 pages) with installation, quick start, all tabs of the user interface
+with screenshots, command line reference, live operation, guard, OSNMA, EGNOS and
 troubleshooting.
 
 ## Status

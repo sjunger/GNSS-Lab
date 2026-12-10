@@ -78,6 +78,35 @@ def test_known_offset_from_gps(mixed):
         assert res.channel(s.prn).sat_doppler == pytest.approx(s.doppler, abs=40)
 
 
+def test_live_search_takes_over_gps_offset(mixed):
+    """Live mode: the GPS search remembers its reliable offset, the next Galileo
+    search uses it (search_job in its own process gets it as an argument)."""
+    from types import SimpleNamespace
+    from gnsslab.live import LiveReceiver, search_job
+    sz, iq = mixed
+    own = search_job(iq, 0, sz.fs, list(gal.PRNS), (40,), 4, "galileo")
+    assert not own["offset_reliable"] and not own["offset_given"]
+    res = search_job(iq, 0, sz.fs, list(gal.PRNS), (40,), 4, "galileo", sz.offset_hz())
+    assert res["offset_given"] and res["offset_hz"] == sz.offset_hz()
+    assert sorted(f["prn"] for f in res["found"]) == [11, 24]
+
+    rx = LiveReceiver.__new__(LiveReceiver)        # only the state _adopt touches
+    rx.gps_offset_hz, rx.channels, rx.messages = None, {}, []
+    rx.ring, rx.fs = SimpleNamespace(begin=0, end=0), sz.fs
+    rx.par = SimpleNamespace(max_channels=12)
+    rx.report = rx.messages.append
+    rx._adopt({"found": [], "compute_time": 0.1, "system": "gps",
+               "offset_hz": 850.0, "offset_reliable": False, "offset_given": False})
+    assert rx.gps_offset_hz is None                # too few satellites: not kept
+    rx._adopt({"found": [], "compute_time": 0.1, "system": "gps",
+               "offset_hz": 858.0, "offset_reliable": True, "offset_given": False})
+    assert rx.gps_offset_hz == 858.0
+    rx._adopt({"found": [], "compute_time": 0.1, "system": "galileo",
+               "offset_hz": 858.0, "offset_reliable": True, "offset_given": True})
+    assert rx.gps_offset_hz == 858.0
+    assert "frequency offset +858 Hz taken over from the GPS search" in rx.messages
+
+
 def test_cli_synth_and_acq(tmp_path, capsys):
     from gnsslab.cli import main
     path = str(tmp_path / "mix.bin")

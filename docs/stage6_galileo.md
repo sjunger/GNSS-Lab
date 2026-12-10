@@ -316,6 +316,12 @@ in the live tab of the GUI run both systems at the same time.
   GPS channels are running, Galileo needs fewer satellites of its own, so
   the staged search usually stops after the 40 ms stage. The regular
   re-search with 200 ms finds the rest.
+- **Frequency offset.** As in the step tabs (see below), the Galileo search
+  takes over the frequency offset of the GPS search, because both systems
+  share one oscillator. The receiver keeps the offset of the last GPS search
+  that found at least 3 satellites. A re-search that finds fewer keeps the
+  previous value. The message reads "frequency offset … Hz taken over from
+  the GPS search". Without a usable GPS offset, Galileo estimates its own.
 - **Renewed start values.** A search runs on older signal than the one that
   is current when it finishes. GPS start values are carried forward over the
   search time. For Galileo this is not good enough: a Doppler error of 60 Hz

@@ -4,8 +4,9 @@ A GNSS receiver in Python (GPS L1 C/A and, since stage 6B, Galileo E1),
 built step by step, that processes IQ data
 from a **HackRF One** – from the satellite search to your own position.
 It is a learning project: every stage can be followed, visualised and tested
-automatically with synthetic data (inspired by the 40C3 talk
-“Bare-metal GPS: Hello, satellite!”).
+automatically with synthetic data (inspired by the announced description of
+the 40C3 talk “Bare-metal GPS: Hello, satellite!” – the talk itself has not
+been given yet).
 
 > **Receive only.** The synthetic signal generator writes files only.
 > Generated GPS signals must never be transmitted.

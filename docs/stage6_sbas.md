@@ -58,8 +58,52 @@ fast correction from a satellite that is not in test mode is used.
 
 Not done:
 - The ionospheric grid. The IGP band tables were not available reliably here.
-- Integrity (protection levels) and degradation (UDRE → weights).
+- Degradation terms (types 7 and 10). The UDRE variance is used without them.
 - Using the GEO satellites as ranging sources.
+
+## Integrity: protection levels
+
+With `--sbas` (pos and live) and the check box *EGNOS*, every position gets a
+horizontal and a vertical protection level (RTCA DO-229, appendix J,
+simplified). They are computed over the GPS satellites of the solution that
+have an EGNOS correction. Galileo and uncorrected satellites are not covered
+by EGNOS integrity and are listed as "not covered".
+
+Error budget per satellite (σ², added):
+
+| Term | Model |
+|------|-------|
+| UDRE | variance per UDREI from the fast corrections (UDREI 5 → σ 0.91 m) |
+| ionosphere | Klobuchar instead of the EGNOS grid: max((T/5)², (F_pp · τ_vert)²), τ_vert = 4.5 m at 20–55° latitude |
+| troposphere | (0.12 m · mapping function)² |
+| receiver | DLL noise of this receiver (spacing 1 chip, 0.5 Hz, from C/N0) plus the DO-229 multipath model 0.13 + 0.53·e^(−el/10°) m |
+
+Weighted geometry D = (Gᵀ W G)⁻¹ in east/north/up/clock:
+- HPL = 6.18 · d_major (en route / non-precision; 6.0 for precision
+  approach is given as `hpl_pa`);
+- VPL = 5.33 · d_U.
+
+The protection levels describe a weighted single-epoch solution with this
+error budget. The displayed position (Kalman filter, carrier smoothing) is
+usually better, so the levels bound it conservatively.
+
+Without the EGNOS grid the ionosphere dominates. This is a NPA-level
+budget, not the one of an EGNOS precision approach. A certified receiver also
+needs the degradation terms and its own certified noise model.
+
+Replay of the recording (300 s, mostly 4–5 GPS satellites, PDOP about 5.8):
+
+| | median | maximum |
+|---|---|---|
+| HPL | 166 m | 275 m |
+| VPL | 106 m | 240 m |
+
+- Available in 141 of 173 epochs. Before that, fewer than 4 satellites had
+  EGNOS corrections.
+- σ in the middle epoch: UDRE 0.91 m, ionosphere 5.5–11.4 m (low satellites
+  highest), troposphere 0.15–0.48 m, receiver 1.6–4.9 m.
+- The deviation from the mean position never exceeded HPL or VPL. The mean
+  stands in for the unknown true position.
 
 ## Live operation
 

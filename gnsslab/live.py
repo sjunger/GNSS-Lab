@@ -1128,6 +1128,9 @@ class LiveReceiver:
         if sol is None:
             self.note = "no solution (geometry or measurement errors)"
             return
+        if self.sbas is not None:
+            sol.integrity = sbas.protection_for_solution(
+                sol, self.sbas.corr, chans, self.iono or nv.EXAMPLE_IONO_UTC, s)
         self.solutions.append(sol)
         self.note = ""
         if self.guard:
@@ -1241,6 +1244,7 @@ class LiveReceiver:
                 "drift_ppm": None if last.drift_mps is None else last.drift_mps / C * 1e6,
                 "names": [po.sat_label(i) for i in last.sats],
                 "isb_m": last.isb_m,
+                "integrity": last.integrity,
             }
             limit = last.sample - self.par.average_s * self.fs
             selection = [l for l in self.solutions if l.sample >= limit]

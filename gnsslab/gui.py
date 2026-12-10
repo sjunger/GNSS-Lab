@@ -2007,6 +2007,14 @@ class LiveTab(QtWidgets.QWidget):
             lines.append(f"EGNOS: {sats}"
                          + (f" · corrected: {len(b['corrected'])} GPS satellites"
                             if b["corrected"] else ""))
+            pl = (z.get("solution") or {}).get("integrity")
+            if pl and pl.get("available"):
+                lines.append(f"EGNOS protection levels: <b>HPL {pl['hpl']:.0f} m</b>, "
+                             f"<b>VPL {pl['vpl']:.0f} m</b> ({len(pl['sats'])} GPS satellites"
+                             + (f"; not covered: {', '.join(po.sat_label(p) for p in pl['left_out'])}"
+                                if pl["left_out"] else "") + ")")
+            elif pl:
+                lines.append(f"EGNOS protection levels: not available – {pl.get('reason', '')}")
         self.text.setText("<br>".join(x for x in lines if x))
 
         # sky view

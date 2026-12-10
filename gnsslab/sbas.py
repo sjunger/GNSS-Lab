@@ -655,3 +655,139 @@ class LiveSbas:
                            if t is not None and self.corr.for_sat(p, t, None) is not None)
         return {"channels": chans, "corrected": corrected, "lost": dict(self.lost),
                 "summary": self.corr.summary()}
+
+
+# ---------------------------------------------------------------------------
+# integrity: protection levels (RTCA DO-229, appendix J, simplified)
+# ---------------------------------------------------------------------------
+# variance of the user differential range error per UDREI [m²]
+SIGMA2_UDRE = (0.0520, 0.0924, 0.1444, 0.2830, 0.4678, 0.8315, 1.2992, 1.8709, 2.5465,
+               3.3260, 5.1968, 20.7870, 230.9661, 2078.695)
+K_H_NPA, K_H_PA, K_V_PA = 6.18, 6.0, 5.33       # en route / non-precision, precision approach
+R_E, H_IONO = 6378136.3, 350000.0
+
+
+def sigma2_iono_klobuchar(t_iono_m: float, el_deg: float, lat_deg: float) -> float:
+    """σ² of the broadcast (Klobuchar) ionosphere [m²], used because the
+    EGNOS grid is not applied: max((T/5)², (F_pp·τ_vert)²)."""
+    import math
+    f_pp = 1.0 / math.sqrt(1.0 - (R_E * math.cos(math.radians(el_deg)) / (R_E + H_IONO)) ** 2)
+    lat = abs(lat_deg)
+    tau = 9.0 if lat <= 20 else (4.5 if lat <= 55 else 6.0)
+    return max((t_iono_m / 5.0) ** 2, (f_pp * tau) ** 2)
+
+
+def sigma2_tropo(el_deg: float) -> float:
+    import math
+    s = math.sin(math.radians(el_deg))
+    return (0.12 * 1.001 / math.sqrt(0.002001 + s * s)) ** 2
+
+
+def sigma2_receiver(el_deg: float, cn0_dbhz: Optional[float], spacing_chips: float = 1.0,
+                    bn_dll: float = 0.5) -> float:
+    """Receiver noise from the DLL (early–late spacing d, bandwidth Bn,
+    C/N0) plus the DO-229 multipath model 0.13 + 0.53·e^(−el/10°) m. The
+    noise term is that of this receiver, not that of a certified one."""
+    import math
+    chip = 299792458.0 / 1.023e6
+    cn0 = 10 ** ((cn0_dbhz if cn0_dbhz else 30.0) / 10)
+    s_noise = chip * math.sqrt(bn_dll * spacing_chips / (2 * cn0))
+    s_mp = 0.13 + 0.53 * math.exp(-el_deg / 10.0)
+    return s_noise ** 2 + s_mp ** 2
+
+
+def protection_levels(sats: Sequence[dict], lat_deg: float) -> Optional[dict]:
+    """HPL/VPL from the geometry and the error budget of the satellites.
+
+    sats: per satellite {"prn", "az", "el" [°], "udrei", "iono_m" (Klobuchar
+    delay), "cn0"}. Weighted least squares in east/north/up + clock:
+    D = (Gᵀ W G)⁻¹; HPL = K_H · d_major, VPL = K_V · d_U."""
+    if len(sats) < 4:
+        return None
+    rows, w, budget = [], [], {}
+    for s in sats:
+        if s["udrei"] is None or s["udrei"] >= len(SIGMA2_UDRE):
+            return None
+        az, el = np.radians(s["az"]), np.radians(s["el"])
+        rows.append([-np.cos(el) * np.sin(az), -np.cos(el) * np.cos(az), -np.sin(el), 1.0])
+        parts = {"udre": SIGMA2_UDRE[s["udrei"]],
+                 "iono": sigma2_iono_klobuchar(s["iono_m"], s["el"], lat_deg),
+                 "tropo": sigma2_tropo(s["el"]),
+                 "receiver": sigma2_receiver(s["el"], s.get("cn0"))}
+        budget[s["prn"]] = {k: float(np.sqrt(v)) for k, v in parts.items()}
+        w.append(1.0 / sum(parts.values()))
+    g = np.array(rows)
+    try:
+        d = np.linalg.inv(g.T @ (np.array(w)[:, None] * g))
+    except np.linalg.LinAlgError:
+        return None
+    de2, dn2, den, du2 = d[0, 0], d[1, 1], d[0, 1], d[2, 2]
+    d_major = float(np.sqrt((de2 + dn2) / 2 + np.sqrt(((de2 - dn2) / 2) ** 2 + den ** 2)))
+    d_u = float(np.sqrt(du2))
+    return {"hpl": K_H_NPA * d_major, "hpl_pa": K_H_PA * d_major, "vpl": K_V_PA * d_u,
+            "sigma_h": d_major, "sigma_u": d_u, "sats": [s["prn"] for s in sats],
+            "sigma": budget}
+
+
+def protection_for_solution(sol, corr: "Corrections", channels, iono: dict,
+                            sample: Optional[float] = None) -> Optional[dict]:
+    """Protection levels of a position solution over its GPS satellites that
+    have an EGNOS correction (others – Galileo, uncorrected GPS – are not
+    covered by EGNOS integrity and are left out of the bound)."""
+    from . import position as po
+    lat, lon, _ = sol.lla
+    t = sol.t_gps
+    cn0 = {k.prn: k.cn0_at(sample if sample is not None else sol.sample) for k in channels}
+    ephs = {k.prn: k.eph for k in channels}
+    sats, left = [], []
+    for prn in sol.sats:
+        if po.is_galileo(prn) or prn not in sol.az_el:
+            left.append(prn)
+            continue
+        eph = ephs.get(prn, {})
+        c = corr.for_sat(prn, t, eph.get("iode"))
+        if c is None:
+            left.append(prn)
+            continue
+        az, el = sol.az_el[prn]
+        iono_m = po.C * po.klobuchar(iono, lat, lon, az, el, t % 86400)
+        sats.append({"prn": prn, "az": az, "el": el, "udrei": c["udrei"], "iono_m": iono_m,
+                     "cn0": cn0.get(prn)})
+    pl = protection_levels(sats, lat)
+    if pl is None:
+        return {"available": False, "left_out": left,
+                "reason": f"only {len(sats)} GPS satellites with EGNOS corrections"
+                if len(sats) < 4 else "geometry"}
+    return dict(pl, available=True, left_out=left)
+
+
+def integrity_summary(solutions) -> Optional[dict]:
+    """Protection levels over a run: availability, median and maximum HPL/VPL,
+    and how often the deviation from the mean position exceeded them (the
+    mean stands in for the unknown true position)."""
+    from . import position as po
+    with_pl = [s for s in solutions if s.integrity is not None]
+    if not with_pl:
+        return None
+    ok = [s for s in with_pl if s.integrity.get("available")]
+    out = {"epochs": len(with_pl), "available": len(ok)}
+    if not ok:
+        out["reason"] = with_pl[-1].integrity.get("reason", "")
+        return out
+    x = np.array([s.ecef for s in solutions])
+    m = x.mean(axis=0)
+    lat, lon, _ = po.ecef_to_lla(m)
+    r = po.enu_matrix(lat, lon)
+    exceed_h = exceed_v = 0
+    hpl = np.array([s.integrity["hpl"] for s in ok])
+    vpl = np.array([s.integrity["vpl"] for s in ok])
+    for s in ok:
+        d = r @ (s.ecef - m)
+        exceed_h += float(np.hypot(d[0], d[1])) > s.integrity["hpl"]
+        exceed_v += abs(float(d[2])) > s.integrity["vpl"]
+    out.update(hpl_median=float(np.median(hpl)), hpl_max=float(hpl.max()),
+               vpl_median=float(np.median(vpl)), vpl_max=float(vpl.max()),
+               exceed_h=int(exceed_h), exceed_v=int(exceed_v),
+               left_out=sorted({p for s in ok for p in s.integrity["left_out"]}),
+               sigma=ok[len(ok) // 2].integrity["sigma"])
+    return out

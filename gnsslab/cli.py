@@ -736,6 +736,30 @@ def _sbas_corrections(args, corr, tracks):
     return replace(corr, sbas=sbas.Corrections(use_test=args.sbas_test), sbas_messages=msgs)
 
 
+def _integrity_report(sols) -> None:
+    from . import position as po
+    from . import sbas
+    z = sbas.integrity_summary(sols)
+    if z is None:
+        return
+    print(f"\nEGNOS integrity (protection levels, RTCA DO-229 with the Klobuchar ionosphere):")
+    if not z["available"]:
+        print(f"  not available in {z['epochs']} epochs: {z.get('reason', '')}")
+        return
+    print(f"  available in {z['available']} of {z['epochs']} epochs")
+    print(f"  HPL median {z['hpl_median']:.1f} m (max {z['hpl_max']:.1f}), "
+          f"VPL median {z['vpl_median']:.1f} m (max {z['vpl_max']:.1f})")
+    print(f"  deviation from the mean position above HPL in {z['exceed_h']}, above VPL in "
+          f"{z['exceed_v']} epochs")
+    if z["left_out"]:
+        print("  not covered (no EGNOS correction): "
+              + ", ".join(po.sat_label(p) for p in z["left_out"]))
+    print("  σ per satellite [m] (middle epoch):  UDRE  iono  tropo  receiver")
+    for p, b in sorted(z["sigma"].items()):
+        print(f"    {po.sat_label(p)}  {b['udre']:12.2f} {b['iono']:5.2f} {b['tropo']:6.2f} "
+              f"{b['receiver']:9.2f}")
+
+
 # --------------------------------------------------------------------------- pos
 
 def cmd_pos(args):
@@ -802,6 +826,8 @@ VDOP {z['dop']['vdop']:.1f}  TDOP {z['dop']['tdop']:.1f}
     if isb:
         print(f"  GPS–Galileo bias (receiver, after GGTO): {np.mean(isb):+.1f} m "
               f"= {np.mean(isb) / 0.299792458:+.1f} ns, spread {np.std(isb):.1f} m")
+    if getattr(args, "sbas", False):
+        _integrity_report(sols)
     mid = sols[len(sols) // 2]
     print("\n  sat  azimuth  elevation  residual [m]")
     for p in sorted(mid.az_el):
@@ -895,6 +921,9 @@ def _live_line(z: dict) -> str:
                      f"{s['locator']} PDOP {s['dop']['pdop']:.1f} {s['time_utc']} UTC")
         if s.get("speed") is not None:
             parts.append(f"{s['speed']:.1f} m/s")
+        pl = s.get("integrity")
+        if pl and pl.get("available"):
+            parts.append(f"HPL {pl['hpl']:.0f} m VPL {pl['vpl']:.0f} m")
         if s["age_s"] > 5:
             parts.append(f"STALE ({s['age_s']:.0f} s ago) – {z['note']}")
     elif z["note"]:
@@ -1008,6 +1037,8 @@ def cmd_live(args):
           f"dropped {z['dropped_s']:.1f} s")
     if z.get("osnma"):
         print(f"OSNMA: {z['osnma']['summary']}")
+    if z.get("sbas") and rx.solutions:
+        _integrity_report(list(rx.solutions))
     if z.get("sbas"):
         b = z["sbas"]
         print(f"SBAS: {b['summary']}"

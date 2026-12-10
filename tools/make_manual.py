@@ -410,11 +410,18 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
     a("<p>In live operation " + c("gnsslab live --sbas") + " or the check box "
       "<i>EGNOS</i> in tab 6 receives the SBAS satellites as well. A line "
       "<i>EGNOS</i> shows each of them, and the column <i>OSNMA/EGNOS</i> marks every GPS "
-      "satellite whose correction applies. Not yet available: the EGNOS ionospheric "
-      "grid and integrity (protection levels).</p>")
+      "satellite whose correction applies.</p>")
+    a("<p><b>Protection levels.</b> With EGNOS every position gets a horizontal and a "
+      "vertical protection level (HPL, VPL, RTCA DO-229): a radius that, with the "
+      "EGNOS error budget, contains the position error with very high probability. "
+      "They are shown in the live tab, in the status line of " + c("gnsslab live") +
+      " and summarised by " + c("gnsslab pos --sbas") + ". Only GPS satellites with "
+      "an EGNOS correction count. Because the EGNOS ionospheric grid is not yet applied, "
+      "the coarse broadcast ionosphere model dominates: expect radii of some tens to "
+      "a few hundred metres.</p>")
 
     # ---------------------------------------------------------------- 11
-    a("<h2>11 Files and folders</h2>")
+    a(PAGE + "<h2>11 Files and folders</h2>")
     a(table(["What", "macOS", "Linux", "Windows"], [
         ["Cache folder", c("~/Library/Caches/GNSS-Lab"), c("~/.cache/gnsslab"),
          c("%LOCALAPPDATA%\\GNSS-Lab")],
@@ -431,7 +438,7 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
       c("GNSSLAB_OSNMA_DIR") + " override the paths.</p>")
 
     # ---------------------------------------------------------------- 12
-    a(PAGE + "<h2>12 Troubleshooting</h2>")
+    a("<h2>12 Troubleshooting</h2>")
     a(table(["Problem", "What to do"], [
         ["No satellites found", "check antenna power (bias tee), antenna position "
                                 "(open sky), level −35 … −15 dBFS; without TCXO use " +
@@ -454,7 +461,7 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
     ], [30, 70]))
 
     # ---------------------------------------------------------------- 13
-    a("<h2>13 Further reading and licence</h2>")
+    a(PAGE + "<h2>13 Further reading and licence</h2>")
     a("<p>The folder " + c("docs") + " describes every stage in detail, with the "
       "underlying theory, design decisions and test results:</p>")
     a(table(["Document", "Content"], [

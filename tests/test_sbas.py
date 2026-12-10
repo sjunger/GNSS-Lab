@@ -159,3 +159,30 @@ def test_live_decoding_with_a_moving_window():
     assert ch.messages == len(msgs)
     lv.feed(lambda s: 1000.0 + s / 4e6)
     assert lv.corr.for_sat(2, 1000.0 + total / 4000, None)["prc"] == 1.5
+
+
+def test_protection_levels_against_dop():
+    """With the same σ for every satellite the protection levels are the
+    DOP values scaled by σ: HPL = 6.18·σ·d_major ≥ 6.18·σ·HDOP/√2, VPL = 5.33·σ·VDOP."""
+    geo = [(0, 80), (90, 30), (180, 40), (270, 35), (45, 20), (200, 60)]
+    sats = [dict(prn=i, az=a, el=e, udrei=5, iono_m=0.0, cn0=45.0) for i, (a, e) in enumerate(geo)]
+    pl = sbas.protection_levels(sats, 51.0)
+    # the same with an unweighted geometry: compare VPL/σ_u and the ordering
+    assert pl["vpl"] == 5.33 * pl["sigma_u"] and pl["hpl"] == 6.18 * pl["sigma_h"]
+    assert pl["hpl_pa"] < pl["hpl"]
+    # a worse UDRE on all satellites makes the levels grow
+    worse = sbas.protection_levels([dict(s, udrei=11) for s in sats], 51.0)
+    assert worse["hpl"] > pl["hpl"] and worse["vpl"] > pl["vpl"]
+    # UDREI 14/15 (not monitored / do not use): no protection level
+    assert sbas.protection_levels([dict(sats[0], udrei=14)] + sats[1:], 51.0) is None
+    assert sbas.protection_levels(sats[:3], 51.0) is None
+
+
+def test_error_budget_terms():
+    assert abs(sbas.SIGMA2_UDRE[5] - 0.8315) < 1e-9
+    # Klobuchar σ: obliquity × 4.5 m at mid latitudes, at zenith exactly 4.5 m
+    assert abs(np.sqrt(sbas.sigma2_iono_klobuchar(0.0, 90.0, 51.0)) - 4.5) < 1e-9
+    assert np.sqrt(sbas.sigma2_iono_klobuchar(0.0, 10.0, 51.0)) > 2.5 * 4.5
+    assert np.sqrt(sbas.sigma2_iono_klobuchar(30.0, 90.0, 51.0)) == 6.0   # large delay: T/5
+    assert abs(np.sqrt(sbas.sigma2_tropo(90.0)) - 0.12) < 1e-3
+    assert sbas.sigma2_receiver(10.0, 30.0) > sbas.sigma2_receiver(60.0, 45.0)

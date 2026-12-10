@@ -352,6 +352,7 @@ class Solution:
     kind: str = "ls"                        # "ls" single epoch, "ekf" Kalman filter
     smoothed: bool = False                  # carrier-smoothed pseudoranges used
     isb_m: Optional[float] = None           # estimated GPS–Galileo inter-system bias × c [m]
+    integrity: Optional[dict] = None        # stage 6D: EGNOS protection levels (HPL/VPL)
 
     @property
     def velocity_enu(self) -> Optional[np.ndarray]:
@@ -590,6 +591,10 @@ def positions(channels: Sequence[Channel], fs: float, interval: float = 1.0,
             else:
                 sol, _ = estimator.epoch(channels, s, t0 + s / fs, corr, mask_deg)
             if sol is not None:
+                if sbas_state is not None:
+                    from .sbas import protection_for_solution
+                    sol.integrity = protection_for_solution(
+                        sol, sbas_state, channels, corr.iono_params or nav.EXAMPLE_IONO_UTC, s)
                 out.append(sol)
         s += interval * fs
     return out

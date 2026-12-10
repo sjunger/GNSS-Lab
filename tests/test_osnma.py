@@ -204,3 +204,25 @@ def test_satellites_without_osnma():
             rx.add_page(13, WN * on.WEEK_S + 345631 + 2 * k, 0, word, True)
     assert rx.process() == []
     assert "empty in all 15 pages of E13" in rx.summary()
+
+
+def test_mack_before_root_key_checked_in_one_pass():
+    """Real recording 10 December 2026: MACKs received before the DSM-KROOT was
+    complete were only re-queued, their tags never checked in an offline run."""
+    rx = on.Receiver()
+    t0 = WN * on.WEEK_S + 345630
+    for k, (word, _) in enumerate(pages()):
+        rx.add_page(2, t0 + 1 + 2 * k, 0, word, True)
+    rx.latest = t0 + 90
+    rx.pending.append({"prn": 2, "sf": t0 + 30, "mack": on.from_bytes(bytes.fromhex(MACK_345660)),
+                       "cid": 0, "nmas": 2, "parsed": False})
+    c = kroot_chain()
+    c.keys[4] = K4                      # key of the next subframe, but not yet K14
+    rx.chains[0] = c
+    msgs = rx.process()
+    assert any("E02: ephemeris and clock authenticated" in m for m in msgs)
+    assert rx.n["tags_ok"] >= 2 and rx.n["tags_failed"] == 0
+    assert rx.pending                   # the ADKD12 tag waits for K14 …
+    c.keys[14] = K14
+    rx.process()
+    assert not rx.pending and rx.n["tags_failed"] == 0   # … and is checked then

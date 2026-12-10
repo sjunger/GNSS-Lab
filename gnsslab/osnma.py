@@ -475,6 +475,7 @@ class Receiver:
             sub.done = True
             msgs += self._subframe(key[0], key[1], sub.osnma)
         msgs += self._check_pending()
+        msgs += self._check_pending()       # MACKs held back until the root key arrived
         for key in [k for k in self.subs if k[1] < self.latest - self.KEEP_S]:
             del self.subs[key]
         return msgs
@@ -625,19 +626,28 @@ class Receiver:
             seq = MACLT[chain.params["maclt"]][(sf // SUBFRAME_S) % 2]
             if len(seq) != len(mack["tags"]):
                 seq = None
-        need = {i + 1}
-        if any(t[2] == 12 for t in mack["tags"][1:]):
-            need.add(i + 11)
-        if any(j not in chain.keys for j in need):
+        # Tag0, ADKD 0/4 and the MACSEQ need the key of the next subframe, ADKD 12
+        # (slow MAC) the one ten subframes later: each tag is checked as soon as
+        # its key is there, the MACK waits only for the missing ones
+        if i + 1 not in chain.keys:
             return False, []
         msgs: List[str] = []
-        key = chain.keys[i + 1]
-        flx_ok = None
-        if seq is not None and "FLX" in seq:
-            flx_ok = macseq_ok(chain, key, mack, prna, sf, seq)
-            if not flx_ok:
-                self.n["macseq_failed"] += 1
+        checked = p.setdefault("checked", set())
+        waiting = False
+        if "flx_ok" not in p:
+            p["flx_ok"] = None
+            if seq is not None and "FLX" in seq:
+                p["flx_ok"] = macseq_ok(chain, chain.keys[i + 1], mack, prna, sf, seq)
+                if not p["flx_ok"]:
+                    self.n["macseq_failed"] += 1
+        flx_ok = p["flx_ok"]
         for ctr, (tag, prnd, adkd, cop) in enumerate(mack["tags"], start=1):
+            if ctr in checked:
+                continue
+            if adkd == 12 and i + 11 not in chain.keys:
+                waiting = True
+                continue
+            checked.add(ctr)
             if ctr > 1 and (prnd is None or cop == 0):
                 continue
             target = prna if ctr == 1 else prnd
@@ -653,7 +663,7 @@ class Receiver:
                 continue
             k = chain.keys.get(i + 11 if adkd == 12 else i + 1)
             words = self._words_at(target, adkd, sf - 1)
-            if k is None or words is None:
+            if words is None:
                 self.n["no_data"] += 1
                 continue
             nav = navdata(adkd, {wt: w for wt, w in words.items()})
@@ -673,7 +683,7 @@ class Receiver:
                                      f"{gst_text(sf)}")
                 msgs.append(f"E{target:02d}: tag ADKD{adkd} from E{prna:02d} ({gst_text(sf)}) "
                             f"does NOT match the navigation data")
-        return True, msgs
+        return not waiting, msgs
 
     # -- output ------------------------------------------------------------
     def time_check(self, local_gst: Optional[float]) -> Optional[float]:

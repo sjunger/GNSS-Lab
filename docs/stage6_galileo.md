@@ -536,5 +536,27 @@ I/NAV pages of E02.
 E13, E18, E21 and E23: 352 pages, all with CRC ok – the OSNMA field is empty
 (all zeros) in every page, so these satellites did not transmit OSNMA at that
 time. The other fields of the odd parts (SAR, spare, SSP) decode as expected.
-A check with real OSNMA data is still open; the DSM-KROOT needs at least
-7 subframes, so a recording of 5 minutes or more is advisable.
+
+### Real recording with OSNMA (360 s, 10 December 2026, 17:58 UTC)
+
+E13 and E23 transmitted OSNMA (operational, chain 1, nominal); E18 did not.
+Offline (`gnsslab nav`) both satellites together completed the DSM-KROOT 10
+within the 6 minutes:
+
+| Item | Result |
+|---|---|
+| Chain | SHA-256, HMAC-SHA-256, keys 128 bits, tags 40 bits, MACLT 34, GST0 WN 1424 TOW 406800 |
+| Root key padding (PDK) | correct |
+| TESLA keys | 12 of 12 hash back to the root key |
+| Tags | 13 correct, 0 wrong; E23 ephemeris and clock authenticated |
+| Not checked | 36 cross-authentication tags for satellites that were not tracked |
+
+The signature of the root key was not checked: it needs the public key 2
+from the GSC OSNMA server. In the live run only E23 was tracked at the time,
+so its single DSM block per subframe did not complete the root key (6 blocks
+in 6 minutes) – with one satellite a DSM-KROOT takes 4–7 minutes.
+
+The recording found a fault: MACKs received before the root key was complete
+were only queued again and their tags never checked in an offline run; and a
+MACK with a slow-MAC tag (ADKD 12) held back all its tags for ten subframes.
+Now each tag is checked as soon as its key is there.

@@ -1113,6 +1113,8 @@ class LiveReceiver:
             "used": bool(last and lc.prn in last.sats),
             "residual": last.residuals.get(lc.prn) if last else None,
             "since_s": (self.ring.end - lc.begin) / self.fs,
+            "osnma": self.osnma.label(lc.prn - po.GAL_ID)
+            if lc.galileo and self.osnma is not None else "",
         }
 
     def load(self) -> Optional[float]:
@@ -1203,6 +1205,8 @@ class LiveReceiver:
             self.source.wait(5.0)
             if self._ex is not None:
                 self._ex.shutdown(wait=False, cancel_futures=True)
+            if self.osnma is not None:
+                self.osnma.save_chains()        # root key for the next run
         z = self.state()
         z["finished"] = True
         if callback:

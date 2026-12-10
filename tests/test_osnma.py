@@ -152,6 +152,9 @@ def test_receiver_authenticates_e02():
     assert any("E02: ephemeris and clock authenticated" in m for m in msgs)
     assert rx.n["tags_failed"] == 0 and rx.n["tags_ok"] >= 3
     assert 2 in rx.status()["authenticated"]
+    assert rx.label(2) == "authenticated" and rx.label(5) == ""
+    rx.tag_failed[2] = t0 + 30
+    assert rx.label(2) == "wrong tag"                   # a failure wins
 
 
 def test_receiver_collects_dsm_blocks():
@@ -226,3 +229,88 @@ def test_mack_before_root_key_checked_in_one_pass():
     c.keys[14] = K14
     rx.process()
     assert not rx.pending and rx.n["tags_failed"] == 0   # … and is checked then
+
+
+def test_root_key_stored_for_the_next_run(tmp_path):
+    """A root key from DSM blocks is written to the store file together with
+    the newest verified key; a new receiver starts with this chain and checks
+    its signature again."""
+    store = str(tmp_path / "osnma" / on.STORE_NAME)
+    rx = on.Receiver(public_keys={2: PUBLIC_KEY}, store=store)
+    blocks = [DSM_KROOT[13 * i:13 * (i + 1)] for i in range(8)]
+    for i, blk in enumerate(blocks):
+        hk = on.ibits(HEADER, 8) + on.ibits(2, 4) + on.ibits(i, 4) + on.from_bytes(blk)
+        fields = [(int(hk[8 * k:8 * k + 8], 2) << 32) for k in range(15)]
+        rx._subframe(2, WN * on.WEEK_S + 345000 + 30 * i, fields)
+    assert rx.chains[0].verify_key(K4, 4)
+    rx._dirty = True
+    rx.save_chains()
+
+    rx2 = on.Receiver(public_keys={2: PUBLIC_KEY}, store=store)
+    c = rx2.chains[0]
+    assert c.signed and c.keys[4] == K4 and c.params["kroot"] == rx.chains[0].params["kroot"]
+    assert any("earlier run" in n and "signature verified" in n for n in rx2.process())
+    assert rx2.chains[0].verify_key(K14, 14)            # continues from the stored key
+
+    # a wrong public key: the stored root key is not used
+    other = bytes([PUBLIC_KEY[0]]) + bytes(reversed(PUBLIC_KEY[1:]))
+    rx3 = on.Receiver(public_keys={2: other}, store=store)
+    assert 0 not in rx3.chains
+    # a damaged file does not stop the receiver
+    with open(store, "w") as fh:
+        fh.write("{nonsense")
+    assert "not readable" in on.Receiver(store=store).notes[0]
+
+
+def test_load_material_names_the_store(tmp_path):
+    mat, notes = on.load_material(str(tmp_path))
+    assert mat["store"].endswith(on.STORE_NAME) and notes == []
+
+
+def test_public_key_from_signal_signs_waiting_root_key(tmp_path):
+    """Without a public key file: the root key waits unchecked; a DSM-PKR that
+    fits the Merkle tree delivers the key, the root key is verified then, and
+    both are stored for the next run (checked again there)."""
+    store = str(tmp_path / on.STORE_NAME)
+    rx = on.Receiver(merkle_root=MERKLE_ROOT, store=store)
+    rx._kroot_raw[0] = (HEADER, DSM_KROOT)
+    rx.chains[0] = on.Chain(on.parse_kroot(DSM_KROOT, HEADER), None)
+    msgs = rx._pkr(DSM_PKR)
+    assert "verified with the Merkle tree" in msgs[0]
+    assert any("signature verified with public key 2" in m for m in msgs)
+    assert rx.chains[0].signed and rx.public_keys[2] == on.parse_pkr(DSM_PKR)["npk"]
+    rx.save_chains()
+
+    rx2 = on.Receiver(merkle_root=MERKLE_ROOT, store=store)
+    assert 2 in rx2.public_keys and rx2.chains[0].signed
+    # without the Merkle root the stored key is not trusted
+    rx3 = on.Receiver(store=store)
+    assert 2 not in rx3.public_keys and rx3.chains[0].signed is None
+
+
+def test_public_key_that_does_not_fit_the_merkle_tree():
+    bad = bytearray(DSM_PKR)
+    bad[140] ^= 1                                   # one bit of the key
+    rx = on.Receiver(merkle_root=MERKLE_ROOT)
+    assert "does NOT fit" in rx._pkr(bytes(bad))[0]
+    assert not rx.public_keys and rx.n["sig_failed"] == 1
+
+
+def test_alert_message():
+    """An OSNMA alert message (NPKT 4) that fits the Merkle tree stops the
+    authentication; one that does not fit is ignored."""
+    f = on.parse_pkr(DSM_PKR)
+    b = on.from_bytes(DSM_PKR)
+    leaf_bits = on.ibits(4, 4) + on.ibits(f["npkid"], 4)
+    oam = on.to_bytes(b[:1032] + leaf_bits + "0" * (len(b) - 1040))
+    g = on.parse_pkr(oam)
+    root = on.merkle_root(g)
+    rx = on.Receiver(merkle_root=root)
+    rx.transmitting.add(2)
+    rx.authenticated[2] = 1
+    msgs = rx._pkr(oam)
+    assert "must not be used" in msgs[0] and rx.alert
+    assert not rx.authenticated and rx.label(2) == "alert"
+    assert "ALERT" in rx.summary()
+    rx2 = on.Receiver(merkle_root=MERKLE_ROOT)
+    assert "does NOT fit" in rx2._pkr(oam)[0] and not rx2.alert

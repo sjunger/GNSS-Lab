@@ -1718,10 +1718,16 @@ class LiveTab(QtWidgets.QWidget):
     SOURCES = ("HackRF (live)", "Replay recording – real time",
                "Replay recording – as fast as possible")
     COLUMNS = ("Satellite", "State", "C/N0 [dB-Hz]", "Doppler [Hz]", "Lock",
-               "Subframes/pages", "Ephemeris", "Azimuth", "Elevation", "Residual [m]")
+               "Subframes/pages", "Ephemeris", "OSNMA", "Azimuth", "Elevation", "Residual [m]")
     SYSTEMS = (("GPS", ("gps",)), ("Galileo", ("galileo",)),
                ("GPS + Galileo", ("gps", "galileo")))
     G_COLUMNS = ("Check", "Kind", "Now", "Highest", "Finding")
+    OSNMA_TIPS = {
+        "authenticated": ("green", "ephemeris and clock checked with an OSNMA tag"),
+        "wrong tag": ("red", "an OSNMA tag does not match the navigation data"),
+        "alert": ("orange", "the Galileo operator sent the OSNMA alert message: "
+                            "authentication must not be used"),
+    }
 
     def __init__(self, main):
         super().__init__()
@@ -1921,7 +1927,7 @@ class LiveTab(QtWidgets.QWidget):
                       "–" if k["cn0"] is None else f"{k['cn0']:.1f}",
                       "–" if k["doppler"] is None else f"{k['doppler']:+.0f}",
                       "–" if k["lock"] is None else f"{k['lock']:.2f}",
-                      str(k["subframes"]), k["ephemeris"] or "–",
+                      str(k["subframes"]), k["ephemeris"] or "–", k.get("osnma") or "–",
                       "–" if k["az"] is None else f"{k['az']:.0f}°",
                       "–" if k["el"] is None else f"{k['el']:.0f}°",
                       "–" if k["residual"] is None else f"{k['residual']:+.1f}")
@@ -1931,6 +1937,10 @@ class LiveTab(QtWidgets.QWidget):
                     it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
                 if k["used"]:
                     it.setForeground(QtGui.QColor(_color("green")))
+                if j == 7 and w in self.OSNMA_TIPS:                     # OSNMA column
+                    color, tip = self.OSNMA_TIPS[w]
+                    it.setForeground(QtGui.QColor(_color(color)))
+                    it.setToolTip(tip)
                 self.table.setItem(i, j, it)
 
         # position
@@ -1973,6 +1983,9 @@ class LiveTab(QtWidgets.QWidget):
                     color = _color("green") if p["ok"] else _color("red")
                     lines.append(f"<span style='color:{color}'>{'✓' if p['ok'] else '✗'}</span> "
                                  f"{p['text']}")
+        o = z.get("osnma")
+        if o and o.get("transmitting"):
+            lines.append(f"OSNMA: {o['summary']}")
         self.text.setText("<br>".join(x for x in lines if x))
 
         # sky view

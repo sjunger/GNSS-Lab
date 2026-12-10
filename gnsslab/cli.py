@@ -864,11 +864,12 @@ def _osnma_report(channels, args) -> None:
     rx = osnma.Receiver(**mat)
     osnma.feed_channels(rx, channels)
     msgs = rx.process()
+    rx.save_chains()                    # root key for later runs
     print("\nOSNMA (navigation message authentication):")
     for n in notes + msgs:
         print("  " + n)
     print("  " + rx.summary())
-    if not mat["public_keys"]:
+    if not rx.public_keys:
         print(f"  note: without a public key from the GSC OSNMA server (folder "
               f"{getattr(args, 'osnma_dir', None) or osnma.default_dir()}) the root key "
               f"is checked for consistency only, not for its signature")

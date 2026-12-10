@@ -416,9 +416,14 @@ class Receiver:
     KEEP_S = 900                       # words and pending tags kept for 15 minutes
 
     def __init__(self, public_keys: Optional[Dict[Optional[int], bytes]] = None,
-                 merkle_root: Optional[bytes] = None):
+                 merkle_root: Optional[bytes] = None, store: Optional[str] = None):
         self.public_keys = dict(public_keys or {})
         self.merkle_root = merkle_root
+        self.store = store                                  # JSON file for root keys
+        self._kroot_raw: Dict[int, Tuple[int, bytes]] = {}  # cid → (NMA header, DSM)
+        self._pkr_raw: Dict[int, bytes] = {}                # npkid → verified DSM-PKR
+        self.alert = False                  # verified OSNMA alert message: do not use
+        self._dirty = False
         self.subs: Dict[Tuple[int, int], _Sub] = {}         # (prn, gst_sf)
         self.words: Dict[Tuple[int, int], List[Tuple[int, str]]] = {}   # (prn, wt) → (gst, bits)
         self.blocks: Dict[int, Dict[int, bytes]] = {}       # DSM id → {bid: 13 bytes}
@@ -432,10 +437,12 @@ class Receiver:
                   "macseq_failed": 0, "sequence_failed": 0, "no_data": 0,
                   "sig_failed": 0}
         self.authenticated: Dict[int, int] = {}             # prn → GST of the last ADKD0 tag ok
+        self.tag_failed: Dict[int, int] = {}                # prn → GST of the last wrong tag
         self.failures: List[str] = []
         self.latest = 0
         self.seen: Dict[int, int] = {}                      # prn → pages with CRC ok
         self._last_page: Dict[int, int] = {}
+        self.notes: List[str] = self.load_chains() if store else []
 
     # -- input -------------------------------------------------------------
     def add_page(self, prn: int, gst: int, osnma: int, word: Optional[str],
@@ -478,6 +485,13 @@ class Receiver:
         msgs += self._check_pending()       # MACKs held back until the root key arrived
         for key in [k for k in self.subs if k[1] < self.latest - self.KEEP_S]:
             del self.subs[key]
+        if self.notes:                      # stored root keys: reported once
+            msgs = self.notes + msgs
+            self.notes = []
+        if self._dirty and (self.latest - getattr(self, "_saved_at", -10 ** 9) >= 60
+                            or any(m.startswith("TESLA root key") for m in msgs)):
+            self.save_chains()
+            self._saved_at = self.latest
         return msgs
 
     def _subframe(self, prn: int, sf: int, fields: List[int]) -> List[str]:
@@ -539,23 +553,137 @@ class Receiver:
                 old.signed = True
                 return [f"TESLA root key of chain {f['cidkr']}: signature verified"]
             return []
+        if old is not None and old.params["gst0"] > f["gst0"] and old.signed is not False:
+            return [txt + " – older than the chain already known, not used"]
         self.chains[f["cidkr"]] = Chain(f, signed)
+        self._kroot_raw[f["cidkr"]] = (header, data)
+        self._dirty = True
         return [txt + (" – signature verified" if signed else
                        f" – signature not checked (no public key {f['pkid']})")]
 
-    def _pkr(self, data: bytes) -> List[str]:
+    # -- stored root keys ----------------------------------------------------
+    def load_chains(self) -> List[str]:
+        """TESLA chains of earlier runs from the store file. Each one is checked
+        again like a received DSM-KROOT (padding, signature if a public key is
+        there); its newest verified key is checked against the root and then
+        serves as the starting point, so the keys and tags of a new run can be
+        checked at once instead of after the 4–14 minutes for a DSM-KROOT."""
+        import json
+        import os
+        if not self.store or not os.path.isfile(self.store):
+            return []
+        try:
+            with open(self.store) as fh:
+                content = json.load(fh)
+            entries = content.get("chains", [])
+            pkrs = content.get("public_keys", [])
+        except (OSError, ValueError, AttributeError) as e:
+            return [f"stored TESLA root keys not readable: {e}"]
+        notes = []
+        for h in pkrs:                      # public keys from DSM-PKR, checked again
+            try:
+                notes += self._pkr(bytes.fromhex(h), stored=True)
+            except (ValueError, TypeError, IndexError):
+                notes.append("stored public key damaged – ignored")
+        for e in entries:
+            try:
+                header, data = int(e["header"]), bytes.fromhex(e["dsm"])
+                f = parse_kroot(data, header)
+                anchor_i, anchor = int(e["index"]), bytes.fromhex(e["key"])
+            except (KeyError, ValueError, IndexError, TypeError):
+                notes.append("stored TESLA root key damaged – ignored")
+                continue
+            if not f["pdk_ok"] or f["mf"] != 0 or f["key_bits"] is None:
+                continue
+            key = self.public_keys.get(f["pkid"], self.public_keys.get(None))
+            signed = None if key is None else \
+                ecdsa_p256_verify(key, f["message"], f["signature"])
+            if signed is False:
+                notes.append(f"stored TESLA root key of chain {f['cidkr']}: signature "
+                             f"WRONG – ignored")
+                continue
+            chain = Chain(f, signed)
+            if anchor_i > 0 and not chain.verify_key(anchor, anchor_i):
+                notes.append(f"stored TESLA key of chain {f['cidkr']} does not belong to "
+                             f"its root – only the root key is used")
+            self.chains[f["cidkr"]] = chain
+            self._kroot_raw[f["cidkr"]] = (header, data)
+            newest = max(chain.keys)
+            notes.append(f"TESLA root key of chain {f['cidkr']} from an earlier run "
+                         f"(root {gst_text(f['gst0'])}, newest key "
+                         f"{gst_text(chain.gst_of(newest))}"
+                         + (", signature verified)" if signed else ", signature not checked)"))
+        return notes
+
+    def save_chains(self) -> None:
+        """Write root key and newest verified key of every chain (if changed)."""
+        import json
+        import os
+        if not self.store or not self._dirty:
+            return
+        entries = []
+        for cid, chain in sorted(self.chains.items()):
+            if cid not in self._kroot_raw:
+                continue
+            header, data = self._kroot_raw[cid]
+            i = max(chain.keys)
+            entries.append({"header": header, "dsm": data.hex(), "index": i,
+                            "key": chain.keys[i].hex(), "gst": chain.gst_of(i),
+                            "signed": chain.signed})
+        try:
+            os.makedirs(os.path.dirname(self.store) or ".", exist_ok=True)
+            tmp = self.store + ".tmp"
+            with open(tmp, "w") as fh:
+                json.dump({"chains": entries,
+                           "public_keys": [d.hex() for _, d in sorted(self._pkr_raw.items())]},
+                          fh, indent=1)
+            os.replace(tmp, self.store)
+            self._dirty = False
+        except OSError:
+            pass
+
+    def _pkr(self, data: bytes, stored: bool = False) -> List[str]:
+        """DSM-PKR: a new public key (or the OSNMA alert message), checked with
+        the Merkle tree root from the GSC. Only a verified key is used."""
         f = parse_pkr(data)
-        txt = f"public key {f['npkid']} received (DSM-PKR, {NPKT.get(f['npkt'], '?')})"
+        oam = f["npkt"] == 4
+        txt = ("OSNMA alert message received (DSM-PKR)" if oam else
+               f"public key {f['npkid']} received (DSM-PKR, {NPKT.get(f['npkt'], 'unknown type')})")
+        if stored:
+            txt = f"public key {f['npkid']} from an earlier run"
         if self.merkle_root is None:
             return [txt + " – not checked (no Merkle tree root)"]
         root = merkle_root(f)
-        if root != self.merkle_root or not pdp_ok(f, root):
+        if root != self.merkle_root or (not oam and not pdp_ok(f, root)):
+            if stored:
+                return [txt + " – does not fit the Merkle tree, ignored"]
             self.n["sig_failed"] += 1
             self.failures.append(f"public key {f['npkid']} does not fit the Merkle tree")
             return [txt + " – does NOT fit the Merkle tree, discarded"]
-        if f["npkt"] == 1:
-            self.public_keys[f["npkid"]] = f["npk"]
-        return [txt + " – verified with the Merkle tree"]
+        if oam:
+            self.alert = True
+            self.authenticated.clear()
+            return [txt + " – verified with the Merkle tree: the Galileo operator says "
+                    "OSNMA must not be used at the moment"]
+        if f["npkt"] != 1:
+            return [txt + " – verified, but this key type is not supported"]
+        new = self.public_keys.get(f["npkid"]) != f["npk"]
+        self.public_keys[f["npkid"]] = f["npk"]
+        if self._pkr_raw.get(f["npkid"]) != data:
+            self._pkr_raw[f["npkid"]] = data
+            self._dirty = True
+        msgs = [txt + " – verified with the Merkle tree"] if new or not stored else []
+        # root keys that were waiting for this key
+        for cid, (header, raw) in self._kroot_raw.items():
+            chain = self.chains.get(cid)
+            g = parse_kroot(raw, header)
+            if chain is not None and not chain.signed and g["pkid"] == f["npkid"]:
+                if ecdsa_p256_verify(f["npk"], g["message"], g["signature"]):
+                    chain.signed = True
+                    self._dirty = True
+                    msgs.append(f"TESLA root key of chain {cid}: signature verified "
+                                f"with public key {f['npkid']}")
+        return msgs
 
     def _mack(self, prn: int, sf: int, mk: str, chain: Chain, h: dict) -> List[str]:
         msgs: List[str] = []
@@ -564,6 +692,7 @@ class Receiver:
         if i >= 1:
             if chain.verify_key(mack["key"], i):
                 self.n["keys_ok"] += 1
+                self._dirty = True
             else:
                 old = self.raw_keys.get((h["cid"], sf))
                 if old is None or old != mack["key"]:
@@ -671,7 +800,7 @@ class Receiver:
                         p["nmas"], nav)
             if ok:
                 self.n["tags_ok"] += 1
-                if adkd == 0:
+                if adkd == 0 and not self.alert:
                     first = target not in self.authenticated
                     self.authenticated[target] = sf
                     if first:
@@ -679,6 +808,7 @@ class Receiver:
                                     f"(tag of E{prna:02d}, {gst_text(sf)})")
             else:
                 self.n["tags_failed"] += 1
+                self.tag_failed[target] = sf
                 self.failures.append(f"tag ADKD{adkd} for E{target:02d} from E{prna:02d}, "
                                      f"{gst_text(sf)}")
                 msgs.append(f"E{target:02d}: tag ADKD{adkd} from E{prna:02d} ({gst_text(sf)}) "
@@ -700,12 +830,29 @@ class Receiver:
                 "root_key": None if chain is None else
                 ("signed" if chain.signed else "unchecked"),
                 "authenticated": sorted(self.authenticated),
+                "alert": self.alert,
                 "counts": dict(self.n),
                 "failures": list(self.failures[-10:]),
                 "dsm_blocks": {d: sorted(b) for d, b in self.blocks.items()}}
 
+    def label(self, prn: int, hold_s: int = 600) -> str:
+        """Short OSNMA state of one Galileo satellite for tables: "wrong tag",
+        "authenticated" (ephemeris/clock tag ok within hold_s), "OSNMA" (sends
+        OSNMA, nothing verified yet) or ""."""
+        now = self.latest
+        if self.alert and prn in self.transmitting:
+            return "alert"
+        if now - self.tag_failed.get(prn, -10 ** 9) <= hold_s:
+            return "wrong tag"
+        if now - self.authenticated.get(prn, -10 ** 9) <= hold_s:
+            return "authenticated"
+        return "OSNMA" if prn in self.transmitting else ""
+
     def summary(self) -> str:
         s = self.status()
+        if self.alert:
+            return ("OSNMA ALERT MESSAGE from the Galileo operator: authentication must not "
+                    "be used at the moment")
         if not s["transmitting"]:
             if not self.seen:
                 return "no OSNMA data received (no Galileo pages with time)"
@@ -738,6 +885,9 @@ def feed_channels(rx: Receiver, channels) -> None:
 ENV = "GNSSLAB_OSNMA_DIR"
 
 
+STORE_NAME = "tesla_chains.json"     # root keys of earlier runs, in the OSNMA folder
+
+
 def default_dir() -> str:
     """Folder for the files from the GSC OSNMA server (public key, Merkle tree)."""
     import os
@@ -752,7 +902,8 @@ def load_material(folder: Optional[str] = None) -> Tuple[dict, List[str]]:
     ({"public_keys": …, "merkle_root": …}, notes). Missing folder: nothing."""
     import os
     folder = folder or default_dir()
-    out: dict = {"public_keys": {}, "merkle_root": None}
+    out: dict = {"public_keys": {}, "merkle_root": None,
+                 "store": os.path.join(folder, STORE_NAME)}
     notes: List[str] = []
     if not os.path.isdir(folder):
         return out, notes

@@ -21,6 +21,8 @@ Spoofing – someone transmits counterfeit GPS signals:
   * time         GPS time deviates from the computer clock
   * ephemeris    received ephemeris contradicts the cache or is physically
                  impossible
+  * osnma        Galileo navigation data whose OSNMA tags or TESLA keys do not
+                 check out (stage 6B, step 6)
 
 No single check proves anything: shadowing lowers C/N0, multipath shifts
 the position. Only several suspicious checks together form a picture.
@@ -55,6 +57,7 @@ CHECKS = (
     ("doppler", "Doppler/orbit", SPOOFING),
     ("time", "Time/computer clock", SPOOFING),
     ("ephemeris", "Ephemeris", SPOOFING),
+    ("osnma", "OSNMA", SPOOFING),
 )
 
 R_ORBIT_M = 26_560e3           # orbit radius of the GPS satellites
@@ -99,6 +102,9 @@ class GuardParams:
     # satellite at most, often minutes apart): a finding is lowered after this
     # many seconds without a new one, else it stays until the next comparison
     ephemeris_hold_s: float = 120.0
+    # a failed OSNMA tag or key is lowered after this many seconds without a new one
+    osnma_hold_s: float = 300.0
+    osnma_tags_alarm: int = 3       # this many failed tags (and more than verified): alarm
     # with weak geometry a single-epoch position scatters by PDOP × range error:
     # the jump limit grows to this many metres per PDOP (≈ 3σ at 5 m range error)
     jump_m_per_pdop: float = 15.0
@@ -440,6 +446,44 @@ class Guard:
         self._set(t, "ephemeris", st,
                   f"{name}: deviates {d:.0f} m from the cache" if st else
                   f"{name} matches the cache ({d:.0f} m)")
+
+    # ---- OSNMA ---------------------------------------------------------------
+    def osnma(self, t: float, status: dict) -> None:
+        """Assess the state of the OSNMA receiver (osnma.Receiver.status()).
+
+        A wrong TESLA key or root key signature cannot come from a bad
+        reception (every page has passed its CRC): alarm. A single wrong tag
+        can also mean that the navigation data changed within the subframe:
+        suspicious, alarm only from osnma_tags_alarm failures on."""
+        if not status.get("transmitting"):
+            return
+        c = status["counts"]
+        prev = getattr(self, "_osnma_prev", {})
+        self._osnma_prev = dict(c)
+        new_tags = c["tags_failed"] - prev.get("tags_failed", 0)
+        new_keys = c["keys_failed"] + c.get("sig_failed", 0) - \
+            prev.get("keys_failed", 0) - prev.get("sig_failed", 0)
+        last = (status.get("failures") or ["–"])[-1]
+        if new_keys > 0:
+            self._set(t, "osnma", 2, f"TESLA key or signature wrong ({last})")
+            return
+        if new_tags > 0:
+            lvl = 2 if c["tags_failed"] >= self.par.osnma_tags_alarm and \
+                c["tags_failed"] > c["tags_ok"] else 1
+            self._set(t, "osnma", lvl, f"{c['tags_failed']} tag(s) do not match ({last})")
+            return
+        p = self.p["osnma"]
+        if p.level and t - p._last_high < self.par.osnma_hold_s:
+            return
+        auth = ", ".join(f"E{x:02d}" for x in status.get("authenticated", ())) or "none yet"
+        if status.get("root_key") is None:
+            text = "OSNMA received, TESLA root key not yet complete"
+        else:
+            text = (f"{c['tags_ok']} tags ok, root key {status['root_key']}, "
+                    f"authenticated: {auth}")
+        if p.level:
+            text = f"no new failure for {self.par.osnma_hold_s:.0f} s; " + text
+        self._set(t, "osnma", 0, text)
 
     # ---- overall picture ---------------------------------------------------
     def traffic_light(self) -> dict:

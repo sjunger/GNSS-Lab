@@ -49,6 +49,7 @@ from . import guard as gd
 from . import hackrf
 from . import inav
 from . import navigation as nv
+from . import osnma
 from . import position as po
 from .acquisition import samples_per_ms
 from .constants import F_L1, PRNS
@@ -482,6 +483,10 @@ class LiveParams:
     # stored clock drift of an earlier fix as start value of the frequency offset
     # before the first position: {"offset_hz": …, "offset_source": …} (GUI settings)
     offset_prior: Optional[dict] = None
+    # OSNMA (stage 6B step 6): check the Galileo navigation data; files from the
+    # GSC OSNMA server (public key, Merkle tree) are read from this folder
+    osnma: bool = True
+    osnma_dir: Optional[str] = None
 
 
 @dataclass
@@ -561,6 +566,11 @@ class LiveReceiver:
                                   message=lambda t, text: self.report(text))
         self._message = message
         self.messages: deque = deque(maxlen=200)
+        self.osnma: Optional[osnma.Receiver] = None
+        self._osnma_notes: List[str] = []
+        if self.par.osnma and "galileo" in self.par.systems:
+            mat, self._osnma_notes = osnma.load_material(self.par.osnma_dir)
+            self.osnma = osnma.Receiver(**mat)
         self._new: List[str] = []
         self.compute_time = 0.0
         self._last = deque(maxlen=50)       # (signal time, compute time) for the load
@@ -913,13 +923,14 @@ class LiveReceiver:
             old = lc.pages.get(k)
             if old is None or (p.crc_ok and not old.crc_ok):
                 lc.pages[k] = inav.Page(k, p.sample, p.word_type, p.fields, p.crc_ok,
-                                        p.quality, p.osnma)
+                                        p.quality, p.osnma, word=p.word)
         for key in sorted(lc.pages)[:-40]:                   # about 80 s
             del lc.pages[key]
         acc = inav.InavChannel(prn=lc.tracker.prn, symbols=0,
                                pages=[lc.pages[k] for k in sorted(lc.pages)])
         inav._assign_time(acc)
         inav._assemble(acc)
+        self._osnma(lc, acc)
         if acc.ggto and acc.ggto != self.ggto:
             first = self.ggto is None
             self.ggto = acc.ggto
@@ -956,6 +967,28 @@ class LiveReceiver:
             if abs(nv._time_diff(lc.time_mark[1], e["toe"])) <= EPH_VALID_S:
                 lc.eph, lc.eph_source = e, "cache"
                 self.report(f"{po.sat_label(lc.prn)}: ephemeris from the cache")
+
+    def _osnma(self, lc: LiveChannel, acc) -> None:
+        """Hand the pages to the OSNMA receiver and report what it found."""
+        if self.osnma is None:
+            return
+        if self._osnma_notes:
+            for n in self._osnma_notes:
+                self.report("OSNMA: " + n)
+            self._osnma_notes = []
+        week = acc.week if acc.week is not None else \
+            (lc.week - inav.GST_WEEK_OFFSET if lc.week else None)
+        if week is None:
+            return
+        for p in acc.pages:
+            if p.tow_s is not None and p.word is not None:
+                # OSNMA uses the plain Galileo PRN (PRNA/PRND), not the satellite id
+                self.osnma.add_page(lc.prn - po.GAL_ID, week * osnma.WEEK_S + int(round(p.tow_s)),
+                                    p.osnma, "".join(map(str, p.word)), p.crc_ok)
+        for m in self.osnma.process():
+            self.report("OSNMA: " + m)
+        if self.guard:
+            self.guard.osnma(self.ring.end / self.fs, self.osnma.status())
 
     def _week(self) -> Optional[int]:
         """GPS week: once known, it is remembered (even if all channels are gone)."""
@@ -1108,6 +1141,8 @@ class LiveReceiver:
             if self.par.cache else self.iono is not None,
             "error": self.source.error,
             "guard": self.guard.state() if self.guard else None,
+            "osnma": None if self.osnma is None else
+            dict(self.osnma.status(), summary=self.osnma.summary()),
         }
         self._new = []
         if last is not None:

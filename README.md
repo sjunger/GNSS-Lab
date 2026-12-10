@@ -25,7 +25,7 @@ automatically with synthetic data (inspired by the 40C3 talk
 | 5 | Live operation (continuous processing, position every second, ephemeris cache) | done | `gnsslab live` → [docs](docs/stage5_live.md) |
 | 6A | Guard against jamming and spoofing | done | `gnsslab guard` → [docs](docs/stage6_guard.md) |
 | 6C | Accuracy: Doppler velocity, carrier smoothing, Kalman filter | done | `gnsslab pos`/`live --solver` → [docs](docs/stage6_accuracy.md) |
-| 6B | Galileo E1: codes, acquisition, tracking, I/NAV, common GPS + Galileo position | done | `gnsslab pos --system both` → [docs](docs/stage6_galileo.md) |
+| 6B | Galileo E1: codes, acquisition, tracking, I/NAV, common GPS + Galileo position, OSNMA | done | `gnsslab pos --system both` → [docs](docs/stage6_galileo.md) |
 | 6D | further extensions (EGNOS) | later | |
 
 > **Renamed.** Until December 2026 the project was called *GPS-Lab*. The
@@ -146,6 +146,7 @@ gnsslab/
   galileo.py       stage 6B: Galileo E1 codes, BOC(1,1) replica, secondary code
   galtracking.py   stage 6B: Galileo tracking (pilot PLL, BOC DLL, secondary code sync)
   inav.py          stage 6B: Galileo I/NAV (Viterbi, deinterleaving, CRC-24Q, words, GST)
+  osnma.py         stage 6B: OSNMA – TESLA keys, tags, DSM-KROOT/PKR, ECDSA P-256
   plots.py         plots for the command line (matplotlib)
   hackrf.py        recording via hackrf_transfer (receive only, transmit options blocked)
   cli.py           command line `gnsslab`

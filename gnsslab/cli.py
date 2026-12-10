@@ -641,6 +641,7 @@ def _inav_report(channels, source, args) -> None:
     u = next((k.utc for k in channels if k.utc), None)
     if u:
         print(f"GST − UTC: {u['dt_ls']:.0f} s leap seconds, A0 {u['a0'] * 1e9:+.2f} ns")
+    _osnma_report(channels, args)
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump({"stage": "navigation", "system": "galileo", "source": source,
@@ -846,6 +847,33 @@ def _live_line(z: dict) -> str:
     return " | ".join(parts)
 
 
+def _osnma_options(p) -> None:
+    p.add_argument("--no-osnma", action="store_true",
+                   help="do not check the Galileo OSNMA authentication")
+    p.add_argument("--osnma-dir", metavar="DIR",
+                   help="folder with the public key and Merkle tree files of the GSC OSNMA "
+                        "server (default: osnma in the cache folder)")
+
+
+def _osnma_report(channels, args) -> None:
+    """Stage 6B step 6: OSNMA over the decoded Galileo pages."""
+    from . import osnma
+    if getattr(args, "no_osnma", False):
+        return
+    mat, notes = osnma.load_material(getattr(args, "osnma_dir", None))
+    rx = osnma.Receiver(**mat)
+    osnma.feed_channels(rx, channels)
+    msgs = rx.process()
+    print("\nOSNMA (navigation message authentication):")
+    for n in notes + msgs:
+        print("  " + n)
+    print("  " + rx.summary())
+    if not mat["public_keys"]:
+        print(f"  note: without a public key from the GSC OSNMA server (folder "
+              f"{getattr(args, 'osnma_dir', None) or osnma.default_dir()}) the root key "
+              f"is checked for consistency only, not for its signature")
+
+
 def _drift_start() -> dict:
     from . import drift
     return drift.start_offset()
@@ -894,7 +922,8 @@ def cmd_live(args):
                          guard=not args.no_guard,
                          estimator=_estimator_params(args, _centre_offset(args)),
                          systems=("gps", "galileo") if args.system == "both" else (args.system,),
-                         offset_prior=None if args.no_stored_drift else (_drift_start() or None))
+                         offset_prior=None if args.no_stored_drift else (_drift_start() or None),
+                         osnma=not args.no_osnma, osnma_dir=args.osnma_dir)
     print("Ephemeris cache: " + (cache or "off"))
     print("Ctrl+C stops.\n")
     rx = live.LiveReceiver(source, lp, message=lambda t: print("  " + t))
@@ -911,6 +940,8 @@ def cmd_live(args):
     print(f"\nRun time {z['runtime_s']:.1f} s, compute load "
           f"{100 * rx.compute_time / max(z['runtime_s'], 1e-9):.0f} % of one core, "
           f"dropped {z['dropped_s']:.1f} s")
+    if z.get("osnma"):
+        print(f"OSNMA: {z['osnma']['summary']}")
     zz = z["summary"]
     if not zz:
         print("No position determined. " + (z["note"] or ""))
@@ -1120,6 +1151,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", metavar="FILE", help="save the solutions as JSON at the end")
     p.add_argument("--no-guard", action="store_true",
                    help="switch off the jamming and spoofing guard")
+    _osnma_options(p)
     _estimator_options(p)
     p.set_defaults(func=cmd_live)
 
@@ -1246,6 +1278,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--save", metavar="PNG", help="save the plot to a file")
     p.add_argument("--no-truth", action="store_true",
                    help="no comparison with FILE.json (synthetic expected values)")
+    _osnma_options(p)
     p.set_defaults(func=cmd_nav)
 
     p = sub.add_parser("pos", help="stage 4: determine the position")

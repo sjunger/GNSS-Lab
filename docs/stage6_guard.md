@@ -49,6 +49,7 @@ therefore compares with the spectrum of the first 10 s and only reports
 | Doppler/orbit | measured Dopplers do not fit position and orbits (stage 4) | spread 30 / 80 Hz |
 | Time/computer clock | GPS time against the computer clock at the first sample | 5 / 30 s |
 | Ephemeris | received ephemeris deviates from the cache, or semi-major axis and eccentricity fit no real orbit (also the eccentric one of Galileo E14/E18) | 200 m / 5 km |
+| OSNMA | Galileo TESLA key, root key signature or tags do not check out (stage 6B step 6) | wrong tag / wrong key, ≥ 3 wrong tags |
 
 **Ephemeris findings decay:** the ephemeris check only runs when a data set
 arrives, at most every 30 s per satellite and often minutes apart. Other

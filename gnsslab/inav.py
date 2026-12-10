@@ -228,6 +228,7 @@ class Page:
     quality: float                  # Viterbi quality (mean of both parts)
     osnma: int = 0
     tow_s: Optional[float] = None   # GST at the start of the even part, once known
+    word: Optional[np.ndarray] = None   # the 128 word bits (for OSNMA, stage 6B step 6)
 
     def as_dict(self) -> dict:
         return {"period": self.period, "sample": self.sample, "word_type": self.word_type,
@@ -347,7 +348,8 @@ def decode_channel(track, crc_only: bool = True) -> InavChannel:
         word = np.concatenate([even[2:114], odd[2:18]])
         wt, fields = decode_word(word)
         osnma = int("".join(map(str, odd[18:58])), 2)
-        ch.pages.append(Page(a[0], a[1], wt, fields, crc_ok, (a[3] + b[3]) / 2, osnma))
+        ch.pages.append(Page(a[0], a[1], wt, fields, crc_ok, (a[3] + b[3]) / 2, osnma,
+                             word=word.astype(np.uint8)))
     _assign_time(ch)
     _assemble(ch)
     return ch

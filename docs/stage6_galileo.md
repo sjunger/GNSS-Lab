@@ -14,7 +14,7 @@ Stage 6B is built in steps. Each step is tested on its own:
 | 3 | I/NAV message (Viterbi, deinterleaving, CRC, ephemerides, GST) | done |
 | 4 | Common GPS + Galileo position (system time offset) | done |
 | 5 | Live operation and GUI | done |
-| 6 | Optional: OSNMA (authenticated navigation data) in the guard | later |
+| 6 | OSNMA (authenticated navigation data) in the guard | done |
 
 ## The signal
 
@@ -457,3 +457,84 @@ All four step tabs with *GPS + Galileo*, started from the position tab
 - Position from 5 GPS + 3 Galileo satellites: inside JO31jf (0.18 km from
   the centre), spread 3.7/2.7/2.5 m east/north/up, PDOP 3.4,
   GPS–Galileo bias +9.8 m, clock drift +0.425 ppm (Doppler +0.418 ppm).
+
+
+## OSNMA – authenticated navigation data (step 6)
+
+`gnsslab/osnma.py`. Galileo E1-B carries 40 bits of *Open Service Navigation
+Message Authentication* in every odd page part ("Reserved 1"). They let a
+receiver check that ephemeris and clock really come from the Galileo system.
+A spoofer can copy the data, but it cannot compute the matching tags in time.
+
+### Principle (TESLA)
+
+| Element | Content | Where |
+|---|---|---|
+| Key chain | K_I = trunc(hash(K_{I+1} ‖ GST_I ‖ α)); used backwards, one key per 30 s subframe | MACK, last bits |
+| Root key K_0 | signed with ECDSA P-256 | DSM-KROOT in HKROOT, 7–14 blocks of 104 bits |
+| Public key | from the GSC OSNMA server, or from the DSM-PKR (checked against the Merkle tree root of the GSC) | DSM-PKR every 6 h |
+| Tags | truncated HMAC-SHA-256 over navigation data of the previous subframe | MACK |
+
+Per page: 8 bits HKROOT + 32 bits MACK, per subframe (15 pages) 120 + 480 bits.
+A tag in subframe *i* is checked with the key of subframe *i + 1* (slow MAC,
+ADKD 12: *i + 11*). Who receives the tag before the key is published cannot
+have forged it – the receiver has to know the time to within 15 s (here: the
+guard compares GNSS time with the computer clock).
+
+| ADKD | Data | Bits |
+|---|---|---|
+| 0 | words 1–5: ephemeris, clock, ionosphere, health | 549 |
+| 4 | words 6 and 10: GST–UTC and GST–GPS | 141 |
+| 12 | like 0, key ten subframes later (slow MAC) | 549 |
+
+The tag sequence is fixed by the MAC look-up table (MACLT, ICD annex C);
+flexible slots are checked with the MACSEQ.
+
+### What the receiver checks
+
+1. Collects the 40-bit fields per satellite and subframe (only pages with CRC ok).
+2. Assembles DSM blocks of all satellites into DSM-KROOT / DSM-PKR, checks
+   the padding (PDK/PDP) and, with a public key, the ECDSA signature.
+3. Checks every TESLA key against the root key or the last verified key.
+4. Checks the tags (Tag0, ADKD 0/4/12, MACSEQ) against the words received in
+   the previous subframe (words 1–4 with the same IODnav).
+
+Only the Python standard library is used: hashlib, hmac and a small ECDSA
+P-256 verification. CMAC-AES and P-521 are not supported (not used by the
+service so far).
+
+### Public key and Merkle tree
+
+Without files from the GSC OSNMA server (registration at the European GNSS
+Service Centre) the root key is only checked for consistency (padding, chain,
+tags), not for its signature. Files placed in the folder `osnma` in the cache
+folder (macOS `~/Library/Caches/GNSS-Lab/osnma`, option `--osnma-dir`,
+environment `GNSSLAB_OSNMA_DIR`) are read: public key as PEM certificate
+(`.crt`) or XML, Merkle tree root as XML or text (hex). With the Merkle tree
+root, new public keys from the DSM-PKR are verified and used.
+
+### Use
+
+```bash
+gnsslab nav FILE --system galileo          # report with OSNMA section
+gnsslab live --system both                  # OSNMA messages and guard check "OSNMA"
+```
+
+Guard: a wrong TESLA key or root key signature → alarm; a wrong tag →
+suspicious (data may have changed within the subframe), from 3 wrong tags
+(more than verified) → alarm. A finding is lowered after 300 s without a new one.
+
+### Tests
+
+The unit tests (`tests/test_osnma.py`) use the test vectors of the OSNMA
+Receiver Guidelines 1.3, annex A: DSM-KROOT with signature, DSM-PKR with
+Merkle tree, TESLA keys, MACSEQ and the tags ADKD 0, 4 and 12 over the
+I/NAV pages of E02.
+
+### Real recording (180 s, 10 December 2026, 17:35 UTC)
+
+E13, E18, E21 and E23: 352 pages, all with CRC ok – the OSNMA field is empty
+(all zeros) in every page, so these satellites did not transmit OSNMA at that
+time. The other fields of the odd parts (SAR, spare, SSP) decode as expected.
+A check with real OSNMA data is still open; the DSM-KROOT needs at least
+7 subframes, so a recording of 5 minutes or more is advisable.

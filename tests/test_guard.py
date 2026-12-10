@@ -227,6 +227,33 @@ def test_ephemeris_finding_decays():
     assert g.p["ephemeris"].max_level == 2                # stays in the run summary
 
 
+def test_osnma_check():
+    """Wrong tags make the guard suspicious, many of them or a wrong key: alarm."""
+    g = gd.Guard(2e6)
+
+    def st(ok=0, failed=0, keys_failed=0):
+        return {"transmitting": [11], "root_key": "unchecked", "authenticated": [11],
+                "counts": {"tags_ok": ok, "tags_failed": failed, "keys_failed": keys_failed,
+                           "sig_failed": 0},
+                "failures": ["tag ADKD0 for E11"] if failed or keys_failed else []}
+
+    g.osnma(10.0, {"transmitting": []})
+    assert not g.p["osnma"].active                       # no OSNMA: no statement
+    g.osnma(20.0, st(ok=5))
+    assert g.p["osnma"].level == 0 and "5 tags ok" in g.p["osnma"].text
+    g.osnma(30.0, st(ok=5, failed=1))
+    assert g.p["osnma"].level == 1
+    g.osnma(40.0, st(ok=6, failed=1))
+    assert g.p["osnma"].level == 1                       # held …
+    g.osnma(331.0, st(ok=20, failed=1))
+    assert g.p["osnma"].level == 0                       # … for 300 s
+    g.osnma(340.0, st(ok=20, failed=1, keys_failed=1))
+    assert g.p["osnma"].level == 2
+    g2 = gd.Guard(2e6)
+    g2.osnma(10.0, st(ok=1, failed=4))
+    assert g2.p["osnma"].level == 2
+
+
 def test_peak_job():
     fs = 2e6
     real = SatSignal(prn=12, doppler=1500.0, code_phase=200.0, cn0=42.0)

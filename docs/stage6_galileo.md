@@ -354,8 +354,13 @@ in the live tab of the GUI run both systems at the same time.
   accepts these periods. Without this, every second epoch lost all Galileo
   satellites.
 - **Guard.** C/N0, losses, position and ephemeris checks include Galileo.
-  The plausibility check uses an orbit radius of 29 600 km instead of
-  26 560 km. The double-peak search stays GPS-only.
+  The ephemeris check judges the orbit by semi-major axis and eccentricity:
+  29 600 km (GPS: 26 560 km) ± 500 km with e ≤ 0.05, or the eccentric orbit
+  of E14 and E18 (a ≈ 27 977 km, e 0.10–0.20). Those two were launched in
+  2014 into a wrong, elliptical orbit; their radius swings between about
+  23 500 and 32 400 km. The earlier check of the radius against 29 600 km
+  took E18 at 32 516 km for spoofing (live test 10 December 2026). The
+  double-peak search stays GPS-only.
 - **Ephemeris cache.** Galileo ephemerides are stored under their id
   100 + PRN, with the week counted like GPS weeks.
 

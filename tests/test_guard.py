@@ -187,6 +187,28 @@ def test_ephemeris():
     assert g.p["ephemeris"].level == 2 and "impossible" in g.p["ephemeris"].text
 
 
+def test_eccentric_galileo_orbit_is_plausible():
+    """Live test 10 December 2026: E18 (elliptical orbit since its launch in 2014)
+    was at 32 516 km and the old radius check reported spoofing."""
+    import math
+    g = gd.Guard(2e6)
+    e18 = nv.example_ephemeris(18, nv.toe_for(T_START), WEEK)
+    e18.update(system="galileo", sqrt_a=math.sqrt(27_977.6e3), e=0.1563)
+    assert gd.orbit_kind(e18).startswith("eccentric Galileo orbit")
+    g.ephemeris(1.0, 118, e18)
+    assert g.p["ephemeris"].level == 0 and "eccentric" in g.p["ephemeris"].text
+    normal = dict(e18, sqrt_a=math.sqrt(29_600.3e3), e=0.0003)
+    assert gd.orbit_kind(normal) == "Galileo orbit"
+    # impossible combinations: eccentric orbit radius with a circular orbit,
+    # GPS with Galileo's orbit, an eccentric orbit far too elongated
+    for bad in (dict(e18, e=0.001), dict(e18, e=0.4), dict(e18, sqrt_a=math.sqrt(25_000e3)),
+                dict(normal, system="gps")):
+        assert gd.orbit_kind(bad) is None, bad
+    g.ephemeris(2.0, 118, dict(e18, e=0.4))
+    assert g.p["ephemeris"].level == 2
+    assert "eccentricity 0.400 – impossible" in g.p["ephemeris"].text
+
+
 def test_peak_job():
     fs = 2e6
     real = SatSignal(prn=12, doppler=1500.0, code_phase=200.0, cn0=42.0)

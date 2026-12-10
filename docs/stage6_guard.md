@@ -48,7 +48,7 @@ therefore compares with the spectrum of the first 10 s and only reports
 | Receiver clock | clock error deviates from the linear prediction | 1 km (3.3 µs) / 10 km |
 | Doppler/orbit | measured Dopplers do not fit position and orbits (stage 4) | spread 30 / 80 Hz |
 | Time/computer clock | GPS time against the computer clock at the first sample | 5 / 30 s |
-| Ephemeris | received ephemeris deviates from the cache or orbit radius impossible | 200 m / 5 km |
+| Ephemeris | received ephemeris deviates from the cache, or semi-major axis and eccentricity fit no real orbit (also the eccentric one of Galileo E14/E18) | 200 m / 5 km |
 
 **Position jump and geometry:** a single-epoch position scatters by about
 PDOP × range error. With weak geometry the positions of the last 60 s can

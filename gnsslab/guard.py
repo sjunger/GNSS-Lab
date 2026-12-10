@@ -59,6 +59,15 @@ CHECKS = (
 
 R_ORBIT_M = 26_560e3           # orbit radius of the GPS satellites
 R_ORBIT_GAL_M = 29_600e3       # orbit radius of the Galileo satellites
+# Possible orbits: (name, semi-major axis [m], tolerance [m], eccentricity min, max).
+# Galileo E14 and E18 were launched in 2014 into a wrong, elliptical orbit
+# (a ≈ 27 977 km, e ≈ 0.16): their radius swings between about 23 500 and
+# 32 400 km. Checking the radius against 29 600 km took them for spoofing.
+ORBITS = {
+    "gps": (("GPS orbit", R_ORBIT_M, 500e3, 0.0, 0.05),),
+    "galileo": (("Galileo orbit", R_ORBIT_GAL_M, 500e3, 0.0, 0.05),
+                ("eccentric Galileo orbit (like E14, E18)", 27_977e3, 500e3, 0.10, 0.20)),
+}
 
 # These spoofing checks also trigger when a jammer corrupts the measurements.
 # If they only become suspicious after a jamming onset, they count as its
@@ -94,6 +103,21 @@ class GuardParams:
     doppler_hz: Sequence[float] = (30.0, 80.0)
     time_s: Sequence[float] = (5.0, 30.0)
     orbit_m: Sequence[float] = (200.0, 5000.0)
+
+
+def orbit_kind(eph: dict) -> Optional[str]:
+    """Name of the possible orbit the ephemeris describes, or None (impossible).
+
+    Judged by semi-major axis and eccentricity, not by the radius at one
+    moment: an elliptical orbit is a real orbit too."""
+    try:
+        a, e = float(eph["sqrt_a"]) ** 2, float(eph["e"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    for name, a0, tol, e_min, e_max in ORBITS.get(eph.get("system", "gps"), ORBITS["gps"]):
+        if abs(a - a0) <= tol and e_min <= e <= e_max:
+            return name
+    return None
 
 
 @dataclass
@@ -384,15 +408,17 @@ class Guard:
     def ephemeris(self, t: float, prn: int, eph: dict, compare: Optional[dict] = None) -> None:
         """Check a new ephemeris: physically plausible? does it match the stored one?"""
         from . import position as po
-        r = float(np.linalg.norm(po.satellite_position(eph, eph["toe"])))
         name = po.sat_label(prn) if po.is_galileo(prn) else f"PRN {prn}"
-        nominal = R_ORBIT_GAL_M if eph.get("system") == "galileo" else R_ORBIT_M
-        if abs(r - nominal) > 500e3:
-            self._set(t, "ephemeris", 2, f"{name}: orbit radius {r / 1e3:.0f} km – impossible")
+        orbit = orbit_kind(eph)
+        if orbit is None:
+            a, e = float(eph["sqrt_a"]) ** 2, float(eph["e"])
+            self._set(t, "ephemeris", 2, f"{name}: orbit with semi-major axis {a / 1e3:.0f} km "
+                                         f"and eccentricity {e:.3f} – impossible")
             return
         if compare is None:
             if not self.p["ephemeris"].level:
-                self._set(t, "ephemeris", 0, f"plausible (last {name})")
+                extra = "" if orbit in ("GPS orbit", "Galileo orbit") else f", {orbit}"
+                self._set(t, "ephemeris", 0, f"plausible (last {name}{extra})")
             return
         # compare the satellite position from both data sets at the reference time
         tm = eph["toe"]

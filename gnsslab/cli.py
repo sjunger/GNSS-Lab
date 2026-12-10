@@ -742,11 +742,13 @@ def _integrity_report(sols) -> None:
     z = sbas.integrity_summary(sols)
     if z is None:
         return
-    print(f"\nEGNOS integrity (protection levels, RTCA DO-229 with the Klobuchar ionosphere):")
+    print("\nEGNOS integrity (protection levels, RTCA DO-229):")
     if not z["available"]:
         print(f"  not available in {z['epochs']} epochs: {z.get('reason', '')}")
         return
     print(f"  available in {z['available']} of {z['epochs']} epochs")
+    print(f"  ionosphere: EGNOS grid for {100 * z['grid_share']:.0f} % of the satellites, "
+          "otherwise Klobuchar")
     print(f"  HPL median {z['hpl_median']:.1f} m (max {z['hpl_max']:.1f}), "
           f"VPL median {z['vpl_median']:.1f} m (max {z['vpl_max']:.1f})")
     print(f"  deviation from the mean position above HPL in {z['exceed_h']}, above VPL in "

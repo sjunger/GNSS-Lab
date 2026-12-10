@@ -186,3 +186,79 @@ def test_error_budget_terms():
     assert np.sqrt(sbas.sigma2_iono_klobuchar(30.0, 90.0, 51.0)) == 6.0   # large delay: T/5
     assert abs(np.sqrt(sbas.sigma2_tropo(90.0)) - 0.12) < 1e-3
     assert sbas.sigma2_receiver(10.0, 30.0) > sbas.sigma2_receiver(60.0, 45.0)
+
+
+def test_igp_band_layout():
+    """IGP bands of DO-229: spot checks across the band types."""
+    assert sbas.igp_position(5, 1) == (-75, 20)        # band 5, first meridian 20° E
+    assert sbas.igp_position(5, 28) == (-55, 25)       # next meridian starts at 55° S
+    assert sbas.igp_position(4, 101) == (-75, 0)       # 0° meridian with the 85° N point
+    assert sbas.igp_position(4, 128) == (85, 0)
+    assert sbas.igp_position(9, 1) == (60, -180)       # band 9: 60° N parallel
+    assert sbas.igp_position(9, 73) == (65, -180)      # 10° spacing from 65° N
+    assert sbas.igp_position(8, 201) is None           # band 8 has 200 bits
+
+
+def _msg(mt, d, prn=121):
+    m = message(mt, list(d) + [0] * (212 - len(d)))
+    return sbas.Message(prn=prn, symbol=0, sample=0.0, bits=m, mt=mt, crc_ok=True)
+
+
+def test_grid_from_type_18_and_26():
+    """A plane delay = 1 + 0.1·(lat−45) + 0.05·(lon−5) [m] on the band 5
+    points around 50° N 5–10° E is interpolated exactly; σ² from GIVEI."""
+    want = [(45, 5), (50, 5), (55, 5), (45, 10), (50, 10), (55, 10)]
+    # band 4 holds the meridians 0°–15° E
+    band = 4
+    bits = {sbas.igp_position(band, b): b for b in range(1, 202)
+            if sbas.igp_position(band, b) is not None}
+    mask = [0] * 201
+    for p in want:
+        mask[bits[p] - 1] = 1
+    order = sorted(want, key=lambda p: bits[p])
+    c = sbas.Corrections()
+    c.add(_msg(18, bits_of(5, 4) + bits_of(band, 4) + bits_of(2, 2) + mask), 0.0)
+
+    def plane(lat, lon):
+        return 1.0 + 0.1 * (lat - 45) + 0.05 * (lon - 5)
+
+    d = bits_of(band, 4) + bits_of(0, 4)
+    for i in range(15):
+        if i < len(order):
+            d += bits_of(int(round(plane(*order[i]) / 0.125)), 9) + bits_of(3, 4)
+        else:
+            d += bits_of(511, 9) + bits_of(15, 4)
+    d += [0] * (203 - len(d)) + bits_of(2, 2)
+    c.add(_msg(26, d), 10.0)
+    assert len(c.src[121].grid) == 6
+    v = sbas.grid_interpolate({k: v[:2] for k, v in c.src[121].grid.items()}, 47.5, 7.0)
+    assert abs(v[0] - plane(47.5, 7.0)) < 0.07 and abs(v[1] - sbas.SIGMA2_GIVE[3]) < 1e-12
+    # slant delay: obliquity × vertical at the pierce point
+    lat, lon, f = sbas.pierce_point(49.0, 7.0, 180.0, 45.0)
+    g = c.iono(49.0, 7.0, 180.0, 45.0, 20.0)
+    assert abs(g[0] - f * plane(lat, lon)) < 0.1 and f > 1.2
+    assert c.iono(49.0, 7.0, 180.0, 45.0, 20.0 + sbas.IONO_TIMEOUT_S) is None   # too old
+    assert c.iono(60.0, 30.0, 0.0, 45.0, 20.0) is None                         # not covered
+    # three corners: the triangle weights still reproduce the plane
+    three = {k: v[:2] for k, v in c.src[121].grid.items() if k != (50, 10)}
+    v3 = sbas.grid_interpolate(three, 46.0, 6.0)
+    assert abs(v3[0] - plane(46.0, 6.0)) < 0.07
+    # a different IODI in type 26 is ignored
+    d2 = d[:203] + bits_of(1, 2)
+    c.src[121].grid.clear()
+    c.add(_msg(26, d2), 11.0)
+    assert not c.src[121].grid
+
+
+def test_fast_correction_degradation():
+    c = sbas.Corrections()
+    for t, m in enumerate([mask_msg([2, 5, 7]), fast_msg([1.5, -2.25, 0.5])]):
+        c.add(sbas.Message(prn=136, symbol=0, sample=0.0, bits=m, mt=sbas._value(m[8:14]),
+                           crc_ok=True), 100.0 + t)
+    k = c.for_sat(2, 107.0, None)
+    assert not k["degradation_known"] and abs(k["eps_fc"] - 0.0058 * 36 / 2) < 1e-12
+    # type 7: latency 2 s, IODP 1, AI 4 for the first satellite
+    d = bits_of(2, 4) + bits_of(1, 2) + [0, 0] + bits_of(4, 4) + bits_of(1, 4) * 2
+    c.add(_msg(7, d, prn=136), 102.0)
+    k = c.for_sat(2, 107.0, None)
+    assert k["degradation_known"] and abs(k["eps_fc"] - 0.00015 * 8 ** 2 / 2) < 1e-12

@@ -317,6 +317,152 @@ def long_term_half(h: np.ndarray) -> List[dict]:
 
 
 # ---------------------------------------------------------------------------
+# ionospheric grid (types 18 and 26)
+# IGP band definitions of RTCA DO-229 appendix A, as tabulated in RTKLIB
+# (src/sbas.c, T. Takasu, BSD-2-Clause): per band the meridians (bands 0–8)
+# or parallels (bands 9–10) with their latitudes / longitudes and the mask
+# bit numbers 1–201 that belong to them.
+# ---------------------------------------------------------------------------
+_X1 = (-75, -65, -55, -50, -45, -40, -35, -30, -25, -20, -15, -10, -5, 0, 5, 10, 15, 20,
+       25, 30, 35, 40, 45, 50, 55, 65, 75, 85)
+_X2 = tuple(range(-55, 56, 5))
+_X3 = _X1[:-1]
+_X4 = (-85,) + _X1[:-1]
+_X5 = tuple(range(-180, 180, 5))
+_X6 = tuple(range(-180, 180, 10))
+_X7 = tuple(range(-180, 180, 30))
+_X8 = tuple(range(-170, 180, 30))
+_B = {1: _X1, 2: _X2, 3: _X3, 4: _X4}
+# bands 0–8: (longitude, latitude list, first bit, last bit)
+_BANDS_0_8 = [
+    [(-180, 1, 1, 28), (-175, 2, 29, 51), (-170, 3, 52, 78), (-165, 2, 79, 101),
+     (-160, 3, 102, 128), (-155, 2, 129, 151), (-150, 3, 152, 178), (-145, 2, 179, 201)],
+    [(-140, 4, 1, 28), (-135, 2, 29, 51), (-130, 3, 52, 78), (-125, 2, 79, 101),
+     (-120, 3, 102, 128), (-115, 2, 129, 151), (-110, 3, 152, 178), (-105, 2, 179, 201)],
+    [(-100, 3, 1, 27), (-95, 2, 28, 50), (-90, 1, 51, 78), (-85, 2, 79, 101),
+     (-80, 3, 102, 128), (-75, 2, 129, 151), (-70, 3, 152, 178), (-65, 2, 179, 201)],
+    [(-60, 3, 1, 27), (-55, 2, 28, 50), (-50, 4, 51, 78), (-45, 2, 79, 101),
+     (-40, 3, 102, 128), (-35, 2, 129, 151), (-30, 3, 152, 178), (-25, 2, 179, 201)],
+    [(-20, 3, 1, 27), (-15, 2, 28, 50), (-10, 3, 51, 77), (-5, 2, 78, 100),
+     (0, 1, 101, 128), (5, 2, 129, 151), (10, 3, 152, 178), (15, 2, 179, 201)],
+    [(20, 3, 1, 27), (25, 2, 28, 50), (30, 3, 51, 77), (35, 2, 78, 100),
+     (40, 4, 101, 128), (45, 2, 129, 151), (50, 3, 152, 178), (55, 2, 179, 201)],
+    [(60, 3, 1, 27), (65, 2, 28, 50), (70, 3, 51, 77), (75, 2, 78, 100),
+     (80, 3, 101, 127), (85, 2, 128, 150), (90, 1, 151, 178), (95, 2, 179, 201)],
+    [(100, 3, 1, 27), (105, 2, 28, 50), (110, 3, 51, 77), (115, 2, 78, 100),
+     (120, 3, 101, 127), (125, 2, 128, 150), (130, 4, 151, 178), (135, 2, 179, 201)],
+    [(140, 3, 1, 27), (145, 2, 28, 50), (150, 3, 51, 77), (155, 2, 78, 100),
+     (160, 3, 101, 127), (165, 2, 128, 150), (170, 3, 151, 177), (175, 2, 178, 200)],
+]
+# bands 9–10: (latitude, longitude list, first bit, last bit)
+_BANDS_9_10 = [
+    [(60, _X5, 1, 72), (65, _X6, 73, 108), (70, _X6, 109, 144), (75, _X6, 145, 180),
+     (85, _X7, 181, 192)],
+    [(-60, _X5, 1, 72), (-65, _X6, 73, 108), (-70, _X6, 109, 144), (-75, _X6, 145, 180),
+     (-85, _X8, 181, 192)],
+]
+# σ² of the grid ionospheric vertical error per GIVEI 0–14 [m²]
+SIGMA2_GIVE = (0.0084, 0.0333, 0.0749, 0.1331, 0.2079, 0.2994, 0.4075, 0.5322, 0.6735,
+               0.8315, 1.1974, 1.8709, 3.326, 20.787, 187.0826)
+IONO_TIMEOUT_S = 600.0
+# fast correction degradation factor a per AI 0–15 (type 7) [m/s²]
+FC_DEGRADATION = (0.0, 0.00005, 0.00009, 0.00012, 0.00015, 0.0002, 0.0003, 0.00045,
+                  0.0006, 0.0009, 0.0015, 0.0021, 0.0027, 0.0033, 0.0046, 0.0058)
+
+
+def igp_position(band: int, bit: int) -> Optional[Tuple[int, int]]:
+    """(latitude, longitude) [°] of mask bit 1–201 of an IGP band."""
+    if 0 <= band <= 8:
+        for lon, xi, b0, b1 in _BANDS_0_8[band]:
+            if b0 <= bit <= b1:
+                return _B[xi][bit - b0], lon
+    elif band in (9, 10):
+        for lat, lons, b0, b1 in _BANDS_9_10[band - 9]:
+            if b0 <= bit <= b1:
+                return lat, lons[bit - b0]
+    return None
+
+
+def igp_mask(data: np.ndarray) -> Tuple[int, int, List[Tuple[int, int]]]:
+    """Type 18: (band, IODI, IGP positions in mask order)."""
+    band, iodi = _value(data[4:8]), _value(data[8:10])
+    pts = []
+    for i in range(1, 202):
+        if data[9 + i]:
+            p = igp_position(band, i)
+            if p is not None:
+                pts.append(p)
+    return band, iodi, pts
+
+
+def iono_delays(data: np.ndarray) -> dict:
+    """Type 26: band, block, IODI and 15 (vertical delay [m] or None, GIVEI)."""
+    vals = []
+    for i in range(15):
+        o = 8 + 13 * i
+        dl, gv = _value(data[o:o + 9]), _value(data[o + 9:o + 13])
+        vals.append((None if dl == 511 else dl * 0.125, gv))
+    return {"band": _value(data[0:4]), "block": _value(data[4:8]),
+            "iodi": _value(data[203:205]), "values": vals}
+
+
+def pierce_point(lat: float, lon: float, az: float, el: float) -> Tuple[float, float, float]:
+    """Ionospheric pierce point (lat, lon [°]) at 350 km and obliquity F_pp."""
+    import math
+    e, a = math.radians(el), math.radians(az)
+    phi, lam = math.radians(lat), math.radians(lon)
+    rr = R_E / (R_E + H_IONO) * math.cos(e)
+    psi = math.pi / 2 - e - math.asin(rr)
+    phi_p = math.asin(math.sin(phi) * math.cos(psi) + math.cos(phi) * math.sin(psi) * math.cos(a))
+    lam_p = lam + math.asin(max(-1.0, min(1.0, math.sin(psi) * math.sin(a) / math.cos(phi_p))))
+    lon_p = (math.degrees(lam_p) + 180.0) % 360.0 - 180.0
+    return math.degrees(phi_p), lon_p, 1.0 / math.sqrt(1.0 - rr * rr)
+
+
+def grid_interpolate(grid: Dict[Tuple[int, int], Tuple[float, int]], lat: float, lon: float
+                     ) -> Optional[Tuple[float, float]]:
+    """Vertical delay [m] and σ²_UIVE [m²] at a pierce point from the four
+    (or three) surrounding grid points (DO-229 A.4.4.10; 5° cells within
+    ±55°, 10° beyond, polar caps not handled). grid: (lat, lon) → (delay, GIVEI)."""
+    import math
+    if abs(lat) >= 75.0:
+        return None
+    step = 5 if -55.0 <= lat < 55.0 else 10
+    if step == 5:
+        la0 = int(math.floor(lat / 5.0)) * 5
+    else:
+        la0 = int(math.floor((lat - 5.0) / 10.0)) * 10 + 5
+    lo0 = int(math.floor(lon / step)) * step
+    x, y = (lon - lo0) / step, (lat - la0) / step
+    lo1 = lo0 + step
+    if lo1 >= 180:
+        lo1 -= 360
+    corners = {"ws": (la0, lo0), "wn": (la0 + step, lo0), "es": (la0, lo1), "en": (la0 + step, lo1)}
+    have = {k: grid.get(v) for k, v in corners.items()}
+    have = {k: v for k, v in have.items() if v is not None}
+    if len(have) == 4:
+        w = {"ws": (1 - x) * (1 - y), "wn": (1 - x) * y, "es": x * (1 - y), "en": x * y}
+    elif len(have) == 3:
+        # triangle: the missing corner decides the weights (DO-229 A.4.4.10.3)
+        miss = ({"ws", "wn", "es", "en"} - set(have)).pop()
+        if miss == "en":
+            w = {"wn": y, "es": x}; w["ws"] = 1 - x - y
+        elif miss == "wn":
+            w = {"ws": 1 - x, "en": y}; w["es"] = 1 - w["ws"] - y
+        elif miss == "es":
+            w = {"ws": 1 - y, "en": x}; w["wn"] = 1 - w["ws"] - x
+        else:
+            w = {"wn": 1 - x, "es": 1 - y}; w["en"] = 1 - w["wn"] - w["es"]
+        if min(w.values()) < 0:
+            return None
+    else:
+        return None
+    delay = sum(w[k] * have[k][0] for k in w)
+    var = sum(w[k] * SIGMA2_GIVE[have[k][1]] for k in w)
+    return delay, var
+
+
+# ---------------------------------------------------------------------------
 # collected corrections
 # ---------------------------------------------------------------------------
 class _Source:
@@ -328,10 +474,37 @@ class _Source:
         self.fast: Dict[int, dict] = {}                 # prn → {prc, udrei, t, iodp}
         self.long: Dict[int, dict] = {}                 # prn → long-term correction + t
         self.last_mt0: Optional[float] = None
+        self.igp_masks: Dict[int, Tuple[int, List[Tuple[int, int]]]] = {}   # band → (IODI, IGPs)
+        self.grid: Dict[Tuple[int, int], Tuple[float, int, float]] = {}    # IGP → (delay, GIVEI, t)
+        self.degradation: Dict[int, int] = {}           # prn → AI (type 7)
+        self.t_lat = 0.0                                # system latency [s] (type 7)
 
     def add(self, mt: int, d: np.ndarray, t: float) -> None:
         if mt == 0:
             self.last_mt0 = t
+        elif mt == 7:
+            prns = self.mask.get(_value(d[4:6]))
+            if prns is None:
+                return
+            self.t_lat = float(_value(d[0:4]))
+            for n, prn in enumerate(prns[:51]):
+                self.degradation[prn] = _value(d[8 + 4 * n:12 + 4 * n])
+        elif mt == 18:
+            band, iodi, pts = igp_mask(d)
+            self.igp_masks[band] = (iodi, pts)
+        elif mt == 26:
+            v = iono_delays(d)
+            m = self.igp_masks.get(v["band"])
+            if m is None or m[0] != v["iodi"]:
+                return
+            for i, (delay, givei) in enumerate(v["values"]):
+                n = 15 * v["block"] + i
+                if n >= len(m[1]):
+                    break
+                if delay is None or givei >= 15:            # 15: not monitored
+                    self.grid.pop(m[1][n], None)
+                else:
+                    self.grid[m[1][n]] = (delay, givei, t)
         elif mt == 1:
             prns, iodp = prn_mask(d)
             self.mask[iodp] = prns
@@ -360,6 +533,18 @@ class _Source:
 
     def test_mode(self, t: float) -> bool:
         return self.last_mt0 is not None and abs(t - self.last_mt0) <= 60
+
+    def iono(self, lat: float, lon: float, az: float, el: float, t: float
+             ) -> Optional[Tuple[float, float]]:
+        """Slant ionospheric delay [m] and its σ² [m²] from this source's grid."""
+        if not self.grid:
+            return None
+        plat, plon, fpp = pierce_point(lat, lon, az, el)
+        live = {k: (v[0], v[1]) for k, v in self.grid.items() if abs(t - v[2]) <= IONO_TIMEOUT_S}
+        r = grid_interpolate(live, plat, plon)
+        if r is None:
+            return None
+        return fpp * r[0], fpp * fpp * r[1]
 
 
 class Corrections:
@@ -420,8 +605,13 @@ class Corrections:
         if best is None:
             return None
         s, f, sid = best
+        # fast correction degradation (type 7); without type 7 the largest factor
+        ai = s.degradation.get(prn)
+        a = FC_DEGRADATION[ai] if ai is not None else FC_DEGRADATION[-1]
+        age = max(t - f["t"], 0.0) + s.t_lat
         out = {"prc": f["prc"], "dpos": (0.0, 0.0, 0.0), "dclock": 0.0,
-               "udrei": f["udrei"], "long_term": False, "source": sid}
+               "udrei": f["udrei"], "long_term": False, "source": sid,
+               "eps_fc": a * age * age / 2.0, "degradation_known": ai is not None}
         lt = s.long.get(prn)
         if lt is not None and abs(t - lt["t"]) <= LONG_TIMEOUT_S and \
                 (iode is None or lt["iode"] == iode % 256):
@@ -431,6 +621,25 @@ class Corrections:
             out["dclock"] = lt["daf0"] + lt["daf1"] * dt
             out["long_term"] = True
         return out
+
+    def iono(self, lat: float, lon: float, az: float, el: float, t: float
+             ) -> Optional[Tuple[float, float]]:
+        """Slant ionospheric delay [m] and σ² [m²] from the EGNOS grid of a
+        satellite not in test mode (the one with the newest grid data);
+        None if the pierce point is not covered."""
+        srcs = [s for s in self.src.values()
+                if s.grid and (self.use_test or not s.test_mode(t))]
+        srcs.sort(key=lambda s: -max(v[2] for v in s.grid.values()))
+        for s in srcs:
+            r = s.iono(lat, lon, az, el, t)
+            if r is not None:
+                return r
+        return None
+
+    def grid_points(self, t: float) -> int:
+        return max((sum(abs(t - v[2]) <= IONO_TIMEOUT_S for v in s.grid.values())
+                    for s in self.src.values()
+                    if self.use_test or not s.test_mode(t)), default=0)
 
     def summary(self) -> str:
         if not self.counts:
@@ -442,7 +651,8 @@ class Corrections:
                 state = "test mode (type 0)" + (", used on request" if self.use_test else
                                                  " – not used")
             elif s.mask:
-                state = f"corrections for {len(s.fast)} satellites"
+                state = f"corrections for {len(s.fast)} satellites" + \
+                    (f", ionospheric grid {len(s.grid)} points" if s.grid else "")
             else:
                 state = "no PRN mask yet"
             parts.append(f"S{sid}: {state}")
@@ -710,8 +920,9 @@ def protection_levels(sats: Sequence[dict], lat_deg: float) -> Optional[dict]:
             return None
         az, el = np.radians(s["az"]), np.radians(s["el"])
         rows.append([-np.cos(el) * np.sin(az), -np.cos(el) * np.cos(az), -np.sin(el), 1.0])
-        parts = {"udre": SIGMA2_UDRE[s["udrei"]],
-                 "iono": sigma2_iono_klobuchar(s["iono_m"], s["el"], lat_deg),
+        parts = {"udre": (np.sqrt(SIGMA2_UDRE[s["udrei"]]) + s.get("eps_fc", 0.0)) ** 2,
+                 "iono": s["iono_var"] if s.get("iono_var") is not None
+                 else sigma2_iono_klobuchar(s["iono_m"], s["el"], lat_deg),
                  "tropo": sigma2_tropo(s["el"]),
                  "receiver": sigma2_receiver(s["el"], s.get("cn0"))}
         budget[s["prn"]] = {k: float(np.sqrt(v)) for k, v in parts.items()}
@@ -739,7 +950,7 @@ def protection_for_solution(sol, corr: "Corrections", channels, iono: dict,
     t = sol.t_gps
     cn0 = {k.prn: k.cn0_at(sample if sample is not None else sol.sample) for k in channels}
     ephs = {k.prn: k.eph for k in channels}
-    sats, left = [], []
+    sats, left, grid_used = [], [], []
     for prn in sol.sats:
         if po.is_galileo(prn) or prn not in sol.az_el:
             left.append(prn)
@@ -751,14 +962,18 @@ def protection_for_solution(sol, corr: "Corrections", channels, iono: dict,
             continue
         az, el = sol.az_el[prn]
         iono_m = po.C * po.klobuchar(iono, lat, lon, az, el, t % 86400)
+        g = corr.iono(lat, lon, az, el, t)
         sats.append({"prn": prn, "az": az, "el": el, "udrei": c["udrei"], "iono_m": iono_m,
+                     "iono_var": None if g is None else g[1], "eps_fc": c.get("eps_fc", 0.0),
                      "cn0": cn0.get(prn)})
+        if g is not None:
+            grid_used.append(prn)
     pl = protection_levels(sats, lat)
     if pl is None:
         return {"available": False, "left_out": left,
                 "reason": f"only {len(sats)} GPS satellites with EGNOS corrections"
                 if len(sats) < 4 else "geometry"}
-    return dict(pl, available=True, left_out=left)
+    return dict(pl, available=True, left_out=left, grid=grid_used)
 
 
 def integrity_summary(solutions) -> Optional[dict]:
@@ -789,5 +1004,7 @@ def integrity_summary(solutions) -> Optional[dict]:
                vpl_median=float(np.median(vpl)), vpl_max=float(vpl.max()),
                exceed_h=int(exceed_h), exceed_v=int(exceed_v),
                left_out=sorted({p for s in ok for p in s.integrity["left_out"]}),
+               grid_share=float(np.mean([len(s.integrity.get("grid", [])) /
+                                         max(len(s.integrity["sats"]), 1) for s in ok])),
                sigma=ok[len(ok) // 2].integrity["sigma"])
     return out

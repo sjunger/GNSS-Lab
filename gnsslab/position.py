@@ -439,7 +439,11 @@ def sat_model(eph: dict, tsv: float, x: np.ndarray, corr: "Corrections", iono: d
         if corr.troposphere:
             delay += troposphere(el, lla[2])
         if corr.ionosphere:
-            delay += C * klobuchar(iono, lla[0], lla[1], az, el, (t_tx + travel) % 86400)
+            g = None
+            if corr.sbas is not None:           # EGNOS grid where it covers the pierce point
+                g = corr.sbas.iono(lla[0], lla[1], az, el, tsv)
+            delay += g[0] if g is not None else \
+                C * klobuchar(iono, lla[0], lla[1], az, el, (t_tx + travel) % 86400)
     if eph.get("system") == "galileo":
         delay += corr.isb_m
     # SBAS fast correction: corrected pseudorange = measured + PRC

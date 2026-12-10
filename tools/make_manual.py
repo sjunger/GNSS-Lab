@@ -405,7 +405,9 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
                                         "IODE matches the broadcast ephemeris"],
         ["0 do not use", "corrections are not used for 60 s (" + c("--sbas-test") +
                          " overrides)"],
-        ["18/26 ionosphere, others", "counted, not applied"],
+        ["18/26 ionospheric grid", "slant delay at the pierce point instead of the "
+                                   "broadcast model, for GPS and Galileo"],
+        ["7 degradation", "in the error budget of the protection levels"],
     ], [32, 68]))
     a("<p>In live operation " + c("gnsslab live --sbas") + " or the check box "
       "<i>EGNOS</i> in tab 6 receives the SBAS satellites as well. A line "
@@ -416,9 +418,8 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
       "EGNOS error budget, contains the position error with very high probability. "
       "They are shown in the live tab, in the status line of " + c("gnsslab live") +
       " and summarised by " + c("gnsslab pos --sbas") + ". Only GPS satellites with "
-      "an EGNOS correction count. Because the EGNOS ionospheric grid is not yet applied, "
-      "the coarse broadcast ionosphere model dominates: expect radii of some tens to "
-      "a few hundred metres.</p>")
+      "an EGNOS correction count. The grid needs several minutes to arrive; until then "
+      "the coarse broadcast ionosphere model is used and the radii are larger.</p>")
 
     # ---------------------------------------------------------------- 11
     a(PAGE + "<h2>11 Files and folders</h2>")

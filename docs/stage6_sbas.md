@@ -53,13 +53,44 @@ fast correction from a satellite that is not in test mode is used.
 | 1 | PRN mask, IODP | order of the corrections |
 | 2–5 | fast corrections PRC (0.125 m), UDREI | added to the pseudorange; timeout 18 s; UDREI 14/15 = not used |
 | 24/25 | long-term: δx, δy, δz, δaf0 (and rates) per IODE | added to satellite position and clock if the IODE matches the broadcast ephemeris |
-| 18/26 | ionospheric grid | counted, **not applied** (the broadcast Klobuchar model stays) |
-| others | integrity, degradation, GEO navigation, time, almanac | counted |
+| 18 | IGP mask per band, IODI | which grid points the delays of type 26 belong to |
+| 26 | vertical delays (0.125 m) and GIVEI of 15 grid points | slant delay at the pierce point replaces Klobuchar (all satellites, GPS and Galileo); timeout 600 s |
+| 7 | system latency, degradation factor AI per satellite | ε_fc in the error budget |
+| others | type 10 degradation parameters, GEO navigation, time, almanac | counted |
 
 Not done:
-- The ionospheric grid. The IGP band tables were not available reliably here.
-- Degradation terms (types 7 and 10). The UDRE variance is used without them.
+- Type 10 (degradation parameters). The terms ε_rrc, ε_ltc and ε_er are left
+  out; RTKLIB does not decode type 10 either.
+- Polar grid cells (|latitude| ≥ 75°).
 - Using the GEO satellites as ranging sources.
+
+## Ionospheric grid
+
+Type 18 says, per IGP band, which grid points (IGPs) are in use; type 26
+sends their vertical delay and GIVEI, 15 per block, in mask order. The band
+definitions (11 bands, 201 mask bits each: meridians every 5° or 10° for
+bands 0–8, parallels from 60° N/S for bands 9–10) are those of RTCA DO-229
+appendix A. They were taken from RTKLIB `src/sbas.c` (T. Takasu,
+BSD-2-Clause) as a table of facts; the code here is new.
+
+Per satellite:
+1. Pierce point at 350 km height and obliquity
+   F_pp = 1/√(1 − (R_E·cos E / (R_E + 350 km))²).
+2. The four surrounding grid points (5° cells within ±55° latitude, 10°
+   beyond); with one missing, the triangle of three (DO-229 A.4.4.10).
+3. Bilinear weights: vertical delay τ = Σ w·τ_IGP and
+   σ²_UIVE = Σ w·σ²_GIVE.
+4. Slant delay F_pp·τ, variance F_pp²·σ²_UIVE.
+
+The grid comes from the newest SBAS satellite not in test mode. Where the
+pierce point is not covered, the Klobuchar model stays. The grid is used for
+Galileo too: the delay depends only on the frequency, which is the same.
+
+On the recording (10 December 2026, evening) EGNOS sent grid points in bands
+3, 4, 5, 6 and 9, 287 in all, over Europe, North Africa and the Atlantic.
+Near Düsseldorf the slant delay from the grid was 0.5–1.3 m at night.
+A full set of grid points takes several minutes: types 18 and 26 come
+every few seconds, but there are many blocks.
 
 ## Integrity: protection levels
 
@@ -73,8 +104,8 @@ Error budget per satellite (σ², added):
 
 | Term | Model |
 |------|-------|
-| UDRE | variance per UDREI from the fast corrections (UDREI 5 → σ 0.91 m) |
-| ionosphere | Klobuchar instead of the EGNOS grid: max((T/5)², (F_pp · τ_vert)²), τ_vert = 4.5 m at 20–55° latitude |
+| UDRE | (σ_UDRE + ε_fc)²: σ_UDRE per UDREI (UDREI 5 → 0.91 m); ε_fc = a·(t − t_u + t_lat)²/2 with a from type 7 (without type 7 the largest, 0.0058 m/s²) |
+| ionosphere | EGNOS grid: F_pp²·σ²_UIVE. Where the grid does not cover the pierce point: Klobuchar, max((T/5)², (F_pp · τ_vert)²), τ_vert = 4.5 m at 20–55° latitude |
 | troposphere | (0.12 m · mapping function)² |
 | receiver | DLL noise of this receiver (spacing 1 chip, 0.5 Hz, from C/N0) plus the DO-229 multipath model 0.13 + 0.53·e^(−el/10°) m |
 
@@ -87,11 +118,11 @@ The protection levels describe a weighted single-epoch solution with this
 error budget. The displayed position (Kalman filter, carrier smoothing) is
 usually better, so the levels bound it conservatively.
 
-Without the EGNOS grid the ionosphere dominates. This is a NPA-level
-budget, not the one of an EGNOS precision approach. A certified receiver also
-needs the degradation terms and its own certified noise model.
+Without the EGNOS grid the ionosphere dominates. A certified receiver also
+needs the type 10 degradation terms and its own certified noise model.
 
-Replay of the recording (300 s, mostly 4–5 GPS satellites, PDOP about 5.8):
+Replay of the recording, Klobuchar ionosphere only (first version, 300 s,
+mostly 4–5 GPS satellites, PDOP about 5.8):
 
 | | median | maximum |
 |---|---|---|
@@ -104,6 +135,27 @@ Replay of the recording (300 s, mostly 4–5 GPS satellites, PDOP about 5.8):
   highest), troposphere 0.15–0.48 m, receiver 1.6–4.9 m.
 - The deviation from the mean position never exceeded HPL or VPL. The mean
   stands in for the unknown true position.
+
+With the grid and type 7 (whole recording, 890 s):
+
+| | median | maximum |
+|---|---|---|
+| HPL | 85 m | 275 m |
+| VPL | 75 m | 240 m |
+
+- Available in 731 of 763 epochs; the grid covered 71 % of the satellites
+  (Klobuchar for the rest, mostly in the first minutes).
+- Ionosphere σ per satellite dropped from 5.5–11.4 m to 0.8–1.8 m. Now the
+  receiver noise (1.9–3.9 m at 30–41 dB-Hz) dominates, then UDRE (1.0 m).
+- Once all five satellites were in use (PDOP 3.3): HPL 55 m, VPL 32 m.
+- The deviation from the mean position never exceeded HPL or VPL.
+- The maxima are from the first minutes, before the grid had arrived.
+- Position, same replay without `--sbas` for comparison: the mean of the
+  last 30 solutions differs by 1.5 m horizontally and 3.5 m in height
+  (higher with EGNOS: the grid delay at night is smaller than the Klobuchar
+  minimum). The spread at the end (9.5 m east) is the same in both runs; it
+  comes from PRN 26 joining with 30 dB-Hz, not from EGNOS. Without a
+  surveyed reference point it is not possible to say which is closer.
 
 ## Live operation
 

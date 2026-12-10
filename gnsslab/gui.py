@@ -2135,6 +2135,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.file = QtWidgets.QLineEdit(self.settings.value("file", ""))
         self.file.setPlaceholderText("IQ file from hackrf_transfer (e.g. gps_l1.bin)")
         self.file.editingFinished.connect(self.file_changed)
+        self.file.textChanged.connect(self._mark_file)
         open_button = QtWidgets.QPushButton("Open …")
         open_button.clicked.connect(self.open_file)
         self.format = QtWidgets.QComboBox()
@@ -2193,6 +2194,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.resize(1400, 950)
         self.log(f"GNSS-Lab {__version__} – receive only. Choose a file, then go through the tabs "
                  "from left to right.")
+        self.file_changed()                 # a stored file may have been deleted meanwhile
 
     def _menu(self):
         m = self.menuBar().addMenu("&File")
@@ -2209,9 +2211,26 @@ class MainWindow(QtWidgets.QMainWindow):
     def log(self, text):
         self.log_view.appendPlainText(text)
 
+    def file_missing(self) -> bool:
+        """A path is entered, but there is no such file (e.g. deleted meanwhile)."""
+        path = self.file.text().strip()
+        return bool(path) and not os.path.isfile(os.path.expanduser(path))
+
+    def _mark_file(self, *_):
+        """Red frame around the file field while the entered recording does not exist."""
+        if self.file_missing():
+            self.file.setStyleSheet(f"QLineEdit {{ border: 2px solid {_color('red')}; "
+                                    "border-radius: 4px; }")
+            self.file.setToolTip("File not found – choose a recording (File → Open) "
+                                 "or record one in tab 1.")
+        else:
+            self.file.setStyleSheet("")
+            self.file.setToolTip("")
+
     def input(self, quiet=False):
         path = self.file.text().strip()
         if not path or not os.path.isfile(os.path.expanduser(path)):
+            self._mark_file()
             if not quiet:
                 QtWidgets.QMessageBox.warning(self, "GNSS-Lab", "Please choose an existing "
                                               "recording first (File → Open).")
@@ -2272,7 +2291,11 @@ class MainWindow(QtWidgets.QMainWindow):
         tt = getattr(self, "track_tab", None)
         if tt is not None and tt.source and tt.source != os.path.expanduser(path):
             tt.tracks, tt.source = [], ""        # tracks belong to the old file
-        if path and os.path.isfile(os.path.expanduser(path)):
+        self._mark_file()
+        if self.file_missing():
+            self.log(f"Recording not found: {path} – choose a file (File → Open) or record "
+                     "one in tab 1.")
+        elif path:
             self.log(f"Recording: {path}")
             meta = os.path.expanduser(path) + ".json"
             if os.path.isfile(meta):

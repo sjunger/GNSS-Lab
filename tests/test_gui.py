@@ -191,6 +191,26 @@ def test_german_settings_keys_mapped(app, tmp_path):
     assert not any(k in s.allKeys() for k in gui.LEGACY_KEYS)
 
 
+def test_missing_recording_marked(app, tmp_path):
+    """A stored recording that was deleted meanwhile is reported at start."""
+    from PySide6 import QtCore
+    from gnsslab.gui import MainWindow
+    gone = str(tmp_path / "gone.bin")
+    settings = QtCore.QSettings(str(tmp_path / "m.ini"), QtCore.QSettings.IniFormat)
+    settings.setValue("file", gone)
+    w = MainWindow(settings)
+    assert w.file_missing() and "border" in w.file.styleSheet()
+    assert f"Recording not found: {gone}" in w.log_view.toPlainText()
+    assert w.input(quiet=True) is None
+    there = tmp_path / "there.bin"
+    there.write_bytes(b"\0" * 16)
+    w.file.setText(str(there))                     # typing clears the frame at once
+    assert not w.file_missing() and w.file.styleSheet() == ""
+    w.file.setText("")                             # empty field: nothing to report
+    assert not w.file_missing() and w.file.styleSheet() == ""
+    w.close()
+
+
 def test_bar_chart_ticks(app):
     from gnsslab import gui
     ticks, div = gui._bar_ticks(["gps", "galileo"])

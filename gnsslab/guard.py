@@ -86,6 +86,9 @@ class GuardParams:
     peak_z: float = 9.0             # significance of a second peak
     peak_alarm_db: float = 6.0      # second peak at most this much weaker: alarm
     jump_m: float = 300.0
+    # with weak geometry a single-epoch position scatters by PDOP × range error:
+    # the jump limit grows to this many metres per PDOP (≈ 3σ at 5 m range error)
+    jump_m_per_pdop: float = 15.0
     reference_km: Sequence[float] = (10.0, 50.0)
     clock_jump_m: Sequence[float] = (1000.0, 10000.0)
     doppler_hz: Sequence[float] = (30.0, 80.0)
@@ -143,7 +146,7 @@ class Guard:
         self._cn0: Dict[int, deque] = {}
         self._losses: deque = deque(maxlen=64)
         # solutions
-        self._pos: deque = deque(maxlen=120)        # (t, ecef, clock_m)
+        self._pos: deque = deque(maxlen=120)        # (t, ecef, clock_m, pdop)
         self._deviating = 0
         self._clock_deviating = 0
         self._n_sol = 0
@@ -329,15 +332,26 @@ class Guard:
                                                                      km >= self.par.reference_km[0]
                                                                      else ""))
         # jump compared to the last 60 s
-        earlier = [(tt, xx, uu) for tt, xx, uu in self._pos if t - 60 <= tt < t - 2]
+        dop = getattr(sol, "dop", None) or {}
+        pdop = float(dop.get("pdop", 0.0) or 0.0)
+        earlier = [(tt, xx, uu) for tt, xx, uu, _ in self._pos if t - 60 <= tt < t - 2]
         if len(earlier) >= 10:
             ref = np.median(np.array([xx for _, xx, _ in earlier]), axis=0)
             d = float(np.linalg.norm(x - ref))
-            self._deviating = self._deviating + 1 if d > self.par.jump_m else 0
+            # Weak geometry (e.g. the first fix with 4 satellites, PDOP 52) puts the
+            # earlier positions hundreds of metres off; the next satellite then
+            # "jumps" to the true position. Live test 10 December 2026: 431 m.
+            # A spoofer moves the position with good geometry, so the limit only
+            # grows with the PDOP of the earlier epochs or of this one.
+            pdop_ref = max(float(np.median([q for tt, _, _, q in self._pos
+                                            if t - 60 <= tt < t - 2])), pdop)
+            limit = max(self.par.jump_m, self.par.jump_m_per_pdop * pdop_ref)
+            weak = f", limit {limit:.0f} m at PDOP {pdop_ref:.0f}" if limit > self.par.jump_m else ""
+            self._deviating = self._deviating + 1 if d > limit else 0
             if self._deviating >= 3:
-                self._set(t, "jump", 2, f"position jumped by {d:.0f} m")
+                self._set(t, "jump", 2, f"position jumped by {d:.0f} m{weak}")
             else:
-                self._set(t, "jump", 0, f"stable (deviation {d:.0f} m)")
+                self._set(t, "jump", 0, f"stable (deviation {d:.0f} m{weak})")
             # clock: linear prediction
             tt = np.array([a for a, _, _ in earlier])
             uu = np.array([c for _, _, c in earlier])
@@ -352,7 +366,7 @@ class Guard:
                                           f"({error:.0f} m)")
             else:
                 self._set(t, "clock", 0, f"steady (drift {k[0] / 299.792458:+.3f} µs/s)")
-        self._pos.append((t, x, float(sol.clock_m)))
+        self._pos.append((t, x, float(sol.clock_m), pdop))
         # Doppler versus orbit (every 5 solutions)
         if channels and self._n_sol % 5 == 1:
             dk = po.doppler_check(channels, sol)

@@ -110,8 +110,36 @@ def test_cn0_checks_and_consequences():
 class _S:
     """Minimal solution for the position, clock and time checks."""
 
-    def __init__(self, ecef, clock_m, t_gps):
+    def __init__(self, ecef, clock_m, t_gps, pdop=None):
         self.ecef, self.clock_m, self.t_gps = np.asarray(ecef, float), clock_m, t_gps
+        if pdop is not None:
+            self.dop = {"pdop": pdop}
+
+
+def test_jump_after_weak_first_fix_is_no_spoofing():
+    """Live test 10 December 2026: the first fix had 4 satellites and PDOP 52 and
+    was about 400 m off; when a fifth satellite came in, the position "jumped"
+    by 431 m to the truth. That is weak geometry, not a spoofer."""
+    f = po.maidenhead_square("JO31jf")
+    here = po.lla_to_ecef(f["lat"] + 0.005, f["lon"], 80.0)
+    off = here + np.array([300.0, -250.0, 150.0])           # 430 m off
+    rng = np.random.default_rng(2)
+    g = gd.Guard(2e6)
+    for t in range(20):                                       # weak geometry
+        g.solution(float(t), _S(off + rng.normal(0, 40, 3), 1000.0 + 105.0 * t, T_START + t,
+                                pdop=52.0))
+    for t in range(20, 60):                                   # fifth satellite: PDOP 6
+        g.solution(float(t), _S(here + rng.normal(0, 5, 3), 1000.0 + 105.0 * t, T_START + t,
+                                pdop=6.0))
+        assert g.p["jump"].level == 0, (t, g.p["jump"].text)
+        if t == 25:
+            assert "limit 780 m at PDOP 52" in g.p["jump"].text
+    assert g.p["jump"].text == "stable (deviation " + g.p["jump"].text.split("(deviation ")[1]
+    assert "limit" not in g.p["jump"].text                    # good geometry again
+    # with good geometry a jump of 431 m is still an alarm
+    for t in range(60, 64):
+        g.solution(float(t), _S(off, 1000.0 + 105.0 * t, T_START + t, pdop=6.0))
+    assert g.p["jump"].level == 2 and "limit" not in g.p["jump"].text
 
 
 def test_position_clock_time():

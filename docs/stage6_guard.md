@@ -44,11 +44,23 @@ therefore compares with the spectrum of the first 10 s and only reports
 | Double peaks | second correlation peak of the same PRN at another code phase | z ≥ 9 / at most 6 dB weaker |
 | C/N0 pattern | above 53 dB-Hz, or all ≥ 4 satellites almost equally strong (< 0.5 dB spread above 40 dB-Hz) | suspicious |
 | Distance to reference | position far from the locator (setting “reference”) | 10 / 50 km |
-| Position jump | 3 solutions in a row > 300 m from the median of the last 60 s | alarm |
+| Position jump | 3 solutions in a row further from the median of the last 60 s than 300 m, or 15 m × PDOP with weak geometry | alarm |
 | Receiver clock | clock error deviates from the linear prediction | 1 km (3.3 µs) / 10 km |
 | Doppler/orbit | measured Dopplers do not fit position and orbits (stage 4) | spread 30 / 80 Hz |
 | Time/computer clock | GPS time against the computer clock at the first sample | 5 / 30 s |
 | Ephemeris | received ephemeris deviates from the cache or orbit radius impossible | 200 m / 5 km |
+
+**Position jump and geometry:** a single-epoch position scatters by about
+PDOP × range error. With weak geometry the positions of the last 60 s can
+therefore be far off themselves. In the live test of 10 December 2026 the
+first fix had 4 satellites and PDOP 52 and lay about 400 m off. When a fifth
+satellite came in, the position moved by 431 m to the true location, and
+the guard reported spoofing. The limit is therefore 15 m per PDOP (about
+3σ at 5 m range error), at least 300 m. The larger of the PDOP of this
+epoch and the median PDOP of the last 60 s counts. A spoofer moves the
+position with good geometry, so there the limit stays at 300 m. The text
+names the raised limit, e.g. "stable (deviation 431 m, limit 780 m at
+PDOP 52)".
 
 **Double peaks:** every 30 s the background process recomputes the
 correlation surface of every tracked PRN, over 40 ms and ±4 kHz around the

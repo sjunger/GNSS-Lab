@@ -406,20 +406,22 @@ class EphemerisCache:
 # ---------------------------------------------------------------------------
 def search_job(iq: np.ndarray, start: int, fs: float, prns: Sequence[int],
                stages: Sequence[int], min_sats: int, system: str = "gps",
-               offset_hz: Optional[float] = None, offset_source: str = "") -> dict:
+               offset_hz: Optional[float] = None, offset_source: str = "",
+               offset_prior: bool = False) -> dict:
     """Searches in iq (runs in its own process). Stages: integration times [ms].
 
     The next stage only runs if fewer than min_sats were found. Galileo uses
     whole 4 ms code periods (at least 40 ms). offset_hz: receiver frequency
     offset known from the clock drift of the position fix or from an earlier
     GPS search (same oscillator); it replaces the estimate of this search in
-    the plausibility check.
+    the plausibility check. offset_prior: offset_hz is only a stored start
+    value, checked against the detections (see check_plausibility).
     """
     from .acquisition import AcqParams, acquire
     n = samples_per_ms(fs)
     t0 = time.time()
     best = None
-    offset, reliable = None, False
+    offset, reliable, given = None, False, False
     for ms in stages:
         if system == "galileo":
             ms = max(40, ms // 4 * 4)
@@ -428,19 +430,22 @@ def search_job(iq: np.ndarray, start: int, fs: float, prns: Sequence[int],
         par = gal.acq_params(fs, ms=ms, prns=list(prns)) if system == "galileo" else \
             AcqParams(fs=fs, ms=ms, prns=list(prns))
         res = acquire(iq, par, start_sample=start, offset_hz=offset_hz,
-                      offset_source=offset_source)
+                      offset_source=offset_source, offset_prior=offset_prior)
+        taken = offset_hz is not None and res.offset_hz == offset_hz
         found = [{"prn": k.prn, "system": system, "doppler": float(k.doppler),
                   "code_start": float(start + k.code_phase_samples),
                   "cn0": float(k.cn0_dbhz), "ms": ms} for k in res.channels if k.ok]
         if best is None or len(found) > len(best):
             best = found
             offset, reliable = res.offset_hz, bool(res.offset_reliable)
+            given = taken
         if len(best) >= min_sats:
             break
     return {"found": best or [], "compute_time": time.time() - t0,
             "stages": list(stages), "prns": len(prns), "system": system,
             "offset_hz": offset, "offset_reliable": reliable,
-            "offset_given": offset_hz is not None, "offset_source": offset_source}
+            "offset_given": given, "offset_source": offset_source,
+            "prior_rejected": offset_prior and offset_hz is not None and not given}
 
 
 # ---------------------------------------------------------------------------
@@ -474,6 +479,9 @@ class LiveParams:
     track: TrackParams = field(default_factory=lambda: TrackParams(loss_duration=4.0))
     systems: Sequence[str] = ("gps",)  # "gps", "galileo" (stage 6B) – searched in turn
     isb: str = "auto"                  # GPS–Galileo receiver bias (see position.Corrections)
+    # stored clock drift of an earlier fix as start value of the frequency offset
+    # before the first position: {"offset_hz": …, "offset_source": …} (GUI settings)
+    offset_prior: Optional[dict] = None
 
 
 @dataclass
@@ -730,9 +738,9 @@ class LiveReceiver:
         others = sum(1 for lc in self.channels.values()
                      if (lc.tracker.SYSTEM == "galileo") != (system == "galileo"))
         min_sats = max(2, self.par.min_sats - others) if others else self.par.min_sats
-        offset, source = self._search_offset(system)
+        offset, source, prior = self._search_offset(system)
         self._search = self._executor().submit(search_job, iq, start, self.fs, free, stages,
-                                               min_sats, system, offset, source)
+                                               min_sats, system, offset, source, prior)
         self.searches += 1
         self._next_system += 1
         name = "Galileo" if system == "galileo" else "GPS"
@@ -745,30 +753,39 @@ class LiveReceiver:
         self.next_search = self.ring.end + int(gap * self.fs)
 
     def _search_offset(self, system: str) -> tuple:
-        """Known receiver frequency offset for the next search: (offset_hz, source).
+        """Known receiver frequency offset for the next search:
+        (offset_hz, source, is only a start value).
 
         The median of the Dopplers found by a search is only a coarse estimate:
         it assumes that the satellite Dopplers cancel out, which with 4–6
         satellites they rarely do (live test: +1624 Hz instead of −540 Hz).
         Once there is a position, the clock drift of the solution gives the
         offset to a few Hz: offset = −drift × f_L1. Before that, Galileo takes
-        over the offset of the GPS search (same oscillator)."""
+        over the offset of the GPS search (same oscillator); otherwise the stored
+        drift of an earlier fix is a start value, checked against the detections."""
         last = self.solutions[-1] if self.solutions else None
         if last is not None and last.drift_mps is not None \
                 and self.ring.end - last.sample <= 10.0 * self.fs:
-            return -last.drift_mps / C * F_L1, "the clock drift of the position fix"
+            return -last.drift_mps / C * F_L1, "the clock drift of the position fix", False
         if system == "galileo" and self.gps_offset_hz is not None:
-            return self.gps_offset_hz, "the GPS search"
-        return None, ""
+            return self.gps_offset_hz, "the GPS search", False
+        prior = self.par.offset_prior
+        if prior and prior.get("offset_hz") is not None:
+            return float(prior["offset_hz"]), prior.get("offset_source", "a stored value"), True
+        return None, "", False
 
     def _adopt(self, res: dict) -> None:
         new = []
         if res.get("offset_given"):
             self.report(f"frequency offset {res['offset_hz']:+.0f} Hz taken over "
                         f"from {res.get('offset_source') or 'the GPS search'}")
-        elif res.get("system", "gps") == "gps" and res.get("offset_reliable") \
-                and res.get("offset_hz") is not None:
-            self.gps_offset_hz = float(res["offset_hz"])
+        else:
+            if res.get("prior_rejected"):
+                self.report("stored frequency offset does not fit the detections – "
+                            "estimated from this search")
+            if res.get("system", "gps") == "gps" and res.get("offset_reliable") \
+                    and res.get("offset_hz") is not None:
+                self.gps_offset_hz = float(res["offset_hz"])
         target = max(self.ring.begin, self.ring.end - int(0.2 * self.fs))
         for f in res["found"]:
             system = f.get("system", "gps")

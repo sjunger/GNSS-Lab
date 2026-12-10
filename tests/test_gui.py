@@ -191,6 +191,29 @@ def test_german_settings_keys_mapped(app, tmp_path):
     assert not any(k in s.allKeys() for k in gui.LEGACY_KEYS)
 
 
+def test_drift_stored_as_start_value(app, tmp_path):
+    from PySide6 import QtCore
+    from gnsslab import gui
+    from gnsslab.constants import F_L1
+    s = QtCore.QSettings(str(tmp_path / "d.ini"), QtCore.QSettings.IniFormat)
+    assert gui.stored_offset(s) == {}
+    gui.store_drift(s, 0.351, "live")
+    k = gui.stored_offset(s)
+    assert k["offset_hz"] == pytest.approx(-0.351e-6 * F_L1) and k["offset_prior"]
+    assert "+0.351 ppm" in k["offset_source"] and "(live)" in k["offset_source"]
+    gui.store_drift(s, 0.353, "live")                 # small change: not written
+    assert float(s.value("receiver/drift_ppm")) == pytest.approx(0.351)
+    gui.store_drift(s, 0.42, "rec.bin")
+    assert float(s.value("receiver/drift_ppm")) == pytest.approx(0.42)
+    gui.store_drift(s, None, "x")
+    assert s.value("receiver/drift_from") == "rec.bin"
+    # Galileo prefers the GPS search of the same recording, GPS takes the start value
+    gps = type("R", (), {"params": type("P", (), {"system": "gps"}), "offset_reliable": True,
+                         "offset_hz": 700.0})
+    assert gui._known_offset([], k) == k
+    assert gui._known_offset([gps], k) == {"offset_hz": 700.0, "offset_source": "the GPS search"}
+
+
 def test_gui_steps_gps_and_galileo(app, tmp_path):
     """Step tabs with GPS + Galileo: search, tracking and I/NAV in one run."""
     from PySide6 import QtCore

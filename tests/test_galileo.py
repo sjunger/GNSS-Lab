@@ -78,6 +78,27 @@ def test_known_offset_from_gps(mixed):
         assert res.channel(s.prn).sat_doppler == pytest.approx(s.doppler, abs=40)
 
 
+def test_offset_start_value_checked(mixed):
+    """A stored offset (clock drift of an earlier fix) is only a start value: it
+    is used if it fits the detections, otherwise the search's own estimate wins."""
+    sz, iq = mixed
+    par = gal.acq_params(sz.fs, ms=40)
+    ok = acquire(iq, par, offset_hz=sz.offset_hz() + 150, offset_source="stored drift",
+                 offset_prior=True)
+    assert ok.offset_hz == sz.offset_hz() + 150 and ok.offset_reliable
+    assert ok.notes[0] == "Frequency offset taken over from stored drift."
+    assert [k.prn for k in ok.found()] == [11, 24]
+    bad = acquire(iq, par, offset_hz=sz.offset_hz() + 15000, offset_source="stored drift",
+                  offset_prior=True)                 # e.g. another HackRF
+    assert "does not fit the detections (0 of 2)" in bad.notes[0]
+    assert bad.offset_hz != sz.offset_hz() + 15000 and not bad.offset_reliable
+    assert [k.prn for k in bad.found()] == [11, 24]
+    from gnsslab.live import search_job
+    r = search_job(iq, 0, sz.fs, list(gal.PRNS), (40,), 4, "galileo",
+                   sz.offset_hz() + 15000, "stored", True)
+    assert r["prior_rejected"] and not r["offset_given"]
+
+
 def test_live_search_takes_over_gps_offset(mixed):
     """Live mode: the GPS search remembers its reliable offset, the next Galileo
     search uses it (search_job in its own process gets it as an argument)."""
@@ -94,7 +115,7 @@ def test_live_search_takes_over_gps_offset(mixed):
     rx = LiveReceiver.__new__(LiveReceiver)        # only the state _adopt touches
     rx.gps_offset_hz, rx.channels, rx.messages, rx.solutions = None, {}, [], []
     rx.ring, rx.fs = SimpleNamespace(begin=0, end=0), sz.fs
-    rx.par = SimpleNamespace(max_channels=12)
+    rx.par = SimpleNamespace(max_channels=12, offset_prior=None)
     rx.report = rx.messages.append
     rx._adopt({"found": [], "compute_time": 0.1, "system": "gps",
                "offset_hz": 850.0, "offset_reliable": False, "offset_given": False})
@@ -102,8 +123,11 @@ def test_live_search_takes_over_gps_offset(mixed):
     rx._adopt({"found": [], "compute_time": 0.1, "system": "gps",
                "offset_hz": 858.0, "offset_reliable": True, "offset_given": False})
     assert rx.gps_offset_hz == 858.0
-    assert rx._search_offset("galileo") == (858.0, "the GPS search")
-    assert rx._search_offset("gps") == (None, "")
+    assert rx._search_offset("galileo") == (858.0, "the GPS search", False)
+    assert rx._search_offset("gps") == (None, "", False)
+    rx.par.offset_prior = {"offset_hz": -540.0, "offset_source": "stored"}
+    assert rx._search_offset("gps") == (-540.0, "stored", True)     # start value
+    assert rx._search_offset("galileo") == (858.0, "the GPS search", False)
     rx._adopt({"found": [], "compute_time": 0.1, "system": "galileo",
                "offset_hz": 858.0, "offset_reliable": True, "offset_given": True,
                "offset_source": "the GPS search"})
@@ -115,10 +139,11 @@ def test_live_search_takes_over_gps_offset(mixed):
     rx.ring.end = int(20 * sz.fs)
     rx.solutions.append(SimpleNamespace(sample=19 * sz.fs, drift_mps=0.344e-6 * C))
     for system in ("gps", "galileo"):
-        off, src = rx._search_offset(system)
+        off, src, prior = rx._search_offset(system)
+        assert not prior
         assert off == pytest.approx(-0.344e-6 * F_L1) and "clock drift" in src
     rx.ring.end = int(40 * sz.fs)                  # solution too old: back to the GPS search
-    assert rx._search_offset("galileo") == (858.0, "the GPS search")
+    assert rx._search_offset("galileo") == (858.0, "the GPS search", False)
     # a GPS search with the drift offset does not overwrite the kept GPS offset
     rx._adopt({"found": [], "compute_time": 0.1, "system": "gps",
                "offset_hz": -542.0, "offset_reliable": True, "offset_given": True,

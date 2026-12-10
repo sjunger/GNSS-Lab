@@ -268,11 +268,49 @@ def _gst_text(week_gst, tow_s) -> str:
     return text.replace(" GPS", " GST") if week is not None else text.replace(" (week", " GST (week")
 
 
-def _known_offset(results) -> dict:
-    """Frequency offset of an earlier GPS search of the same recording (≥ 3
-    satellites) for the Galileo search: both share the receiver oscillator."""
+def store_drift(settings, ppm, origin: str) -> None:
+    """Remember the receiver clock drift of a position fix [ppm] as start value
+    for later searches. Small changes of the same origin are not written again."""
+    if ppm is None or not np.isfinite(ppm):
+        return
+    old = settings.value("receiver/drift_ppm")
+    if old is not None and settings.value("receiver/drift_from") == origin \
+            and abs(float(old) - ppm) < 0.005:
+        return
+    settings.setValue("receiver/drift_ppm", float(ppm))
+    settings.setValue("receiver/drift_time", time.strftime("%Y-%m-%d %H:%M", time.localtime()))
+    settings.setValue("receiver/drift_from", origin)
+
+
+def stored_offset(settings) -> dict:
+    """Start value of the frequency offset from the last stored clock drift:
+    offset = −drift × f_L1 (as keyword arguments for acquire/staged_search)."""
+    ppm = settings.value("receiver/drift_ppm")
+    if ppm is None or ppm == "":
+        return {}
+    try:
+        ppm = float(ppm)
+    except (TypeError, ValueError):
+        return {}
+    when = settings.value("receiver/drift_time", "")
+    origin = settings.value("receiver/drift_from", "")
+    text = f"the clock drift {ppm:+.3f} ppm of the position fix of {when}"
+    if origin:
+        text += f" ({origin})"
+    return {"offset_hz": -ppm * 1e-6 * F_L1, "offset_source": text, "offset_prior": True}
+
+
+def _known_offset(results, prior: Optional[dict] = None) -> dict:
+    """Frequency offset for the next search of the same recording.
+
+    Galileo takes over the offset of an earlier GPS search (≥ 3 satellites or
+    confirmed start value): both share the receiver oscillator. Otherwise the
+    stored clock drift of the last position fix is the start value (prior);
+    the median of the Dopplers of few satellites is often kHz off."""
     gps = next((r for r in results if r.params.system == "gps" and r.offset_reliable), None)
-    return {"offset_hz": gps.offset_hz, "offset_source": "the GPS search"} if gps else {}
+    if gps:
+        return {"offset_hz": gps.offset_hz, "offset_source": "the GPS search"}
+    return dict(prior or {})
 
 
 def _ms4(ms) -> int:
@@ -708,6 +746,7 @@ class AcqTab(QtWidgets.QWidget):
         systems = self.systems()
         pars = [self.params(e, s) for s in systems]
         skip = self.skip.value()
+        prior = stored_offset(self.main.settings)
 
         def job(message):
             n = samples_per_ms(e["fs"])
@@ -719,7 +758,7 @@ class AcqTab(QtWidgets.QWidget):
                 gal = par.system == "galileo"
                 message(f"Searching {'Galileo E01–E36' if gal else 'GPS PRN 1–32'}, Doppler "
                         f"±{par.doppler_max/1000:g} kHz, {par.ms} ms …")
-                res = acquire(iq, par, start_sample=start, **_known_offset(results))
+                res = acquire(iq, par, start_sample=start, **_known_offset(results, prior))
                 message(f"  done in {res.compute_time:.1f} s, found: "
                         f"{', '.join(_sat_text(par.system, k.prn) for k in res.found()) or 'none'}")
                 ref_ms = self.refine_ms(par.system)
@@ -952,6 +991,7 @@ class TrackTab(QtWidgets.QWidget):
         acq_pars = {sys_: acq_tab.params(e, sys_) for sys_ in systems}
         refine_ms = {sys_: acq_tab.refine_ms(sys_) for sys_ in systems}
         skip = acq_tab.skip.value()
+        prior = stored_offset(self.main.settings)
         path = e["file"]
         if acq is not None and (acq.get("_file") != path
                                 or tuple(acq.get("_systems", ())) != tuple(systems)):
@@ -966,7 +1006,7 @@ class TrackTab(QtWidgets.QWidget):
                 for sys_ in systems:
                     res, iq_s = staged_search(path, e["format"], acq_pars[sys_], skip_ms=skip,
                                               refine_ms=refine_ms[sys_], report=message,
-                                              **_known_offset(results))
+                                              **_known_offset(results, prior))
                     message(f"  {SYSTEM_NAMES[sys_]}: found "
                             f"{', '.join(_sat_text(sys_, k.prn) for k in res.found()) or 'none'}")
                     results.append(res)
@@ -1535,6 +1575,9 @@ class PosTab(QtWidgets.QWidget):
         leap = iono["dt_ls"] if iono else next(
             (k.utc["dt_ls"] for k in nt.channels if _is_gal(k) and k.utc), None)
         self.summ = po.summary(self.solutions, ref, week, leap, chans) if self.solutions else None
+        if self.summ and e:
+            store_drift(self.main.settings, self.summ.get("clock_drift_ppm"),
+                        os.path.basename(e["file"]))
         self.notes = notes
         self.source = tt.source
         self.show_result()
@@ -1792,6 +1835,7 @@ class LiveTab(QtWidgets.QWidget):
                              wait_for_search=kind == 2,
                              guard=self.guard_on.isChecked(),
                              systems=self.SYSTEMS[self.systems.currentIndex()][1],
+                             offset_prior=stored_offset(m.settings) or None,
                              estimator=m.pos_tab.estimator_params(
                                  F_L1 - e["fc"] if kind and e else 0.0))
         self.worker = LiveWorker(live.LiveReceiver(source, lp), self)
@@ -1895,6 +1939,7 @@ class LiveTab(QtWidgets.QWidget):
                              f"{sp['east']:.1f}/{sp['north']:.1f}/{sp['up']:.1f} m")
                 if zz.get("clock_drift_ppm") is not None:
                     lines.append(f"Receiver clock drift {zz['clock_drift_ppm']:+.3f} ppm")
+                    store_drift(self.main.settings, zz["clock_drift_ppm"], "live")
                 for p in zz.get("checks", []):
                     color = _color("green") if p["ok"] else _color("red")
                     lines.append(f"<span style='color:{color}'>{'✓' if p['ok'] else '✗'}</span> "

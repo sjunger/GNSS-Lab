@@ -330,7 +330,9 @@ in the live tab of the GUI run both systems at the same time.
   2. before that, for Galileo: the offset of the last GPS search that found
      at least 3 satellites (same oscillator; coarse, but better than the
      median of one or two Galileo satellites);
-  3. otherwise the search's own estimate.
+  3. in the GUI: the stored clock drift of the last position fix as start
+     value (see "Stored clock drift" below);
+  4. otherwise the search's own estimate.
   The message reads "frequency offset … Hz taken over from the clock drift
   of the position fix" or "… from the GPS search".
 - **Renewed start values.** A search runs on older signal than the one that
@@ -406,6 +408,19 @@ GPS + Galileo) applies to all step tabs; it is kept in the settings.
   the Doppler step. In the bar chart Galileo follows GPS (E01 … E36), the
   table names Galileo satellites E11 and so on. The correlation surface of a
   Galileo satellite spans 4092 chips (data and pilot added).
+- **Stored clock drift.** The search runs before the position, so a new
+  recording has no clock drift of its own yet. Every position fix in the
+  GUI (tab *5 · Position* and the live tab) therefore stores the measured
+  receiver clock drift in the settings (`receiver/drift_ppm`, with time and
+  origin). The next search, also of a new recording, starts from
+  offset = −drift × f_L1. The HackRF crystal stayed within +0.35…+0.43 ppm
+  on 10 December 2026, i.e. within ±130 Hz, while the median of the search
+  was up to 2.2 kHz off. The stored value is only a start value: if it
+  explains fewer detections than the search's own estimate (other HackRF,
+  crystal changed), the search uses its estimate and says so in a note.
+  Galileo still prefers the offset of the GPS search of the same recording,
+  which then is usually the confirmed start value. The command line does
+  not use the stored drift.
 - **Tracking.** GPS and Galileo channels run together. In the overview
   Galileo shows its E1-B symbols (one per 4 ms) instead of 20 ms bit
   averages; the channel view shows the pilot prompt per code period.

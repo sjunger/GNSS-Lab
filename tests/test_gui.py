@@ -52,7 +52,7 @@ def test_gui_all_tabs(app, tmp_path):
     _wait(app, w)
     assert w.acq_tab.res is not None
     assert [k.prn for k in w.acq_tab.res.found()] == [4, 11, 22]
-    assert w.acq_tab.tab.rowCount() == 32
+    assert w.acq_tab.tab.rowCount() == 32 and w.acq_tab.systems() == ("gps",)
     w.track_tab.start()
     _wait(app, w)
     assert [tr.prn for tr in w.track_tab.tracks] == [4, 11, 22]
@@ -189,3 +189,59 @@ def test_german_settings_keys_mapped(app, tmp_path):
     assert int(s.value("record/lna")) == 24 and s.value("position/reference") == "JO30aa"
     assert s.value("file") == "" and float(s.value("record/duration")) == 90
     assert not any(k in s.allKeys() for k in gui.LEGACY_KEYS)
+
+
+def test_gui_steps_gps_and_galileo(app, tmp_path):
+    """Step tabs with GPS + Galileo: search, tracking and I/NAV in one run."""
+    from PySide6 import QtCore
+    from gnsslab.gui import MainWindow
+    path = str(tmp_path / "mixed.bin")
+    sz = Scenario(fs=4e6, ppm=0.5, seed=5, sats=[
+        SatSignal(prn=4, doppler=1200, code_phase=100, cn0=45),
+        SatSignal(prn=11, doppler=-2500, code_phase=700.5, cn0=45),
+        SatSignal(prn=11, system="galileo", doppler=1830, code_phase=1234.5, cn0=46,
+                  nav_tow_s=345001.0, nav_week=2448)])
+    sz.sats[0].nav_tow_s = sz.sats[1].nav_tow_s = 300628.6
+    generate_file(path, sz, 8.0)
+    settings = QtCore.QSettings(str(tmp_path / "test.ini"), QtCore.QSettings.IniFormat)
+    w = MainWindow(settings)
+    w.file.setText(path)
+    w.file_changed()
+    w.acq_tab.system.setCurrentIndex(2)
+    assert settings.value("steps/system") == 2
+    w.acq_tab.refine.setValue(0)
+    w.acq_tab.start()
+    _wait(app, w)
+    found = [(r.params.system, k.prn) for r in w.acq_tab.results for k in r.found()]
+    assert found == [("gps", 4), ("gps", 11), ("galileo", 11)]
+    assert w.acq_tab.tab.rowCount() == 32 + 36
+    row = next(i for i in range(w.acq_tab.tab.rowCount())
+               if w.acq_tab.tab.item(i, 0).text() == "E11")
+    w.acq_tab.tab.selectRow(row)                 # Galileo correlation surface
+    app.processEvents()
+    assert "E11" in w.acq_tab.p_surface.plotItem.titleLabel.text
+    w.nav_tab.start()                            # tracking runs first
+    for _ in range(3):
+        _wait(app, w)
+    assert [(tr.system, tr.prn) for tr in w.track_tab.tracks] == \
+        [("gps", 4), ("gps", 11), ("galileo", 11)]
+    assert all(tr.status == "tracking" for tr in w.track_tab.tracks)
+    assert "satellite search for this file" not in w.log_view.toPlainText()
+    assert [w.track_tab.tab.item(i, 0).text() for i in range(3)] == ["4", "11", "E11"]
+    w.track_tab.tab.selectRow(2)
+    app.processEvents()
+    assert "E11" in w.track_tab.p_iq.plotItem.titleLabel.text
+    chans = w.nav_tab.channels
+    assert [getattr(k, "system", "gps") for k in chans] == ["gps", "gps", "galileo"]
+    gal = chans[2]
+    assert gal.pages and gal.crc_errors == 0
+    w.nav_tab.tab.selectRow(2)
+    app.processEvents()
+    top = [w.nav_tab.tree.topLevelItem(i).text(0)
+           for i in range(w.nav_tab.tree.topLevelItemCount())]
+    assert top[0] == "Time mark" and any(t.startswith("Page, word") for t in top)
+    assert "GST" in w.nav_tab.tab.item(2, 6).text()
+    w.pos_tab.start()                            # 8 s: no ephemerides yet
+    app.processEvents()
+    assert "No position" in w.pos_tab.text.text()
+    w.close()

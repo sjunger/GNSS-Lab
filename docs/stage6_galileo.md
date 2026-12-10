@@ -180,6 +180,12 @@ The steps for each page part:
    all 250 positions over the whole recording finds the part boundary and
    the polarity at the same time. The pilot PLL has no 180° ambiguity, so
    the polarity always comes out normal.
+   The best position is accepted when it is 1.5 times as strong as the
+   second best. A fixed threshold above the mean of the other positions
+   (the first version) needed about 30 s of recording: the data words repeat,
+   so wrong positions correlate more the longer the recording is. A wrong
+   sync cannot do harm, because every page is checked by its CRC.
+   Now the first pages are decoded after about 5 s.
 2. **Deinterleaving.** The 240 code symbols go back from 8 × 30 into their
    original order.
 3. **Viterbi.** The decoder runs over the 64 states of the K = 7 code. It
@@ -366,3 +372,25 @@ the ephemeris cache.
   it flags itself as unhealthy (word 5: E1-B HS/DVS) and is not used. The
   live receiver now reports this, and the channel table shows "unhealthy –
   not used".
+
+## Step tabs of the user interface
+
+The selector *System* in the tab *2 · Satellite search* (GPS, Galileo or
+GPS + Galileo) applies to all step tabs; it is kept in the settings.
+
+- **Search.** Each system gets its own search on the same section of the
+  recording. Galileo uses at least 40 ms in whole 4 ms code periods and half
+  the Doppler step. In the bar chart Galileo follows GPS (E01 … E36), the
+  table names Galileo satellites E11 and so on. The correlation surface of a
+  Galileo satellite spans 4092 chips (data and pilot added).
+- **Tracking.** GPS and Galileo channels run together. In the overview
+  Galileo shows its E1-B symbols (one per 4 ms) instead of 20 ms bit
+  averages; the channel view shows the pilot prompt per code period.
+- **Navigation.** GPS subframes and Galileo pages side by side. For Galileo
+  the table lists the word types of the pages (\* = CRC error), the GST week
+  and the first GST time; the plot shows the soft symbols and the 2 s pages
+  coloured by word type. The tree shows time mark, ephemeris, words 5, 6
+  and 10, and every page with its fields.
+- **Position.** Satellites from both systems, labelled E11 / 5. With both
+  systems the GPS–Galileo time offset is estimated as in step 4 and shown
+  below the position; sky view and residuals carry the same labels.

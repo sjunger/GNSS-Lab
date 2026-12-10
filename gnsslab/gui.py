@@ -235,6 +235,44 @@ def _cell(text, alignment=QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter):
     return it
 
 
+STEP_SYSTEMS = (("GPS", ("gps",)), ("Galileo", ("galileo",)),
+                ("GPS + Galileo", ("gps", "galileo")))
+SYSTEM_NAMES = {"gps": "GPS", "galileo": "Galileo"}
+
+
+def _sat_text(system: str, prn: int) -> str:
+    """Satellite name in tables: GPS PRN as number, Galileo as E11."""
+    return f"E{prn:02d}" if system == "galileo" else str(prn)
+
+
+def _sid_text(sid: int) -> str:
+    """Name of a satellite id of the position solution (Galileo = 100 + PRN)."""
+    return po.sat_label(sid) if po.is_galileo(sid) else str(sid)
+
+
+def _row_key(table) -> tuple:
+    """(system, PRN) of the selected table row (stored in column 0)."""
+    system, prn = table.item(table.currentRow(), 0).data(QtCore.Qt.UserRole).split(":")
+    return system, int(prn)
+
+
+def _is_gal(channel) -> bool:
+    return getattr(channel, "system", "gps") == "galileo"
+
+
+def _gst_text(week_gst, tow_s) -> str:
+    """Galileo system time as text (GST week + 1024 = GPS week count)."""
+    from .inav import GST_WEEK_OFFSET
+    week = None if week_gst is None else week_gst + GST_WEEK_OFFSET
+    text = nav.gps_time_text(week, tow_s)
+    return text.replace(" GPS", " GST") if week is not None else text.replace(" (week", " GST (week")
+
+
+def _ms4(ms) -> int:
+    """Round up to whole Galileo code periods (4 ms)."""
+    return -(-int(ms) // 4) * 4
+
+
 def _sat_name(k: dict) -> str:
     """Name of a live channel: GPS PRN as number, Galileo as E11."""
     return k.get("name", str(k["prn"])) if k.get("system") == "galileo" else str(k["prn"])
@@ -552,17 +590,23 @@ class RecordTab(QtWidgets.QWidget):
 # ---------------------------------------------------------------- tab: satellite search
 
 class AcqTab(QtWidgets.QWidget):
-    COLUMNS = ["PRN", "Status", "Significance", "Peak/side", "C/N0 [dB-Hz]",
+    COLUMNS = ["Sat", "Status", "Significance", "Peak/side", "C/N0 [dB-Hz]",
                "Doppler [Hz]", "Sat Doppler [Hz]", "Code phase [chips]", "Note"]
 
     def __init__(self, main):
         super().__init__()
         self.main = main
-        self.res = None
+        self.results = []
         self.iq = None
         lay = QtWidgets.QVBoxLayout(self)
 
         form = QtWidgets.QHBoxLayout()
+        self.system = QtWidgets.QComboBox()
+        self.system.addItems([n for n, _ in STEP_SYSTEMS])
+        self.system.setCurrentIndex(min(int(main.settings.value("steps/system", 0)),
+                                        len(STEP_SYSTEMS) - 1))
+        self.system.currentIndexChanged.connect(
+            lambda i: self.main.settings.setValue("steps/system", i))
         self.ms = _number_field(20, 1, 1000, suffix="ms")
         self.doppler = _number_field(10, 1, 50, suffix="kHz")
         self.step = _number_field(250, 25, 1000, step=25, suffix="Hz")
@@ -571,9 +615,13 @@ class AcqTab(QtWidgets.QWidget):
         self.signif = _number_field(10.0, 3, 100, 1, 0.5, "σ")
         self.refine = _number_field(400, 0, 2000, step=50, suffix="ms")
         for name, w, tip in (
-                ("Integration", self.ms, "non-coherently summed 1 ms blocks"),
+                ("System", self.system, "satellite systems for search, tracking, navigation "
+                 "and position\n(Galileo E1, stage 6B: 4 ms code, at least 40 ms integration, "
+                 "half the Doppler step)"),
+                ("Integration", self.ms, "non-coherently summed 1 ms blocks "
+                 "(Galileo: 4 ms blocks, at least 40 ms)"),
                 ("Doppler ±", self.doppler, "search range; with TCXO 10 kHz, without TCXO 40 kHz"),
-                ("Step", self.step, "Doppler step"),
+                ("Step", self.step, "Doppler step (Galileo: half of it)"),
                 ("Start after", self.skip, "skip the beginning (settling)"),
                 ("Peak/side ≥", self.threshold, "detection threshold 1"),
                 ("Significance ≥", self.signif, "detection threshold 2 (σ above noise)"),
@@ -604,7 +652,8 @@ class AcqTab(QtWidgets.QWidget):
 
         split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         top = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
-        self.p_bars = _plot("Significance per satellite (green = found)", "PRN", "σ above noise")
+        self.p_bars = _plot("Significance per satellite (green = found)", "satellite",
+                            "σ above noise")
         self.tab = _table(self.COLUMNS)
         self.tab.itemSelectionChanged.connect(self.selection)
         top.addWidget(self.p_bars)
@@ -623,71 +672,108 @@ class AcqTab(QtWidgets.QWidget):
         split.addWidget(bottom)
         lay.addWidget(split, 1)
 
-    def params(self, e):
-        return AcqParams(fs=e["fs"], ms=self.ms.value(), doppler_max=self.doppler.value() * 1000,
-                         doppler_step=self.step.value(), threshold=self.threshold.value(),
-                         z_threshold=self.signif.value(),
-                         doppler_center=F_L1 - e["fc"])
+    @property
+    def res(self):
+        """First search result (GPS if it was searched)."""
+        return self.results[0] if self.results else None
+
+    def systems(self) -> tuple:
+        return STEP_SYSTEMS[self.system.currentIndex()][1]
+
+    def params(self, e, system: str = "gps"):
+        kw = dict(fs=e["fs"], doppler_max=self.doppler.value() * 1000,
+                  threshold=self.threshold.value(), z_threshold=self.signif.value(),
+                  doppler_center=F_L1 - e["fc"])
+        if system == "galileo":
+            from .galileo import acq_params
+            return acq_params(ms=_ms4(max(40, self.ms.value())),
+                              doppler_step=self.step.value() / 2, **kw)
+        return AcqParams(ms=self.ms.value(), doppler_step=self.step.value(), **kw)
+
+    def refine_ms(self, system: str) -> int:
+        ms = self.refine.value()
+        return _ms4(ms) if system == "galileo" and ms else ms
 
     def start(self):
         e = self.main.input()
         if not e:
             return
-        par = self.params(e)
-        ref_ms = self.refine.value()
+        systems = self.systems()
+        pars = [self.params(e, s) for s in systems]
         skip = self.skip.value()
 
         def job(message):
             n = samples_per_ms(e["fs"])
-            ms_read = max(par.ms, ref_ms)
+            ms_read = max(max(p.ms for p in pars), *(self.refine_ms(s) for s in systems))
             start = int(round(skip * e["fs"] / 1000))
-            message(f"Searching PRN 1–32, Doppler ±{par.doppler_max/1000:g} kHz, {par.ms} ms …")
             iq = iqm.read_iq(e["file"], e["format"], start, ms_read * n, remove_dc=True)
-            res = acquire(iq, par, start_sample=start)
-            message(f"  done in {res.compute_time:.1f} s, found: "
-                    f"{', '.join(str(k.prn) for k in res.found()) or 'none'}")
-            if ref_ms:
-                if res.offset_reliable:
-                    message(f"Refinement with {ref_ms} ms …")
-                    new = refine(res, iq, ref_ms)
-                    message(f"  newly found: {', '.join(map(str, new)) or 'none'}")
-                else:
-                    message("Refinement skipped (offset uncertain, < 3 satellites).")
-            return res, iq, e["file"]
+            results = []
+            for par in pars:
+                gal = par.system == "galileo"
+                message(f"Searching {'Galileo E01–E36' if gal else 'GPS PRN 1–32'}, Doppler "
+                        f"±{par.doppler_max/1000:g} kHz, {par.ms} ms …")
+                res = acquire(iq, par, start_sample=start)
+                message(f"  done in {res.compute_time:.1f} s, found: "
+                        f"{', '.join(_sat_text(par.system, k.prn) for k in res.found()) or 'none'}")
+                ref_ms = self.refine_ms(par.system)
+                if ref_ms:
+                    if res.offset_reliable:
+                        message(f"Refinement with {ref_ms} ms …")
+                        new = refine(res, iq, ref_ms)
+                        message("  newly found: "
+                                f"{', '.join(_sat_text(par.system, p) for p in new) or 'none'}")
+                    else:
+                        message("Refinement skipped (offset uncertain, < 3 satellites).")
+                results.append(res)
+            return results, iq, e["file"], systems
 
         self.main.run_job("Satellite search …", job, self.show_result, [self.button])
 
     def show_result(self, r):
-        self.res, self.iq, path = r
-        res = self.res
+        self.results, self.iq, path, systems = r
         self.save_button.setEnabled(True)
-        self.main.acq_dict = res.as_dict()
-        self.main.acq_dict["_file"] = path
-        found = res.found()
-        txt = f"<b>Found: {len(found)} satellites</b> ({', '.join(str(k.prn) for k in found)})"
-        if res.offset_hz is not None:
-            txt += (f" &nbsp;·&nbsp; frequency offset {res.offset_hz:+.0f} Hz ≈ "
-                    f"{res.offset_ppm:+.2f} ppm" + ("" if res.offset_reliable else " (uncertain)"))
-        for h in res.notes:
-            txt += f"<br>Note: {h}"
-        self.summary.setText(txt)
+        self.main.acq_dict = {"_file": path, "_systems": tuple(systems),
+                              "results": [res.as_dict() for res in self.results]}
+        both = len(self.results) > 1
+        lines = []
+        for res in self.results:
+            sys_ = res.params.system
+            found = res.found()
+            txt = (f"<b>{SYSTEM_NAMES[sys_] + ': ' if both else ''}Found: {len(found)} "
+                   f"satellites</b> ({', '.join(_sat_text(sys_, k.prn) for k in found)})")
+            if res.offset_hz is not None:
+                txt += (f" &nbsp;·&nbsp; frequency offset {res.offset_hz:+.0f} Hz ≈ "
+                        f"{res.offset_ppm:+.2f} ppm" + ("" if res.offset_reliable else " (uncertain)"))
+            for h in res.notes:
+                txt += f"<br>Note: {h}"
+            lines.append(txt)
+        self.summary.setText("<br>".join(lines))
+
+        def xpos(system, prn):
+            return prn + (33 if both and system == "galileo" else 0)
         # bars
         self.p_bars.clear()
-        chans = sorted(res.channels, key=lambda k: k.prn)
+        chans = [(res.params.system, k) for res in self.results
+                 for k in sorted(res.channels, key=lambda k: k.prn)]
         brushes = [pg.mkBrush("#2ca02c" if k.ok else ("#ff7f0e" if k.detected else "#9a9a9a"))
-                   for k in chans]
-        self.p_bars.addItem(pg.BarGraphItem(x=[k.prn for k in chans],
-                                            height=[k.significance for k in chans],
+                   for _, k in chans]
+        self.p_bars.addItem(pg.BarGraphItem(x=[xpos(s, k.prn) for s, k in chans],
+                                            height=[k.significance for _, k in chans],
                                             width=0.7, brushes=brushes, pens=[None] * len(chans)))
-        self.p_bars.addItem(pg.InfiniteLine(pos=res.params.z_threshold, angle=0,
+        self.p_bars.addItem(pg.InfiniteLine(pos=self.results[0].params.z_threshold, angle=0,
                                             pen=pg.mkPen("r", style=QtCore.Qt.DashLine)))
-        self.p_bars.getAxis("bottom").setTicks([[(p, str(p)) for p in range(1, 33, 2)]])
+        ticks = []
+        for res in self.results:
+            sys_ = res.params.system
+            last = 36 if sys_ == "galileo" else 32
+            ticks += [(xpos(sys_, p), _sat_text(sys_, p)) for p in range(1, last + 1, 3 if both else 2)]
+        self.p_bars.getAxis("bottom").setTicks([ticks])
         # table
         self.tab.setRowCount(0)
-        for k in sorted(res.channels, key=lambda k: -k.significance):
+        for sys_, k in sorted(chans, key=lambda c: -c[1].significance):
             r = self.tab.rowCount()
             self.tab.insertRow(r)
-            values = [k.prn, k.status + (" (refined)" if k.refined else ""),
+            values = [_sat_text(sys_, k.prn), k.status + (" (refined)" if k.refined else ""),
                       f"{k.significance:.1f}", f"{k.ratio:.2f}",
                       f"{k.cn0_dbhz:.1f}" if k.detected else "–", f"{k.doppler:+.0f}",
                       f"{k.sat_doppler:+.0f}" if k.sat_doppler is not None else "–",
@@ -700,19 +786,22 @@ class AcqTab(QtWidgets.QWidget):
                 elif k.detected:
                     _mark(it, "error")
                 self.tab.setItem(r, c, it)
+            self.tab.item(r, 0).setData(QtCore.Qt.UserRole, f"{sys_}:{k.prn}")
         if self.tab.rowCount():
             self.tab.selectRow(0)
 
     def selection(self):
-        if self.res is None or not self.tab.selectedItems():
+        if not self.results or not self.tab.selectedItems():
             return
-        prn = int(self.tab.item(self.tab.currentRow(), 0).text())
-        par = self.res.params
-        k = self.res.channel(prn)
+        system, prn = _row_key(self.tab)
+        res = next(r for r in self.results if r.params.system == system)
+        par = res.params
+        k = res.channel(prn)
+        name = _sat_text(system, prn) if system == "galileo" else f"PRN {prn}"
         # recompute the surface only for this satellite (fast, saves memory)
-        ms = par.ms
         d = par.dopplers()
-        raw = correlate(self.iq, par.fs, ms, d, [prn], par.code_doppler, [prn])
+        raw = correlate(self.iq, par.fs, par.ms, d, [prn], par.code_doppler, [prn],
+                        period_ms=par.period_ms, replicas=par.replicas())
         s = raw["surfaces"][prn]
         n = s.shape[1]
         g = max(1, n // 512)
@@ -722,35 +811,39 @@ class AcqTab(QtWidgets.QWidget):
         self.image.setImage(db.T, levels=(0, max(3.0, float(db.max()))))
         chips = m * F_CHIP / par.fs
         self.image.setRect(QtCore.QRectF(0, d[0] / 1000, chips, (d[-1] - d[0]) / 1000))
-        self.p_surface.setTitle(f"Correlation surface PRN {prn} [dB above mean]", size="10pt")
+        self.p_surface.setTitle(f"Correlation surface {name} [dB above mean]"
+                                + (" – data + pilot, BOC" if system == "galileo" else ""),
+                                size="10pt")
         prof = raw["profile"][0]
         self.p_profile.clear()
         self.p_profile.plot(d / 1000, prof / np.median(prof), pen=pg.mkPen("#1f77b4", width=1.5),
                             symbol="o", symbolSize=4)
         self.p_profile.addItem(pg.InfiniteLine(pos=k.doppler / 1000, angle=90,
                                                pen=pg.mkPen("r", style=QtCore.Qt.DotLine)))
-        if self.res.offset_hz is not None:
-            self.p_profile.addItem(pg.InfiniteLine(pos=self.res.offset_hz / 1000, angle=90,
+        if res.offset_hz is not None:
+            self.p_profile.addItem(pg.InfiniteLine(pos=res.offset_hz / 1000, angle=90,
                                                    pen=pg.mkPen("#777", style=QtCore.Qt.DashLine)))
-        self.p_profile.setTitle(f"PRN {prn}: Doppler profile, peak {k.doppler:+.0f} Hz "
+        self.p_profile.setTitle(f"{name}: Doppler profile, peak {k.doppler:+.0f} Hz "
                                 "(grey: estimated offset)", size="10pt")
 
     def save(self):
-        if self.res is None:
+        if not self.results:
             return
         path, _ = QtWidgets.QFileDialog.getSaveFileName(
             self, "Save acquisition result", str(self.main.suggest("acq.json")),
             "JSON (*.json)")
         if path:
+            data = (self.results[0].as_dict() if len(self.results) == 1 else
+                    {"stage": "acquisition", "systems": [r.as_dict() for r in self.results]})
             with open(path, "w", encoding="utf-8") as fh:
-                json.dump(self.res.as_dict(), fh, indent=2, ensure_ascii=False)
+                json.dump(data, fh, indent=2, ensure_ascii=False)
             self.main.log(f"Saved: {path}")
 
 
 # ---------------------------------------------------------------- tab: tracking
 
 class TrackTab(QtWidgets.QWidget):
-    COLUMNS = ["PRN", "Status", "Duration [s]", "Bit boundary", "PLL from [s]", "C/N0 [dB-Hz]",
+    COLUMNS = ["Sat", "Status", "Duration [s]", "Bit boundary", "PLL from [s]", "C/N0 [dB-Hz]",
                "Lock [%]", "Doppler [Hz]", "Rate [Hz/s]"]
 
     def __init__(self, main):
@@ -805,7 +898,8 @@ class TrackTab(QtWidgets.QWidget):
         # overview
         ovw = QtWidgets.QWidget()
         g = QtWidgets.QGridLayout(ovw)
-        self.p_bits = _plot("Prompt I, 20 ms average (sign = navigation bits)", "time [s]")
+        self.p_bits = _plot("Navigation data: GPS prompt I, 20 ms average · Galileo E1-B, "
+                            "4 ms symbols (sign = bits)", "time [s]")
         self.p_cn0 = _plot("Signal strength", "time [s]", "C/N0 [dB-Hz]")
         self.p_dopp = _plot("Doppler relative to the mean", "time [s]", "Hz")
         self.p_lock = _plot("PLL lock indicator (1 = locked)", "time [s]", "cos 2Δφ")
@@ -847,11 +941,13 @@ class TrackTab(QtWidgets.QWidget):
         par = self.params(e)
         acq = self.main.acq_dict
         acq_tab = self.main.acq_tab
-        acq_par = acq_tab.params(e)
-        ref_ms = acq_tab.refine.value()
+        systems = acq_tab.systems()
+        acq_pars = {sys_: acq_tab.params(e, sys_) for sys_ in systems}
+        refine_ms = {sys_: acq_tab.refine_ms(sys_) for sys_ in systems}
         skip = acq_tab.skip.value()
         path = e["file"]
-        if acq is not None and acq.get("_file") != path:
+        if acq is not None and (acq.get("_file") != path
+                                or tuple(acq.get("_systems", ())) != tuple(systems)):
             acq = None
 
         def job(message):
@@ -859,16 +955,24 @@ class TrackTab(QtWidgets.QWidget):
             acq_res = None
             if acq is None:
                 message("No satellite search for this file – running it first …")
-                acq_res, iq = staged_search(path, e["format"], acq_par, skip_ms=skip,
-                                            refine_ms=ref_ms, report=message)
-                acq = acq_res.as_dict()
-                acq_res = (acq_res, iq, path)
-            starts = starts_from_acq(acq)
+                results, iq = [], None
+                for sys_ in systems:
+                    res, iq_s = staged_search(path, e["format"], acq_pars[sys_], skip_ms=skip,
+                                              refine_ms=refine_ms[sys_], report=message)
+                    message(f"  {SYSTEM_NAMES[sys_]}: found "
+                            f"{', '.join(_sat_text(sys_, k.prn) for k in res.found()) or 'none'}")
+                    results.append(res)
+                    if iq is None or iq_s.size > iq.size:
+                        iq = iq_s
+                acq = {"results": [r.as_dict() for r in results]}
+                acq_res = (results, iq, path, systems)
+            starts = [st for a in acq["results"] for st in starts_from_acq(a)]
             if not starts:
                 raise SystemExit("No satellites found – nothing to track.")
-            message(f"Tracking PRN {', '.join(str(s.prn) for s in starts)} …")
+            message(f"Tracking {', '.join(_sat_text(st.system, st.prn) for st in starts)} …")
             tracks = track_all(path, starts, par, progress=lambda tr: message(
-                f"  PRN {tr.prn:2d}: {len(tr)} ms in {tr.compute_time:.1f} s – {tr.status}"))
+                f"  {tr.name}: {len(tr) * (4 if tr.system == 'galileo' else 1)} ms in "
+                f"{tr.compute_time:.1f} s – {tr.status}"))
             return tracks, acq_res
 
         self.main.run_job("Tracking …", job, self.done, [self.button, self.load_button])
@@ -892,7 +996,7 @@ class TrackTab(QtWidgets.QWidget):
             z = tr.summary()
             r = self.tab.rowCount()
             self.tab.insertRow(r)
-            values = [tr.prn, tr.status, f"{z.get('duration_s', 0):.2f}",
+            values = [_sat_text(tr.system, tr.prn), tr.status, f"{z.get('duration_s', 0):.2f}",
                       "–" if z.get("bit_boundary") is None else z["bit_boundary"],
                       "–" if z.get("pll_from_s") is None else f"{z['pll_from_s']:.2f}",
                       "–" if z.get("cn0_mean_dbhz") is None else f"{z['cn0_mean_dbhz']:.1f}",
@@ -905,27 +1009,33 @@ class TrackTab(QtWidgets.QWidget):
                 ok = tr.status == "tracking" and z.get("lock_fraction", 0) > 0.8
                 _mark(it, "ok" if ok else "error")
                 self.tab.setItem(r, c, it)
+            self.tab.item(r, 0).setData(QtCore.Qt.UserRole, f"{tr.system}:{tr.prn}")
         for p in (self.p_bits, self.p_cn0, self.p_dopp, self.p_lock):
             p.clear()
         ticks = []
         for i, tr in enumerate(tracks):
-            if len(tr) < 40:
+            if len(tr) < (10 if tr.system == "galileo" else 40):
                 continue
             color = COLORS[i % len(COLORS)]
             pen = pg.mkPen(color, width=1.5)
             d = tr.data
             t = tr.t
-            # prompt I averaged over 20 ms (from the bit boundary), normalised and stacked
-            b0 = tr.bit_boundary or 0
-            nb = (len(tr) - b0) // 20
-            if nb > 0:
-                ib = d["ip"][b0:b0 + nb * 20].reshape(nb, 20).mean(axis=1)
-                tb = t[b0:b0 + nb * 20:20]
+            if tr.system == "galileo":
+                # E1-B data symbols: one per 4 ms code period (PLL mode only)
+                ok = d["mode"] == MODE_PLL
+                ib, tb = -d["id"][ok], t[ok]
+            else:
+                # prompt I averaged over 20 ms (from the bit boundary)
+                b0 = tr.bit_boundary or 0
+                nb = (len(tr) - b0) // 20
+                ib = d["ip"][b0:b0 + max(nb, 0) * 20].reshape(max(nb, 0), 20).mean(axis=1)
+                tb = t[b0:b0 + max(nb, 0) * 20:20]
+            if ib.size:
                 norm = np.percentile(np.abs(ib), 90) or 1.0
                 self.p_bits.plot(tb, np.clip(ib / norm, -1.5, 1.5) * 0.35 + i,
                                  pen=pg.mkPen(color, width=1), stepMode=None)
-            ticks.append((i, f"PRN {tr.prn}"))
-            self.p_cn0.plot(t, d["cn0"], pen=pen, name=f"PRN {tr.prn}", connect="finite")
+            ticks.append((i, tr.name))
+            self.p_cn0.plot(t, d["cn0"], pen=pen, name=tr.name, connect="finite")
             f = d["f_carrier"]
             self.p_dopp.plot(t, f - np.median(f), pen=pen)
             self.p_lock.plot(t, d["lock"], pen=pen, connect="finite")
@@ -938,16 +1048,17 @@ class TrackTab(QtWidgets.QWidget):
     def show_channel(self):
         if not self.tracks or not self.tab.selectedItems():
             return
-        prn = int(self.tab.item(self.tab.currentRow(), 0).text())
-        tr = next(s for s in self.tracks if s.prn == prn)
+        system, prn = _row_key(self.tab)
+        tr = next(s for s in self.tracks if s.prn == prn and s.system == system)
         if len(tr) < 2:
             return
         d, t = tr.data, tr.t
         for p in (self.p_iq, self.p_iqtime, self.p_epl, self.p_disc):
             p.clear()
         # coherent sums as in the PLL (coh ms from the bit boundary), otherwise 1 ms
-        coh = self.par.coh_ms if self.par else int(self.coh.currentText())
-        b0 = tr.bit_boundary if tr.bit_boundary is not None else 0
+        gal = tr.system == "galileo"
+        coh = 1 if gal else (self.par.coh_ms if self.par else int(self.coh.currentText()))
+        b0 = 0 if gal or tr.bit_boundary is None else tr.bit_boundary
         nb = (len(tr) - b0) // coh
         ip = d["ip"][b0:b0 + nb * coh].reshape(nb, coh).sum(axis=1)
         qp = d["qp"][b0:b0 + nb * coh].reshape(nb, coh).sum(axis=1)
@@ -957,8 +1068,9 @@ class TrackTab(QtWidgets.QWidget):
                        symbolPen=None, symbolBrush=pg.mkBrush(150, 150, 150, 80))
         self.p_iq.plot(ip[pll], qp[pll], pen=None, symbol="o", symbolSize=3,
                        symbolPen=None, symbolBrush=pg.mkBrush(31, 119, 180, 110))
-        self.p_iq.setTitle(f"PRN {prn}: prompt I/Q as {coh} ms sums – locked: "
-                           "two clouds on the I axis", size="10pt")
+        self.p_iq.setTitle(f"{tr.name}: prompt I/Q " + ("of the pilot E1-C per 4 ms code period"
+                                                         if gal else f"as {coh} ms sums")
+                           + " – locked: two clouds on the I axis", size="10pt")
         self.p_iqtime.plot(tb, ip, pen=pg.mkPen("#1f77b4", width=1), name="I")
         self.p_iqtime.plot(tb, qp, pen=pg.mkPen("#ff7f0e", width=1), name="Q")
 
@@ -998,12 +1110,14 @@ class TrackTab(QtWidgets.QWidget):
 # ---------------------------------------------------------------- tab: navigation
 
 class NavTab(QtWidgets.QWidget):
-    COLUMNS = ["PRN", "Status", "Bits", "Subframes", "Words ok", "Week", "First transmit time"]
+    COLUMNS = ["Sat", "Status", "Bits/symbols", "Subframes / words", "Parity/CRC ok", "Week",
+               "First transmit time"]
 
     def __init__(self, main):
         super().__init__()
         self.main = main
         self.channels = []
+        self.tracks = {}
         self.source = ""
         lay = QtWidgets.QVBoxLayout(self)
         head = QtWidgets.QHBoxLayout()
@@ -1011,7 +1125,9 @@ class NavTab(QtWidgets.QWidget):
             "Combines 20 code periods into one navigation bit, searches for the preamble "
             "10001011, checks the parity of every word and reads transmit time (TOW), week, "
             "clock correction and ephemerides. A complete ephemeris (subframes 1–3) "
-            "takes 18 s in a row – use recordings of about 40 s or more. Without a tracking "
+            "takes 18 s in a row – use recordings of about 40 s or more. Galileo (I/NAV): "
+            "250 symbols/s, sync pattern, deinterleaver, Viterbi decoder and CRC per 2 s page; "
+            "the ephemeris (words 1–4) comes once per 30 s. Without a tracking "
             "result, tracking runs first."), 1)
         self.button = QtWidgets.QPushButton("Decode navigation message")
         self.button.clicked.connect(self.start)
@@ -1030,8 +1146,8 @@ class NavTab(QtWidgets.QWidget):
         lay.addWidget(self.tab)
 
         split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
-        self.p_bits = _plot("Navigation bits and detected subframes "
-                            "(colour = subframe 1–5, red = parity error)", "time [s]")
+        self.p_bits = _plot("Navigation bits and detected subframes (GPS) or pages (Galileo) "
+                            "– colour = subframe or word type, red = parity/CRC error", "time [s]")
         split.addWidget(self.p_bits)
         self.tree = QtWidgets.QTreeWidget()
         self.tree.setHeaderLabels(["Field", "Value", "Unit"])
@@ -1052,12 +1168,21 @@ class NavTab(QtWidgets.QWidget):
         tt = self.main.track_tab
         if not tt.tracks:
             return
+        from . import inav
         self.source = tt.source
-        self.channels = nav.decode(tt.tracks, nav.reference_from_file(self.source))
+        gps = [tr for tr in tt.tracks if tr.system != "galileo"]
+        gal = [tr for tr in tt.tracks if tr.system == "galileo"]
+        self.tracks = {(tr.system, tr.prn): tr for tr in tt.tracks}
+        self.channels = ((nav.decode(gps, nav.reference_from_file(self.source)) if gps else [])
+                         + inav.decode(gal))
         self.fs = tt.tracks[0].fs
         for k in self.channels:
-            self.main.log(f"  PRN {k.prn:2d}: {len(k.subframes)} subframes, "
-                          f"{k.words - k.parity_errors}/{k.words} words ok – {k.note}")
+            if _is_gal(k):
+                self.main.log(f"  E{k.prn:02d}: {len(k.pages)} pages, "
+                              f"{len(k.pages) - k.crc_errors} CRC ok – {k.note}")
+            else:
+                self.main.log(f"  PRN {k.prn:2d}: {len(k.subframes)} subframes, "
+                              f"{k.words - k.parity_errors}/{k.words} words ok – {k.note}")
         self.show_result()
 
     def show_result(self):
@@ -1067,16 +1192,28 @@ class NavTab(QtWidgets.QWidget):
             r = self.tab.rowCount()
             self.tab.insertRow(r)
             tm = k.time_mark()
-            values = [k.prn, k.note, len(k.stream),
-                      " ".join(str(sf.id) + ("" if sf.ok else "*") for sf in k.subframes) or "–",
-                      f"{k.words - k.parity_errors}/{k.words}" if k.words else "–",
-                      "–" if k.week is None else k.week,
-                      nav.gps_time_text(k.week, tm["tow_s"]) if tm else "–"]
+            if _is_gal(k):
+                values = [f"E{k.prn:02d}", k.note, k.symbols,
+                          " ".join(str(p.word_type) + ("" if p.crc_ok else "*")
+                                   for p in k.pages) or "–",
+                          f"{len(k.pages) - k.crc_errors}/{len(k.pages)}" if k.pages else "–",
+                          "–" if k.week is None else f"{k.week} (GST)",
+                          _gst_text(k.week, tm["tow_s"]) if tm else "–"]
+                some = bool(k.pages)
+            else:
+                values = [k.prn, k.note, len(k.stream),
+                          " ".join(str(sf.id) + ("" if sf.ok else "*") for sf in k.subframes) or "–",
+                          f"{k.words - k.parity_errors}/{k.words}" if k.words else "–",
+                          "–" if k.week is None else k.week,
+                          nav.gps_time_text(k.week, tm["tow_s"]) if tm else "–"]
+                some = bool(k.subframes)
             for c, w in enumerate(values):
                 it = _cell(w, QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter if c in (1, 3, 6)
                            else QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-                _mark(it, "ok" if k.ephemeris else ("partial" if k.subframes else "error"))
+                _mark(it, "ok" if k.ephemeris else ("partial" if some else "error"))
                 self.tab.setItem(r, c, it)
+            self.tab.item(r, 0).setData(QtCore.Qt.UserRole,
+                                        f"{'galileo' if _is_gal(k) else 'gps'}:{k.prn}")
         self.draw()
         if self.tab.rowCount():
             self.tab.selectRow(0)
@@ -1087,6 +1224,10 @@ class NavTab(QtWidgets.QWidget):
         ticks = []
         sf_colors = {1: "#4c9be8", 2: "#59c07a", 3: "#e8b04c", 4: "#b07ad8", 5: "#9aa4ad"}
         for i, k in enumerate(self.channels):
+            if _is_gal(k):
+                ticks.append((i, f"E{k.prn:02d}"))
+                self._draw_pages(i, k)
+                continue
             ticks.append((i, f"PRN {k.prn}"))
             st = k.stream
             if len(st) == 0:
@@ -1118,12 +1259,63 @@ class NavTab(QtWidgets.QWidget):
         p.getAxis("left").setTicks([ticks])
         p.setYRange(-0.5, max(1, len(self.channels)) - 0.5, padding=0.02)
 
+    def _draw_pages(self, i, k):
+        """Galileo: soft E1-B symbols and the decoded pages (2 s each)."""
+        from . import inav
+        p = self.p_bits
+        colors = {0: "#9aa4ad", 1: "#4c9be8", 2: "#4c9be8", 3: "#4c9be8", 4: "#4c9be8",
+                  5: "#59c07a", 6: "#e8b04c", 10: "#b07ad8"}
+        for pg_ in k.pages:
+            color = QtGui.QColor("#e64646" if not pg_.crc_ok else colors.get(pg_.word_type,
+                                                                              "#cccccc"))
+            color.setAlpha(110 if not pg_.crc_ok else 70)
+            p.addItem(pg.BarGraphItem(x0=[pg_.sample / self.fs], width=[1.96], y0=[i - 0.45],
+                                      height=[0.9], brush=color, pen=pg.mkPen(None)))
+            txt = pg.TextItem(f"W{pg_.word_type}", color="#333", anchor=(0, 0))
+            f = txt.textItem.font()
+            f.setPointSizeF(8)
+            txt.setFont(f)
+            txt.setPos(pg_.sample / self.fs, i + 0.45)
+            p.addItem(txt)
+        tr = self.tracks.get(("galileo", k.prn))
+        if tr is not None:
+            soft, _k, samples = inav.soft_symbols(tr)
+            if soft.size:
+                y = np.clip(soft, -1.5, 1.5) * 0.22 + i - 0.05
+                p.plot(samples / self.fs, y, pen=None, symbol="o", symbolSize=2,
+                       symbolBrush="k", symbolPen=None)
+
+    def _show_galileo(self, k, row, value_text):
+        tm = k.time_mark()
+        if tm:
+            z = row(None, "Time mark", f"code period {tm['period']} at sample {tm['sample']:.1f}")
+            row(z, "transmitted (GST second of week)", f"{tm['tow_s']:.3f}", "s")
+            row(z, "Galileo system time", _gst_text(k.week, tm["tow_s"]))
+            z.setExpanded(True)
+        for title, d in (("Ephemeris (complete, words 1–4)", k.ephemeris),
+                         ("Ionosphere, BGD, health (word 5)", k.iono),
+                         ("GST–UTC (word 6)", k.utc), ("GPS–Galileo time offset (word 10)", k.ggto)):
+            if d:
+                z = row(None, title, f"IODnav {d['iodnav']}" if "iodnav" in d else "")
+                for name, v in d.items():
+                    row(z, name, "–" if v is None else value_text(v))
+                z.setExpanded(title.startswith("Ephemeris"))
+        for pg_ in k.pages:
+            z = row(None, f"Page, word {pg_.word_type}",
+                    ("–" if pg_.tow_s is None else f"TOW {pg_.tow_s:.0f} s")
+                    + f" · CRC {'✓' if pg_.crc_ok else '✗'} · Viterbi quality {pg_.quality:.2f}")
+            row(z, "code period", pg_.period)
+            for name, v in pg_.fields.items():
+                row(z, name, value_text(v))
+        if not k.pages:
+            row(None, k.note)
+
     def show_channel(self):
         self.tree.clear()
         if not self.channels or not self.tab.selectedItems():
             return
-        prn = int(self.tab.item(self.tab.currentRow(), 0).text())
-        k = next(x for x in self.channels if x.prn == prn)
+        system, prn = _row_key(self.tab)
+        k = next(x for x in self.channels if x.prn == prn and _is_gal(x) == (system == "galileo"))
         units = {n: t[4] for tab in list(nav.FIELDS_SF.values()) +
                  [nav.FIELDS_IONO_UTC, nav.FIELDS_PAGE] for n, t in tab.items()}
 
@@ -1134,7 +1326,11 @@ class NavTab(QtWidgets.QWidget):
             return it
 
         def value_text(v):
-            return str(v) if isinstance(v, int) else f"{v:.12g}"
+            return str(v) if isinstance(v, (int, str)) else f"{v:.12g}"
+
+        if _is_gal(k):
+            self._show_galileo(k, row, value_text)
+            return
 
         tm = k.time_mark()
         if tm:
@@ -1168,8 +1364,11 @@ class NavTab(QtWidgets.QWidget):
             self, "Save navigation data", str(self.main.suggest("nav.json")), "JSON (*.json)")
         if path:
             with open(path, "w", encoding="utf-8") as fh:
-                json.dump(nav.result_dict(self.channels, self.source), fh, indent=2,
-                          ensure_ascii=False)
+                data = nav.result_dict([k for k in self.channels if not _is_gal(k)], self.source)
+                gal = [k.as_dict() for k in self.channels if _is_gal(k)]
+                if gal:
+                    data["galileo"] = gal
+                json.dump(data, fh, indent=2, ensure_ascii=False, default=float)
             self.main.log(f"Saved: {path}")
 
 
@@ -1230,7 +1429,9 @@ class PosTab(QtWidgets.QWidget):
         head.addWidget(_note(
             "Pseudoranges from tracking (code periods) and navigation data (transmit time), "
             "corrections for satellite clock, Earth rotation, ionosphere and troposphere, "
-            "least-squares solution or Kalman filter; velocity from the Doppler. Needs ≥ 4 satellites with a complete ephemeris; missing "
+            "least-squares solution or Kalman filter; velocity from the Doppler. Needs ≥ 4 satellites with a complete ephemeris; with GPS "
+            "and Galileo the time offset between the systems is estimated as a fifth unknown "
+            "(≥ 2 satellites of each system, ≥ 6 in all); missing "
             "steps run automatically first."), 1)
         bt = QtWidgets.QVBoxLayout()
         self.button = QtWidgets.QPushButton("Determine position")
@@ -1289,7 +1490,7 @@ class PosTab(QtWidgets.QWidget):
         if not tt.tracks or not nt.channels:
             return
         chans, notes = po.channels_from(tt.tracks, nt.channels)
-        iono = next((k.iono_utc for k in nt.channels if k.iono_utc), None)
+        iono = next((k.iono_utc for k in nt.channels if getattr(k, "iono_utc", None)), None)
         if self.iono.isChecked() and iono is None:
             notes.append("no ionosphere parameters received – Klobuchar with default values")
         for h in notes:
@@ -1318,9 +1519,14 @@ class PosTab(QtWidgets.QWidget):
             except (ValueError, IndexError):
                 self.main.log(f"reference locator '{ref}' invalid – no check")
                 ref = None
-        week = next((k.week for k in nt.channels if k.week is not None), None)
-        self.summ = po.summary(self.solutions, ref, week,
-                               iono["dt_ls"] if iono else None, chans) if self.solutions else None
+        from .inav import GST_WEEK_OFFSET
+        week = next((k.week for k in nt.channels if k.week is not None and not _is_gal(k)), None)
+        if week is None:
+            week = next((k.week + GST_WEEK_OFFSET for k in nt.channels if k.week is not None),
+                        None)
+        leap = iono["dt_ls"] if iono else next(
+            (k.utc["dt_ls"] for k in nt.channels if _is_gal(k) and k.utc), None)
+        self.summ = po.summary(self.solutions, ref, week, leap, chans) if self.solutions else None
         self.notes = notes
         self.source = tt.source
         self.show_result()
@@ -1346,7 +1552,9 @@ class PosTab(QtWidgets.QWidget):
             f"</b></span>",
             f"<span style='font-size:13pt'>Locator <b>{z['locator']}</b> &nbsp; height "
             f"{z['height']:.0f} m (ellipsoid)</span>",
-            f"Mean over {z['epochs']} epochs, satellites {', '.join(map(str, z['satellites']))}",
+            f"Mean over {z['epochs']} epochs, satellites "
+            f"{', '.join(_sid_text(p) for p in z['satellites'])}",
+            self._isb_text(),
             f"Spread: east {sp['east']:.1f} m · north {sp['north']:.1f} m · up {sp['up']:.1f} m",
             f"DOP: PDOP {d['pdop']:.1f} · HDOP {d['hdop']:.1f} · VDOP {d['vdop']:.1f} · "
             f"TDOP {d['tdop']:.1f}",
@@ -1368,7 +1576,7 @@ class PosTab(QtWidgets.QWidget):
                       f"height {z['height']:.0f} m, PDOP {d['pdop']:.1f}")
         # sky view
         mid = self.solutions[len(self.solutions) // 2]
-        _sky(self.p_sky, {p: (az, el, "#1f77b4" if p in mid.sats else "#d62728")
+        _sky(self.p_sky, {_sid_text(p): (az, el, "#1f77b4" if p in mid.sats else "#d62728")
                           for p, (az, el) in mid.az_el.items()})
         # cloud
         mean = np.array(z["ecef"])
@@ -1389,7 +1597,14 @@ class PosTab(QtWidgets.QWidget):
             tt = [l.sample / self.fs for l in self.solutions if p in l.residuals]
             rr = [l.residuals[p] for l in self.solutions if p in l.residuals]
             self.p_res.plot(tt, rr, pen=pg.mkPen(COLORS[i % len(COLORS)], width=1.5),
-                            name=f"PRN {p}")
+                            name=_sid_text(p) if po.is_galileo(p) else f"PRN {p}")
+
+    def _isb_text(self) -> str:
+        v = [l.isb_m for l in self.solutions if getattr(l, "isb_m", None) is not None]
+        if not v:
+            return ""
+        return (f"GPS–Galileo bias {np.mean(v):+.1f} m (estimated in {len(v)} of "
+                f"{len(self.solutions)} epochs; receiver delays and GGTO residual)")
 
     def save(self):
         if not self.summ:

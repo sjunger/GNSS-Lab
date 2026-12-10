@@ -301,7 +301,10 @@ def find_sync(soft: np.ndarray, k: np.ndarray) -> Optional[Tuple[int, bool]]:
         score[off] = tot
     best = int(np.argmax(np.abs(score)))
     rest = np.delete(np.abs(score), best)
-    if abs(score[best]) < 3 * (rest.mean() + rest.std() + 1e-12):
+    # The repeated data words make wrong offsets correlate too, so the mean of
+    # the others grows with the recording. Clearly ahead of the second best
+    # is enough: every page is still checked by its CRC afterwards.
+    if abs(score[best]) < min(3 * (rest.mean() + rest.std()), 1.5 * rest.max()) + 1e-12:
         return None
     return best, bool(score[best] < 0)
 

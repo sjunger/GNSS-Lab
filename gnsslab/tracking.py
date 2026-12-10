@@ -534,9 +534,9 @@ def track_all(path: str, starts: Sequence[ChannelStart], par: TrackParams,
                 tracks.append(tr)
     except (BrokenProcessPool, OSError):
         # worker processes not available (e.g. restricted environment): continue serially
-        done = {tr.prn for tr in tracks}
+        done = {(tr.system, tr.prn) for tr in tracks}
         for s in starts:
-            if s.prn in done:
+            if (s.system, s.prn) in done:
                 continue
             tr = track_channel(path, s, par)
             if progress:

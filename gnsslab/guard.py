@@ -95,6 +95,10 @@ class GuardParams:
     peak_z: float = 9.0             # significance of a second peak
     peak_alarm_db: float = 6.0      # second peak at most this much weaker: alarm
     jump_m: float = 300.0
+    # the ephemeris check only runs when a data set arrives (every 30 s per
+    # satellite at most, often minutes apart): a finding is lowered after this
+    # many seconds without a new one, else it stays until the next comparison
+    ephemeris_hold_s: float = 120.0
     # with weak geometry a single-epoch position scatters by PDOP × range error:
     # the jump limit grows to this many metres per PDOP (≈ 3σ at 5 m range error)
     jump_m_per_pdop: float = 15.0
@@ -345,6 +349,7 @@ class Guard:
         from . import position as po
         x = np.asarray(sol.ecef, float)
         self._n_sol += 1
+        self._decay_ephemeris(t)
         # reference location
         if self.reference is not None:
             la, lo, _ = po.ecef_to_lla(x)
@@ -403,6 +408,13 @@ class Guard:
             d = (sol.t_gps - gps_expected + 302400.0) % 604800.0 - 302400.0
             st = _level(abs(d), self.par.time_s)
             self._set(t, "time", st, f"GPS time {d:+.1f} s compared to the computer clock")
+
+    def _decay_ephemeris(self, t: float) -> None:
+        """Lower an ephemeris finding after ephemeris_hold_s without a new one."""
+        p = self.p["ephemeris"]
+        if p.level and t - p._last_high >= self.par.ephemeris_hold_s:
+            self._set(t, "ephemeris", 0, f"no new finding for {self.par.ephemeris_hold_s:.0f} s "
+                                         f"(last: {p.text})")
 
     # ---- ephemeris ---------------------------------------------------------
     def ephemeris(self, t: float, prn: int, eph: dict, compare: Optional[dict] = None) -> None:

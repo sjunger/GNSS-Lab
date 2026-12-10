@@ -50,6 +50,14 @@ therefore compares with the spectrum of the first 10 s and only reports
 | Time/computer clock | GPS time against the computer clock at the first sample | 5 / 30 s |
 | Ephemeris | received ephemeris deviates from the cache, or semi-major axis and eccentricity fit no real orbit (also the eccentric one of Galileo E14/E18) | 200 m / 5 km |
 
+**Ephemeris findings decay:** the ephemeris check only runs when a data set
+arrives, at most every 30 s per satellite and often minutes apart. Other
+checks run every second and lower their level after 10 s without a finding.
+An ephemeris finding would stay until the next comparison with the cache –
+in the live test of 10 December 2026 until the end of the run. It is
+therefore lowered after 120 s without a new finding ("no new finding for
+120 s (last: …)"); the summary of the run still shows the highest level.
+
 **Position jump and geometry:** a single-epoch position scatters by about
 PDOP × range error. With weak geometry the positions of the last 60 s can
 therefore be far off themselves. In the live test of 10 December 2026 the

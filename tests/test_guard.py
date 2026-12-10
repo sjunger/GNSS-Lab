@@ -209,6 +209,24 @@ def test_eccentric_galileo_orbit_is_plausible():
     assert "eccentricity 0.400 – impossible" in g.p["ephemeris"].text
 
 
+def test_ephemeris_finding_decays():
+    """Live test 10 December 2026: one ephemeris finding stayed until the end of
+    the run, because the check only runs when a new data set arrives."""
+    f = po.maidenhead_square("JO31jf")
+    here = po.lla_to_ecef(f["lat"], f["lon"], 80.0)
+    g = gd.Guard(2e6)
+    eph = nv.example_ephemeris(7, nv.toe_for(T_START), WEEK)
+    g.ephemeris(10.0, 7, dict(eph, e=0.4))
+    assert g.p["ephemeris"].level == 2
+    for t in range(11, 130):
+        g.solution(float(t), _S(here, 1000.0 + 105.0 * t, T_START + t))
+    assert g.p["ephemeris"].level == 2                    # 119 s: still held
+    g.solution(130.0, _S(here, 1000.0 + 105.0 * 130, T_START + 130))
+    assert g.p["ephemeris"].level == 0
+    assert g.p["ephemeris"].text.startswith("no new finding for 120 s (last: PRN 7")
+    assert g.p["ephemeris"].max_level == 2                # stays in the run summary
+
+
 def test_peak_job():
     fs = 2e6
     real = SatSignal(prn=12, doppler=1500.0, code_phase=200.0, cn0=42.0)

@@ -313,6 +313,34 @@ def _known_offset(results, prior: Optional[dict] = None) -> dict:
     return dict(prior or {})
 
 
+GAL_BAR_OFFSET = 36      # Galileo bars after GPS 1–32, with three free slots between
+
+
+def _bar_x(system: str, prn: int, both: bool) -> int:
+    """x position of a satellite in the bar chart of the search."""
+    return prn + (GAL_BAR_OFFSET if both and system == "galileo" else 0)
+
+
+def _bar_ticks(systems) -> tuple:
+    """Labels of the bar chart: ([(x, text)], x of the GPS/Galileo divider or None).
+
+    With both systems 68 satellites share the axis; every label would overlap,
+    so only a few are written (GPS 1, 8, 16, 24, 32 – Galileo E01, E09, E18,
+    E27, E36). The found satellites are named in the table and the summary."""
+    both = len(systems) > 1
+    ticks = []
+    for sys_ in systems:
+        last = 36 if sys_ == "galileo" else 32
+        if both:
+            prns = [1, 8, 16, 24, 32] if sys_ == "gps" else [1, 9, 18, 27, 36]
+        else:
+            prns = list(range(1, last + 1, 2 if sys_ == "gps" else 3))
+            if prns[-1] != last:
+                prns.append(last)
+        ticks += [(_bar_x(sys_, p, both), _sat_text(sys_, p)) for p in prns]
+    return ticks, (32 + (GAL_BAR_OFFSET + 1 - 32) / 2 if both else None)
+
+
 def _ms4(ms) -> int:
     """Round up to whole Galileo code periods (4 ms)."""
     return -(-int(ms) // 4) * 4
@@ -796,7 +824,7 @@ class AcqTab(QtWidgets.QWidget):
         self.summary.setText("<br>".join(lines))
 
         def xpos(system, prn):
-            return prn + (33 if both and system == "galileo" else 0)
+            return _bar_x(system, prn, both)
         # bars
         self.p_bars.clear()
         chans = [(res.params.system, k) for res in self.results
@@ -808,12 +836,11 @@ class AcqTab(QtWidgets.QWidget):
                                             width=0.7, brushes=brushes, pens=[None] * len(chans)))
         self.p_bars.addItem(pg.InfiniteLine(pos=self.results[0].params.z_threshold, angle=0,
                                             pen=pg.mkPen("r", style=QtCore.Qt.DashLine)))
-        ticks = []
-        for res in self.results:
-            sys_ = res.params.system
-            last = 36 if sys_ == "galileo" else 32
-            ticks += [(xpos(sys_, p), _sat_text(sys_, p)) for p in range(1, last + 1, 3 if both else 2)]
+        ticks, divider = _bar_ticks([res.params.system for res in self.results])
         self.p_bars.getAxis("bottom").setTicks([ticks])
+        if divider is not None:
+            self.p_bars.addItem(pg.InfiniteLine(pos=divider, angle=90,
+                                                pen=pg.mkPen("#888888", width=1)))
         # table
         self.tab.setRowCount(0)
         for sys_, k in sorted(chans, key=lambda c: -c[1].significance):

@@ -78,16 +78,22 @@ class SbasTracker(ChannelTracker):
         # false-lock detector of the GPS loop (made for 20 ms bits) causes phase
         # slips with 2 ms symbols; PLL 5 Hz with a weak FLL assist holds the
         # phase: 57 of 58 messages instead of 30.
+        # At 30 dB-Hz the symbol boundary needs about 9 s of statistics: wait
+        # up to 15 s before the channel is given up.
         par = replace(par, coh_ms=2, bitsync_ms=min(par.bitsync_ms, 600), bn_pll=5.0,
-                      bn_fll=0.5, false_lock_hz=1e9)
+                      bn_fll=0.5, false_lock_hz=1e9,
+                      bitsync_max_ms=max(par.bitsync_max_ms, 15000))
         super().__init__(source, start, par, capacity, window_ms)
 
     def _boundary(self, hist: np.ndarray) -> Optional[int]:
         """Two positions only: symbol changes pile up at one of them (about
-        every second symbol), noise spreads evenly over both."""
+        every second symbol), noise spreads evenly over both. Without a signal
+        the difference of the two counts is about √(sum); a difference of more
+        than 6 of these standard deviations is taken as the boundary. (A fixed
+        ratio failed at 30 dB-Hz, where noise reversals are frequent: S148 on a
+        real recording, 2143 against 1588.)"""
         a, b = float(hist[0]), float(hist[1])
-        hi, lo = max(a, b), min(a, b)
-        if hi < 40 or hi < 2.0 * lo + 10:
+        if a + b < 40 or abs(a - b) < 6.0 * np.sqrt(a + b):
             return None
         return 0 if a > b else 1
 
@@ -313,48 +319,38 @@ def long_term_half(h: np.ndarray) -> List[dict]:
 # ---------------------------------------------------------------------------
 # collected corrections
 # ---------------------------------------------------------------------------
-class Corrections:
-    """State of the corrections from the messages of one or more SBAS
-    satellites. `add(message, t)` takes messages in time order (t = GPS
-    time of week of reception); `for_sat(prn, t, iode)` returns what applies."""
+class _Source:
+    """Corrections of one SBAS satellite (each one sends a complete set with
+    its own mask; providers differ, and one may be in test mode)."""
 
-    def __init__(self, use_test: bool = False):
-        self.use_test = use_test
+    def __init__(self):
         self.mask: Dict[int, List[int]] = {}            # IODP → PRNs in mask order
         self.fast: Dict[int, dict] = {}                 # prn → {prc, udrei, t, iodp}
         self.long: Dict[int, dict] = {}                 # prn → long-term correction + t
-        self.test_mode_seen = False
         self.last_mt0: Optional[float] = None
-        self.counts: Dict[int, int] = {}
-        self.sources: set = set()
 
-    def add(self, m: Message, t: float) -> None:
-        if not m.crc_ok:
-            return
-        self.counts[m.mt] = self.counts.get(m.mt, 0) + 1
-        self.sources.add(m.prn)
-        d = m.data
-        if m.mt == 0:
-            self.test_mode_seen = True
+    def add(self, mt: int, d: np.ndarray, t: float) -> None:
+        if mt == 0:
             self.last_mt0 = t
-            return
-        if m.mt == 1:
+        elif mt == 1:
             prns, iodp = prn_mask(d)
             self.mask[iodp] = prns
-        elif 2 <= m.mt <= 5:
-            f = fast_corrections(m.mt, d)
+        elif 2 <= mt <= 5:
+            f = fast_corrections(mt, d)
             prns = self.mask.get(f["iodp"])
             if prns is None:
                 return
             for j in range(13):
                 n = f["first"] + j
-                if n < len(prns) and f["udrei"][j] < 14:       # 14: not monitored, 15: do not use
+                if n >= len(prns):
+                    break
+                if f["udrei"][j] < 14:                  # 14: not monitored, 15: do not use
                     self.fast[prns[n]] = {"prc": f["prc"][j], "udrei": f["udrei"][j], "t": t,
                                           "iodp": f["iodp"]}
-                elif n < len(prns):
+                else:
                     self.fast.pop(prns[n], None)
-        elif m.mt in (24, 25):
-            halves = [d[106:212]] if m.mt == 24 else [d[0:106], d[106:212]]
+        elif mt in (24, 25):
+            halves = [d[106:212]] if mt == 24 else [d[0:106], d[106:212]]
             for h in halves:
                 for c in long_term_half(h):
                     prns = self.mask.get(c["iodp"])
@@ -362,21 +358,71 @@ class Corrections:
                         continue
                     self.long[prns[c["mask_no"] - 1]] = dict(c, t=t)
 
+    def test_mode(self, t: float) -> bool:
+        return self.last_mt0 is not None and abs(t - self.last_mt0) <= 60
+
+
+class Corrections:
+    """State of the corrections from the messages of one or more SBAS
+    satellites. `add(message, t)` takes messages in time order (t = GPS
+    time of week of reception); `for_sat(prn, t, iode)` returns what applies:
+    from the satellite with the newest fast correction that is not in test
+    mode (type 0 within the last minute, unless use_test)."""
+
+    def __init__(self, use_test: bool = False):
+        self.use_test = use_test
+        self.src: Dict[int, _Source] = {}
+        self.counts: Dict[int, int] = {}
+
+    def add(self, m: Message, t: float) -> None:
+        if not m.crc_ok:
+            return
+        self.counts[m.mt] = self.counts.get(m.mt, 0) + 1
+        self.src.setdefault(m.prn, _Source()).add(m.mt, m.data, t)
+
+    # merged views (newest per satellite), for reports
+    @property
+    def mask(self) -> Dict[int, List[int]]:
+        return {k: v for s in self.src.values() for k, v in s.mask.items()}
+
+    @property
+    def fast(self) -> Dict[int, dict]:
+        out: Dict[int, dict] = {}
+        for s in self.src.values():
+            for p, f in s.fast.items():
+                if p not in out or f["t"] > out[p]["t"]:
+                    out[p] = f
+        return out
+
+    @property
+    def long(self) -> Dict[int, dict]:
+        out: Dict[int, dict] = {}
+        for s in self.src.values():
+            for p, f in s.long.items():
+                if p not in out or f["t"] > out[p]["t"]:
+                    out[p] = f
+        return out
+
     def usable(self, t: float) -> bool:
-        """A mask is there and no type 0 ("do not use") within the last minute."""
-        test = self.last_mt0 is not None and abs(t - self.last_mt0) <= 60
-        return bool(self.mask) and (self.use_test or not test)
+        return any(s.mask and (self.use_test or not s.test_mode(t)) for s in self.src.values())
 
     def for_sat(self, prn: int, t: float, iode: Optional[int]) -> Optional[dict]:
-        """{"prc": m, "dpos": (dx, dy, dz) m, "dclock": s} or None."""
-        if not self.usable(t):
+        """{"prc": m, "dpos": (dx, dy, dz) m, "dclock": s, …} or None."""
+        best = None
+        for sid, s in self.src.items():
+            if not s.mask or (s.test_mode(t) and not self.use_test):
+                continue
+            f = s.fast.get(prn)
+            if f is None or abs(t - f["t"]) > FAST_TIMEOUT_S:
+                continue
+            if best is None or f["t"] > best[1]["t"]:
+                best = (s, f, sid)
+        if best is None:
             return None
-        f = self.fast.get(prn)
-        if f is None or abs(t - f["t"]) > FAST_TIMEOUT_S:
-            return None
+        s, f, sid = best
         out = {"prc": f["prc"], "dpos": (0.0, 0.0, 0.0), "dclock": 0.0,
-               "udrei": f["udrei"], "long_term": False}
-        lt = self.long.get(prn)
+               "udrei": f["udrei"], "long_term": False, "source": sid}
+        lt = s.long.get(prn)
         if lt is not None and abs(t - lt["t"]) <= LONG_TIMEOUT_S and \
                 (iode is None or lt["iode"] == iode % 256):
             dt = 0.0 if lt["t0"] is None else t - lt["t0"]
@@ -390,12 +436,17 @@ class Corrections:
         if not self.counts:
             return "no SBAS messages"
         mts = ", ".join(f"{k}: {v}" for k, v in sorted(self.counts.items()))
-        src = ", ".join(f"S{p}" for p in sorted(self.sources))
-        mode = "TEST MODE (type 0 received) – corrections not used" if self.test_mode_seen \
-            and not self.use_test else ("test mode, used on request" if self.test_mode_seen
-                                        else "no type 0 (operational)")
-        return (f"SBAS from {src}: messages per type {{{mts}}}; {mode}; fast corrections for "
-                f"{len(self.fast)} satellites, long-term for {len(self.long)}")
+        parts = []
+        for sid, s in sorted(self.src.items()):
+            if s.last_mt0 is not None:
+                state = "test mode (type 0)" + (", used on request" if self.use_test else
+                                                 " – not used")
+            elif s.mask:
+                state = f"corrections for {len(s.fast)} satellites"
+            else:
+                state = "no PRN mask yet"
+            parts.append(f"S{sid}: {state}")
+        return f"SBAS messages per type {{{mts}}}; " + "; ".join(parts)
 
 
 # ---------------------------------------------------------------------------

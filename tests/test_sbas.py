@@ -71,8 +71,12 @@ def test_corrections_mask_fast_long_term():
     assert not c.for_sat(2, 105.0, 60)["long_term"]          # other IODE: fast only
     assert c.for_sat(2, 130.0, 59) is None                     # fast correction too old
     assert c.for_sat(9, 105.0, None) is None                   # not in the mask
-    # type 0: not used for a minute (unless asked for)
+    # type 0 from another SBAS satellite (other provider in test mode) does not
+    # switch off these corrections (real recording: S148 sends only type 0)
     z = np.zeros(212, dtype=np.uint8)
+    c.add(sbas.Message(148, 0, 0.0, message(0, z), mt=0, crc_ok=True), 104.0)
+    assert c.for_sat(2, 105.0, 59)["source"] == 136
+    # type 0 from the same satellite: not used for a minute (unless asked for)
     c.add(sbas.Message(136, 0, 0.0, message(0, z), mt=0, crc_ok=True), 104.0)
     assert c.for_sat(2, 105.0, 59) is None
     c.use_test = True
@@ -99,3 +103,5 @@ def test_sbas_tracker_symbol_boundary():
     tr = sbas.SbasTracker.__new__(sbas.SbasTracker)
     assert tr._boundary(np.array([5.0, 200.0])) == 1
     assert tr._boundary(np.array([90.0, 110.0])) is None     # noise: no clear position
+    assert tr._boundary(np.array([2143.0, 1588.0])) == 0     # weak signal (S148, 30 dB-Hz)
+    assert tr._boundary(np.array([1650.0, 1600.0])) is None

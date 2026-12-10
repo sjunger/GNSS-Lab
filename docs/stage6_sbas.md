@@ -33,12 +33,23 @@ so these PRNs are left out. EGNOS uses PRNs in the range 120–138.
   pairings and both polarities are tried.
 - Message: preamble (0x53, 0x9A, 0xC6 in turn), 6-bit type, 212 data
   bits, CRC-24Q.
+- Symbol boundary: the phase reversals of consecutive code periods pile up
+  at one of the two positions. The boundary is accepted when the difference
+  of the two counts exceeds 6 × √(sum), i.e. 6 standard deviations of pure
+  noise. A fixed ratio failed for S148 at 30 dB-Hz (2143 against 1588 after
+  20 s). At that level the statistics need about 9 s, so an SBAS channel is
+  given up only after 15 s without a boundary.
+
+Every SBAS satellite keeps its own state: mask, fast and long-term
+corrections, test mode. Providers use different masks, and one may be in
+test mode while another is operational. For each GPS satellite the newest
+fast correction from a satellite that is not in test mode is used.
 
 ## Corrections
 
 | Type | Content | Use |
 |------|---------|-----|
-| 0 | do not use (test) | corrections are not used for 60 s (`--sbas-test` overrides) |
+| 0 | do not use (test) | corrections of *this* SBAS satellite are not used for 60 s (`--sbas-test` overrides) |
 | 1 | PRN mask, IODP | order of the corrections |
 | 2–5 | fast corrections PRC (0.125 m), UDREI | added to the pseudorange; timeout 18 s; UDREI 14/15 = not used |
 | 24/25 | long-term: δx, δy, δz, δaf0 (and rates) per IODE | added to satellite position and clock if the IODE matches the broadcast ephemeris |
@@ -57,7 +68,7 @@ Not done:
 |-----------|-------------------------|
 | S121 (EGNOS) | 877 of 898 |
 | S136 (EGNOS) | 895 of 898 |
-| S148 | found in the search, but no symbol boundary |
+| S148 (about 30 dB-Hz) | 72 of 116 in 2 minutes, all type 0 (test mode) |
 
 - No type 0: EGNOS was operational.
 - Mask: GPS 1–32 plus S121 and S136.

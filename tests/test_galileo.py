@@ -63,6 +63,21 @@ def test_galileo_acquisition(mixed):
     assert [k.prn for k in acquire(iq, AcqParams(fs=sz.fs, ms=20)).found()] == [5]
 
 
+def test_known_offset_from_gps(mixed):
+    """With few Galileo satellites the median offset is coarse; the offset of the
+    GPS search (same oscillator) replaces it and gives the true sat Dopplers."""
+    sz, iq = mixed
+    own = acquire(iq, gal.acq_params(sz.fs, ms=40))
+    assert not own.offset_reliable                     # only 2 satellites
+    res = acquire(iq, gal.acq_params(sz.fs, ms=40), offset_hz=sz.offset_hz(),
+                  offset_source="the GPS search")
+    assert res.offset_reliable and res.offset_hz == sz.offset_hz()
+    assert "taken over from the GPS search" in res.notes[0]
+    assert [k.prn for k in res.found()] == [11, 24]
+    for s in sz.sats[:2]:
+        assert res.channel(s.prn).sat_doppler == pytest.approx(s.doppler, abs=40)
+
+
 def test_cli_synth_and_acq(tmp_path, capsys):
     from gnsslab.cli import main
     path = str(tmp_path / "mix.bin")

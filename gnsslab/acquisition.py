@@ -367,11 +367,19 @@ def estimate_offset(channels: List[AcqChannel], max_sat_doppler: float):
     return offset, [k.prn for k in matching]
 
 
-def check_plausibility(res: AcqResult) -> None:
-    """Estimate the offset, compute satellite Dopplers and flag suspicious detections."""
+def check_plausibility(res: AcqResult, offset_hz: Optional[float] = None,
+                       offset_source: str = "") -> None:
+    """Estimate the offset, compute satellite Dopplers and flag suspicious detections.
+
+    offset_hz: known receiver frequency offset (e.g. from the GPS search of the
+    same recording – both systems share one oscillator). It replaces the
+    median estimate, which is coarse with few satellites."""
     p = res.params
-    offset, matching = estimate_offset(res.channels, p.max_sat_doppler)
     res.notes = []
+    if offset_hz is not None:
+        offset, matching = float(offset_hz), None
+    else:
+        offset, matching = estimate_offset(res.channels, p.max_sat_doppler)
     if offset is None:
         res.offset_hz = res.offset_ppm = None
         res.offset_reliable = False
@@ -379,8 +387,11 @@ def check_plausibility(res: AcqResult) -> None:
     res.offset_hz = offset
     # baseband offset = −ε·f_L1  ->  ε = −offset / f_L1
     res.offset_ppm = -offset / F_L1 * 1e6
-    res.offset_reliable = len(matching) >= 3
-    if not res.offset_reliable:
+    res.offset_reliable = matching is None or len(matching) >= 3
+    if matching is None:
+        res.notes.append(f"Frequency offset taken over{' from ' + offset_source if offset_source else ''} "
+                         "(same receiver oscillator).")
+    elif not res.offset_reliable:
         res.notes.append(
             f"Only {len(matching)} satellite(s) for the offset estimate – value uncertain.")
     if abs(res.offset_ppm) > p.max_ppm:
@@ -423,8 +434,11 @@ def load_window(path: str, fmt: str, fs: float, ms: int, skip_ms: float) -> tupl
 
 
 def acquire(iq: np.ndarray, par: AcqParams, start_sample: int = 0,
-            surface_prns: Sequence[int] = ()) -> AcqResult:
-    """Complete acquisition on a signal section (complex64, DC-free)."""
+            surface_prns: Sequence[int] = (), offset_hz: Optional[float] = None,
+            offset_source: str = "") -> AcqResult:
+    """Complete acquisition on a signal section (complex64, DC-free).
+
+    offset_hz: known receiver frequency offset (see check_plausibility)."""
     t0 = time.time()
     dopplers = par.dopplers()
     prns = list(par.prns)
@@ -437,7 +451,7 @@ def acquire(iq: np.ndarray, par: AcqParams, start_sample: int = 0,
         doppler_profile={p: raw["profile"][i] for i, p in enumerate(prns)},
         start_sample=start_sample, surfaces=raw["surfaces"],
     )
-    check_plausibility(res)
+    check_plausibility(res, offset_hz, offset_source)
     res.compute_time = time.time() - t0
     return res
 
@@ -490,7 +504,8 @@ def refine(res: AcqResult, iq: np.ndarray, ms: int) -> List[int]:
 
 def staged_search(path: str, fmt: str, par: AcqParams, skip_ms: float = 100,
                   refine_ms: int = 400, long_ms: int = 200, min_sats: int = 4,
-                  report=print) -> tuple:
+                  report=print, offset_hz: Optional[float] = None,
+                  offset_source: str = "") -> tuple:
     """Satellite search that integrates longer automatically if few are found.
 
     1. Fast search with par.ms (default 20 ms) and – if the crystal offset is
@@ -508,13 +523,14 @@ def staged_search(path: str, fmt: str, par: AcqParams, skip_ms: float = 100,
     iq = read_iq(path, fmt, start, ms_read * n, remove_dc=True)
     if iq.size < par.ms * n:
         raise ValueError("Recording too short for the satellite search")
-    res = acquire(iq, par, start_sample=start)
+    res = acquire(iq, par, start_sample=start, offset_hz=offset_hz, offset_source=offset_source)
     if refine_ms and iq.size >= refine_ms * n:
         refine(res, iq, refine_ms)
     if len(res.found()) < min_sats and long_ms and long_ms > par.ms and iq.size >= long_ms * n:
         report(f"  only {len(res.found())} satellite(s) with {par.ms} ms – searching again "
                f"with {long_ms} ms integration …")
-        res2 = acquire(iq, replace(par, ms=long_ms), start_sample=start)
+        res2 = acquire(iq, replace(par, ms=long_ms), start_sample=start, offset_hz=offset_hz,
+                       offset_source=offset_source)
         if refine_ms and refine_ms > long_ms and iq.size >= refine_ms * n:
             refine(res2, iq, refine_ms)
         if len(res2.found()) > len(res.found()):

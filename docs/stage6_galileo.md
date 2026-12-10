@@ -379,7 +379,13 @@ The selector *System* in the tab *2 · Satellite search* (GPS, Galileo or
 GPS + Galileo) applies to all step tabs; it is kept in the settings.
 
 - **Search.** Each system gets its own search on the same section of the
-  recording. Galileo uses at least 40 ms in whole 4 ms code periods and half
+  recording. GPS runs first; when its frequency offset rests on at least
+  3 satellites, the Galileo search takes it over (same receiver oscillator).
+  With only a few Galileo satellites the median of their Dopplers is a poor
+  estimate: on the recording below it came out at −2613 Hz instead of
+  +858 Hz. That moves the window of the refinement (offset ± 6 kHz) and can
+  reject true satellites as "sat Doppler out of range". `gnsslab track/nav/pos
+  --system both` does the same. Galileo uses at least 40 ms in whole 4 ms code periods and half
   the Doppler step. In the bar chart Galileo follows GPS (E01 … E36), the
   table names Galileo satellites E11 and so on. The correlation surface of a
   Galileo satellite spans 4092 chips (data and pilot added).
@@ -394,3 +400,16 @@ GPS + Galileo) applies to all step tabs; it is kept in the settings.
 - **Position.** Satellites from both systems, labelled E11 / 5. With both
   systems the GPS–Galileo time offset is estimated as in step 4 and shown
   below the position; sky view and residuals carry the same labels.
+
+### Real recording (60 s, 10 December 2026, 11:34 UTC)
+
+All four step tabs with *GPS + Galileo*, started from the position tab
+(search, tracking and navigation run automatically): 33 s in all.
+
+- Search: GPS 10, 12, 13, 15, 23, 25; Galileo E07, E08, E30, E32. E07 was
+  lost after 3 s (no secondary code sync, a weak or false detection).
+- Navigation: 5 GPS ephemerides (G15 incomplete), Galileo E08 and E30
+  29/29 pages, E32 16/17 (lost after 35 s), all three with an ephemeris.
+- Position from 5 GPS + 3 Galileo satellites: inside JO31jf (0.18 km from
+  the centre), spread 3.7/2.7/2.5 m east/north/up, PDOP 3.4,
+  GPS–Galileo bias +9.8 m, clock drift +0.425 ppm (Doppler +0.418 ppm).

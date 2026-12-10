@@ -268,6 +268,13 @@ def _gst_text(week_gst, tow_s) -> str:
     return text.replace(" GPS", " GST") if week is not None else text.replace(" (week", " GST (week")
 
 
+def _known_offset(results) -> dict:
+    """Frequency offset of an earlier GPS search of the same recording (≥ 3
+    satellites) for the Galileo search: both share the receiver oscillator."""
+    gps = next((r for r in results if r.params.system == "gps" and r.offset_reliable), None)
+    return {"offset_hz": gps.offset_hz, "offset_source": "the GPS search"} if gps else {}
+
+
 def _ms4(ms) -> int:
     """Round up to whole Galileo code periods (4 ms)."""
     return -(-int(ms) // 4) * 4
@@ -712,7 +719,7 @@ class AcqTab(QtWidgets.QWidget):
                 gal = par.system == "galileo"
                 message(f"Searching {'Galileo E01–E36' if gal else 'GPS PRN 1–32'}, Doppler "
                         f"±{par.doppler_max/1000:g} kHz, {par.ms} ms …")
-                res = acquire(iq, par, start_sample=start)
+                res = acquire(iq, par, start_sample=start, **_known_offset(results))
                 message(f"  done in {res.compute_time:.1f} s, found: "
                         f"{', '.join(_sat_text(par.system, k.prn) for k in res.found()) or 'none'}")
                 ref_ms = self.refine_ms(par.system)
@@ -958,7 +965,8 @@ class TrackTab(QtWidgets.QWidget):
                 results, iq = [], None
                 for sys_ in systems:
                     res, iq_s = staged_search(path, e["format"], acq_pars[sys_], skip_ms=skip,
-                                              refine_ms=refine_ms[sys_], report=message)
+                                              refine_ms=refine_ms[sys_], report=message,
+                                              **_known_offset(results))
                     message(f"  {SYSTEM_NAMES[sys_]}: found "
                             f"{', '.join(_sat_text(sys_, k.prn) for k in res.found()) or 'none'}")
                     results.append(res)

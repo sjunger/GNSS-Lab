@@ -394,11 +394,17 @@ def _acq_for_tracking(args) -> dict:
     else:
         par = AcqParams(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
                         doppler_center=_centre_offset(args))
+    shared = getattr(args, "_shared", None)
+    known = shared if shared is not None and par.system == "galileo" else {}
     try:
         res, _iq = staged_search(args.file, args.format, par, skip_ms=args.skip,
-                                 refine_ms=args.refine, long_ms=args.long_ms)
+                                 refine_ms=args.refine, long_ms=args.long_ms, **known)
     except ValueError as e:
         sys.exit(str(e))
+    if shared is not None and par.system == "gps" and res.offset_reliable:
+        shared.update(offset_hz=res.offset_hz, offset_source="the GPS search")
+    if known:
+        print(f"  frequency offset {known['offset_hz']:+.0f} Hz taken over from the GPS search")
     print(f"  found: {', '.join(_sat_name(res, k.prn).strip() for k in res.found()) or 'none'} "
           f"({res.compute_time:.1f} s)")
     return res.as_dict()
@@ -433,10 +439,11 @@ def _compute_tracks(args):
     if getattr(args, "system", "gps") == "both":
         if args.acq:
             sys.exit("--system both runs its own acquisitions – leave out --acq.")
-        tracks = []
+        tracks, shared = [], {}       # the GPS search hands its frequency offset to Galileo
         for system in ("gps", "galileo"):
             print(f"=== {'GPS' if system == 'gps' else 'Galileo'} ===")
-            t, par = _compute_tracks(argparse.Namespace(**{**vars(args), "system": system}))
+            t, par = _compute_tracks(argparse.Namespace(**{**vars(args), "system": system,
+                                                          "_shared": shared}))
             tracks += t
         return tracks, par
     from .tracking import TrackParams, starts_from_acq, track_all

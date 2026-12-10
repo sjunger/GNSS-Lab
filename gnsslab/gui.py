@@ -2176,14 +2176,12 @@ class MainWindow(QtWidgets.QMainWindow):
         lay.addWidget(split, 1)
         self.setCentralWidget(central)
 
-        # status bar with progress and copyright
+        # status bar with progress
         self.progress = QtWidgets.QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.setMaximumWidth(160)
         self.progress.hide()
         self.statusBar().addWidget(self.progress)
-        footer = QtWidgets.QLabel("Copyright Stefan Junger")
-        self.statusBar().addPermanentWidget(footer)
 
         self._menu()
         geo = self.settings.value("geometry")
@@ -2339,16 +2337,23 @@ class MainWindow(QtWidgets.QMainWindow):
         self.run_job("Generating test signal …", job, done, [])
 
     def about(self):
-        QtWidgets.QMessageBox.about(
-            self, "About GNSS-Lab",
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle("About GNSS-Lab")
+        box.setTextFormat(QtCore.Qt.RichText)
+        box.setText(
             f"<h3>GNSS-Lab {__version__}</h3>"
             "<p>GNSS software receiver (GPS L1 C/A, Galileo E1) for IQ recordings of the HackRF One – a "
             "learning project: satellite search, tracking, navigation message, "
             "position and live operation, stage by stage.</p>"
             "<p><b>Receive only.</b> Synthetic signals are generated as files only "
             "and must never be transmitted.</p>"
-            "<p>Copyright Stefan Junger<br>License: GNU General Public License v3.0 "
+            "<p>Copyright Stefan Junger<br>"
+            "<a href=\"https://j-lab.io/\">https://j-lab.io/</a><br>License: GNU General Public License v3.0 "
             "(GPL-3.0), see the file LICENSE.</p>")
+        for label in box.findChildren(QtWidgets.QLabel):
+            label.setOpenExternalLinks(True)        # the web link opens in the browser
+        self._about_box = box                       # kept for tests
+        box.open()
 
     def closeEvent(self, ev):
         self.record_tab.stop_recording()

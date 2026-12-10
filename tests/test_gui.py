@@ -211,6 +211,23 @@ def test_missing_recording_marked(app, tmp_path):
     w.close()
 
 
+def test_about_with_web_link_and_no_footer(app, tmp_path):
+    """No copyright in the status bar; About names the web site as a link."""
+    from PySide6 import QtCore, QtWidgets
+    from gnsslab.gui import MainWindow
+    settings = QtCore.QSettings(str(tmp_path / "a.ini"), QtCore.QSettings.IniFormat)
+    w = MainWindow(settings)
+    texts = [lb.text() for lb in w.statusBar().findChildren(QtWidgets.QLabel)]
+    assert not any("Copyright" in t for t in texts)
+    w.about()
+    box = w._about_box
+    assert 'href="https://j-lab.io/"' in box.text()
+    assert all(lb.openExternalLinks() for lb in box.findChildren(QtWidgets.QLabel)
+               if "j-lab.io" in lb.text())
+    box.close()
+    w.close()
+
+
 def test_bar_chart_ticks(app):
     from gnsslab import gui
     ticks, div = gui._bar_ticks(["gps", "galileo"])

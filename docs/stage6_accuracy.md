@@ -98,6 +98,13 @@ pseudoranges are enough to correct the position. The single-epoch solution
 needs four and pauses. After 60 s without a full epoch, or with fewer than
 three satellites, the filter stops.
 
+Bridging starts only once the filter has run for 20 s on full epochs. In a
+live test (10 December 2026) the first fix came from exactly four satellites;
+one was lost 7 s later, and the young filter, whose velocity was still
+unknown, drifted 441 m away within 60 s of bridging. The clock drift of such
+a fix is not stored as a start value either: only a summary with PDOP < 10
+and residuals below 50 m counts (`position.drift_usable`).
+
 ### First live test (window antenna, before the tuning above)
 
 Ten minutes with 4–5 satellites at 24–39 dB-Hz showed what goes wrong without

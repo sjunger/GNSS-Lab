@@ -73,6 +73,10 @@ class EstimatorParams:
     min_sats: int = 4                 # the innovation test never leaves fewer satellites
     bridge_sats: int = 3              # a running filter continues with this many
     bridge_s: float = 60.0            # … but at most this long after the last full epoch
+    # … and only once it has run this long on full epochs: a filter started from a
+    # single 4-satellite fix knows its velocity too poorly to carry on with 3
+    # (live test 10 December 2026: 441 m off after 60 s of bridging)
+    bridge_after_s: float = 20.0
     max_rate_residual: float = 5.0    # velocity LS outlier limit [m/s]
     reinit_m: float = 150.0           # filter ↔ snapshot distance that counts as divergence
     carrier_offset_hz: float = 0.0    # F_L1 − centre frequency of the recording
@@ -353,6 +357,7 @@ class Estimator:
         self.diverged = 0
         self.restarts = 0
         self.last_full: Optional[float] = None    # sample of the last epoch with ≥ 4 satellites
+        self.full_since: Optional[float] = None   # sample of the first full epoch of the filter
         self.lo_hz: Optional[float] = None         # estimated local-oscillator error [Hz]
         self._lo_n = 0
         self._prev: Dict[int, Tuple[float, float, float]] = {}   # prn: (sample, p, phase)
@@ -393,6 +398,8 @@ class Estimator:
     def can_bridge(self, s: float) -> bool:
         """True if a running filter may continue with only bridge_sats satellites at s."""
         return (self.par.solver == "ekf" and self.initialized and self.last_full is not None
+                and self.full_since is not None
+                and (self.last_full - self.full_since) / self.fs >= self.par.bridge_after_s
                 and (s - self.last_full) / self.fs <= self.par.bridge_s)
 
     def epoch(self, channels: Sequence[po.Channel], s: float, t_rx: float,
@@ -466,7 +473,7 @@ class Estimator:
             self.ekf.init(snapshot, snapshot.velocity, snapshot.drift_mps)
             self.initialized = True
             self.restarts += 1
-            self.last_full = s
+            self.last_full = self.full_since = s
             sol = po.Solution(**{**snapshot.__dict__, "kind": "ekf"})
             return sol, snapshot
         if len(smooth) >= 4:
@@ -487,6 +494,7 @@ class Estimator:
             self.ekf.init(snapshot, snapshot.velocity, snapshot.drift_mps)
             self.initialized = True
             self.restarts += 1
+            self.last_full = self.full_since = s
             sol = po.Solution(**{**snapshot.__dict__, "kind": "ekf"})
         sol.smoothed = any(m[1] for m in smooth.values())
         return sol, snapshot

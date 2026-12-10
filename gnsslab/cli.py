@@ -712,7 +712,7 @@ def cmd_pos(args):
         week = next((k.week + GST_WEEK_OFFSET for k in navc if k.week is not None), None)
     leap = iono["dt_ls"] if iono else None
     z = po.summary(sols, args.reference, week, leap, chans)
-    _store_drift(z.get("clock_drift_ppm"), args.file, args)
+    _store_drift(z.get("clock_drift_ppm"), args.file, args, z)
     print(f"{len(sols)} epochs solved at {args.interval:g} s intervals ({time.time() - t0:.2f} s), "
           f"solver {_solver_text(args)}\n")
     mixed = any(po.is_galileo(k.prn) for k in chans) and any(not po.is_galileo(k.prn)
@@ -879,11 +879,17 @@ def _drift_start() -> dict:
     return drift.start_offset()
 
 
-def _store_drift(ppm, path: str, args) -> None:
+def _store_drift(ppm, path: str, args, summary: Optional[dict] = None) -> None:
     """Remember the clock drift of this fix as start value for later searches
-    (gnsslab.drift); not for synthetic recordings and not with --no-stored-drift."""
+    (gnsslab.drift); not for synthetic recordings, not with --no-stored-drift and
+    not from a fix with weak geometry (summary given and not position.drift_usable)."""
     from . import drift
+    from . import position as po
     if getattr(args, "no_stored_drift", False) or ppm is None:
+        return
+    if summary is not None and not po.drift_usable(summary):
+        print(f"  clock drift {ppm:+.3f} ppm not stored: geometry too weak "
+              f"(PDOP {summary.get('dop', {}).get('pdop', float('inf')):.1f})")
         return
     if path != "live" and drift.is_synthetic(path):
         return
@@ -946,7 +952,7 @@ def cmd_live(args):
     if not zz:
         print("No position determined. " + (z["note"] or ""))
         return
-    _store_drift(zz.get("clock_drift_ppm"), args.file or "live", args)
+    _store_drift(zz.get("clock_drift_ppm"), args.file or "live", args, zz)
     sp = zz["spread_m"]
     print(f"First position after {z['first_fix_s']:.1f} s, {len(rx.solutions)} solutions "
           f"({_solver_text(args)})")

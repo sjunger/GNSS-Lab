@@ -205,12 +205,17 @@ def test_ekf_bridges_three_satellites():
     for k in range(5):
         sol, _ = est.epoch(chans, k * 1000.0, clock(k * 1000.0), corr)
         assert sol is not None
-    sol, snap = est.epoch(chans[:3], 5000.0, clock(5000.0), corr)
+    # a young filter (4 s of full epochs) does not bridge yet (live test 10 Dec 2026)
+    assert not est.can_bridge(5000.0)
+    for k in range(5, 21):
+        sol, _ = est.epoch(chans, k * 1000.0, clock(k * 1000.0), corr)
+    t = 21000.0
+    sol, snap = est.epoch(chans[:3], t, clock(t), corr)
     assert snap is None and sol is not None and len(sol.sats) == 3
     assert np.linalg.norm(sol.ecef - rx) < 5.0
     # after bridge_s without a full epoch the filter stops
-    assert est.can_bridge(5000.0 + 59e3) and not est.can_bridge(5000.0 + 61e3)
-    sol, _ = est.epoch(chans[:2], 6000.0, clock(6000.0), corr)
+    assert est.can_bridge(20000.0 + 59e3) and not est.can_bridge(20000.0 + 61e3)
+    sol, _ = est.epoch(chans[:2], t + 1000.0, clock(t + 1000.0), corr)
     assert sol is None
 
 

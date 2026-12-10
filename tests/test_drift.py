@@ -68,3 +68,22 @@ def test_cli_does_not_store_synthetic_drift(tmp_path, capsys):
     _store_drift(0.4, str(rec), args)
     assert drift.load()["origin"] == "rec.bin"
     assert "stored as start value" in capsys.readouterr().out
+
+
+
+def test_drift_not_stored_from_weak_geometry(tmp_path, capsys):
+    """Live test 10 December 2026: a 3-satellite fix (PDOP ∞) stored a wrong drift."""
+    import argparse
+    from gnsslab import gui
+    from gnsslab.cli import _store_drift
+    rec = tmp_path / "rec.bin"
+    rec.write_bytes(b"\0" * 8)
+    args = argparse.Namespace(no_stored_drift=False)
+    weak = {"clock_drift_ppm": 0.372, "dop": {"pdop": float("inf")}, "residuals_rms_m": 4.0}
+    _store_drift(0.372, str(rec), args, weak)
+    gui.store_drift(0.372, "live", weak)
+    assert drift.load() is None
+    assert "not stored: geometry too weak" in capsys.readouterr().out
+    good = dict(weak, dop={"pdop": 2.5})
+    _store_drift(0.349, str(rec), args, good)
+    assert drift.load()["drift_ppm"] == 0.349

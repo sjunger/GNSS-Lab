@@ -667,6 +667,16 @@ def summary(solutions: Sequence[Solution], reference: Optional[str] = REFERENCE_
     return z
 
 
+def drift_usable(z: Optional[dict]) -> bool:
+    """Is the clock drift of a summary good enough to be stored as start value?
+    Only with a sound geometry: an underdetermined fix (PDOP ∞) or a bridged
+    filter gives a drift that misleads the next search."""
+    if not z or z.get("clock_drift_ppm") is None:
+        return False
+    pdop = z.get("dop", {}).get("pdop", float("inf"))
+    return bool(np.isfinite(pdop) and pdop < 10 and z.get("residuals_rms_m", 1e9) < 50)
+
+
 def check(z: dict, reference: str = REFERENCE_LOCATOR) -> List[dict]:
     """Plausibility check against a known locator and limits."""
     sq = maidenhead_square(reference)

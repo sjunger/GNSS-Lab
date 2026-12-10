@@ -284,9 +284,13 @@ def take_over_drift(settings) -> None:
         settings.remove(f"receiver/{k}")
 
 
-def store_drift(ppm, path: Optional[str]) -> None:
-    """Remember the clock drift of a position fix (not of synthetic recordings)."""
+def store_drift(ppm, path: Optional[str], summary: Optional[dict] = None) -> None:
+    """Remember the clock drift of a position fix (not of synthetic recordings,
+    not of a fix with weak geometry – see position.drift_usable)."""
     from . import drift
+    from . import position as po
+    if summary is not None and not po.drift_usable(summary):
+        return
     if path == "live" or not drift.is_synthetic(path):
         drift.store(ppm, "live" if path == "live" else os.path.basename(path or ""))
 
@@ -1600,7 +1604,7 @@ class PosTab(QtWidgets.QWidget):
             (k.utc["dt_ls"] for k in nt.channels if _is_gal(k) and k.utc), None)
         self.summ = po.summary(self.solutions, ref, week, leap, chans) if self.solutions else None
         if self.summ and e:
-            store_drift(self.summ.get("clock_drift_ppm"), e["file"])
+            store_drift(self.summ.get("clock_drift_ppm"), e["file"], self.summ)
         self.notes = notes
         self.source = tt.source
         self.show_result()
@@ -1964,7 +1968,7 @@ class LiveTab(QtWidgets.QWidget):
                              f"{sp['east']:.1f}/{sp['north']:.1f}/{sp['up']:.1f} m")
                 if zz.get("clock_drift_ppm") is not None:
                     lines.append(f"Receiver clock drift {zz['clock_drift_ppm']:+.3f} ppm")
-                    store_drift(zz["clock_drift_ppm"], self._drift_origin)
+                    store_drift(zz["clock_drift_ppm"], self._drift_origin, zz)
                 for p in zz.get("checks", []):
                     color = _color("green") if p["ok"] else _color("red")
                     lines.append(f"<span style='color:{color}'>{'✓' if p['ok'] else '✗'}</span> "

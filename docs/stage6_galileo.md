@@ -13,7 +13,7 @@ Stage 6B is built in steps. Each step is tested on its own:
 | 2 | Tracking (BOC-aware DLL, pilot PLL, secondary code) | done |
 | 3 | I/NAV message (Viterbi, deinterleaving, CRC, ephemerides, GST) | done |
 | 4 | Common GPS + Galileo position (system time offset) | done |
-| 5 | Live operation and GUI | later |
+| 5 | Live operation and GUI | done |
 | 6 | Optional: OSNMA (authenticated navigation data) in the guard | later |
 
 ## The signal

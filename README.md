@@ -1,5 +1,11 @@
 # GNSS-Lab
 
+> **Experimental software.** GNSS-Lab is an experimental learning project,
+> not a finished product. Results – positions, times, jamming and spoofing
+> warnings, OSNMA authentication – can be wrong and must not be relied on for
+> navigation, timing or any safety-related purpose. Interfaces and file
+> formats may change at any time.
+
 A GNSS receiver in Python (GPS L1 C/A and, since stage 6B, Galileo E1),
 built step by step, that processes IQ data
 from a **HackRF One** – from the satellite search to your own position.

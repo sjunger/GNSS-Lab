@@ -395,7 +395,12 @@ def _acq_for_tracking(args) -> dict:
         par = AcqParams(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
                         doppler_center=_centre_offset(args))
     shared = getattr(args, "_shared", None)
-    known = shared if shared is not None and par.system == "galileo" else {}
+    # Galileo takes over the offset of the GPS search of the same recording (same
+    # oscillator); otherwise the stored clock drift of the last fix is the start value
+    known = shared if shared and par.system == "galileo" else {}
+    if not known and not getattr(args, "no_stored_drift", False):
+        from . import drift
+        known = drift.start_offset()
     try:
         res, _iq = staged_search(args.file, args.format, par, skip_ms=args.skip,
                                  refine_ms=args.refine, long_ms=args.long_ms, **known)
@@ -403,8 +408,12 @@ def _acq_for_tracking(args) -> dict:
         sys.exit(str(e))
     if shared is not None and par.system == "gps" and res.offset_reliable:
         shared.update(offset_hz=res.offset_hz, offset_source="the GPS search")
-    if known:
-        print(f"  frequency offset {known['offset_hz']:+.0f} Hz taken over from the GPS search")
+    if known and res.offset_hz == known["offset_hz"]:
+        print(f"  frequency offset {known['offset_hz']:+.0f} Hz taken over from "
+              f"{known['offset_source']}")
+    elif known:
+        print(f"  stored frequency offset {known['offset_hz']:+.0f} Hz does not fit the "
+              f"detections – estimated {res.offset_hz:+.0f} Hz from this search")
     print(f"  found: {', '.join(_sat_name(res, k.prn).strip() for k in res.found()) or 'none'} "
           f"({res.compute_time:.1f} s)")
     return res.as_dict()
@@ -702,6 +711,7 @@ def cmd_pos(args):
         week = next((k.week + GST_WEEK_OFFSET for k in navc if k.week is not None), None)
     leap = iono["dt_ls"] if iono else None
     z = po.summary(sols, args.reference, week, leap, chans)
+    _store_drift(z.get("clock_drift_ppm"), args.file, args)
     print(f"{len(sols)} epochs solved at {args.interval:g} s intervals ({time.time() - t0:.2f} s), "
           f"solver {_solver_text(args)}\n")
     mixed = any(po.is_galileo(k.prn) for k in chans) and any(not po.is_galileo(k.prn)
@@ -836,6 +846,24 @@ def _live_line(z: dict) -> str:
     return " | ".join(parts)
 
 
+def _drift_start() -> dict:
+    from . import drift
+    return drift.start_offset()
+
+
+def _store_drift(ppm, path: str, args) -> None:
+    """Remember the clock drift of this fix as start value for later searches
+    (gnsslab.drift); not for synthetic recordings and not with --no-stored-drift."""
+    from . import drift
+    if getattr(args, "no_stored_drift", False) or ppm is None:
+        return
+    if path != "live" and drift.is_synthetic(path):
+        return
+    if drift.store(ppm, "live" if path == "live" else os.path.basename(path)):
+        print(f"  clock drift {ppm:+.3f} ppm stored as start value for later searches "
+              f"({drift.default_path()})")
+
+
 def cmd_live(args):
     import threading
     from . import hackrf, live
@@ -865,7 +893,8 @@ def cmd_live(args):
                          wait_for_search=bool(args.file) and args.speed <= 0,
                          guard=not args.no_guard,
                          estimator=_estimator_params(args, _centre_offset(args)),
-                         systems=("gps", "galileo") if args.system == "both" else (args.system,))
+                         systems=("gps", "galileo") if args.system == "both" else (args.system,),
+                         offset_prior=None if args.no_stored_drift else (_drift_start() or None))
     print("Ephemeris cache: " + (cache or "off"))
     print("Ctrl+C stops.\n")
     rx = live.LiveReceiver(source, lp, message=lambda t: print("  " + t))
@@ -886,6 +915,7 @@ def cmd_live(args):
     if not zz:
         print("No position determined. " + (z["note"] or ""))
         return
+    _store_drift(zz.get("clock_drift_ppm"), args.file or "live", args)
     sp = zz["spread_m"]
     print(f"First position after {z['first_fix_s']:.1f} s, {len(rx.solutions)} solutions "
           f"({_solver_text(args)})")
@@ -1023,6 +1053,13 @@ def _tracking_options(p):
     p.add_argument("--long-ms", type=int, default=200, metavar="MS",
                    help="acquisition: with fewer than 4 detections retry with MS ms "
                         "(default 200, 0 = off)")
+    _drift_option(p)
+
+
+def _drift_option(p):
+    p.add_argument("--no-stored-drift", action="store_true",
+                   help="neither use nor store the receiver clock drift of the last "
+                        "position fix (start value of the frequency offset of the search)")
 
 
 def _hackrf_options(p):
@@ -1077,6 +1114,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cache", metavar="JSON",
                    help="ephemeris cache (default: cache folder; off for replay)")
     p.add_argument("--no-cache", action="store_true", help="do not use the cache")
+    _drift_option(p)
     p.add_argument("--status-every", type=float, default=1.0,
                    help="status line every … s (default 1)")
     p.add_argument("--json", metavar="FILE", help="save the solutions as JSON at the end")

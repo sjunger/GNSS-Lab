@@ -268,36 +268,33 @@ def _gst_text(week_gst, tow_s) -> str:
     return text.replace(" GPS", " GST") if week is not None else text.replace(" (week", " GST (week")
 
 
-def store_drift(settings, ppm, origin: str) -> None:
-    """Remember the receiver clock drift of a position fix [ppm] as start value
-    for later searches. Small changes of the same origin are not written again."""
-    if ppm is None or not np.isfinite(ppm):
-        return
-    old = settings.value("receiver/drift_ppm")
-    if old is not None and settings.value("receiver/drift_from") == origin \
-            and abs(float(old) - ppm) < 0.005:
-        return
-    settings.setValue("receiver/drift_ppm", float(ppm))
-    settings.setValue("receiver/drift_time", time.strftime("%Y-%m-%d %H:%M", time.localtime()))
-    settings.setValue("receiver/drift_from", origin)
-
-
-def stored_offset(settings) -> dict:
-    """Start value of the frequency offset from the last stored clock drift:
-    offset = −drift × f_L1 (as keyword arguments for acquire/staged_search)."""
+def take_over_drift(settings) -> None:
+    """The clock drift was kept in the GUI settings before it moved to the shared
+    file of gnsslab.drift (also used by the command line): move it once."""
+    from . import drift
     ppm = settings.value("receiver/drift_ppm")
-    if ppm is None or ppm == "":
-        return {}
-    try:
-        ppm = float(ppm)
-    except (TypeError, ValueError):
-        return {}
-    when = settings.value("receiver/drift_time", "")
-    origin = settings.value("receiver/drift_from", "")
-    text = f"the clock drift {ppm:+.3f} ppm of the position fix of {when}"
-    if origin:
-        text += f" ({origin})"
-    return {"offset_hz": -ppm * 1e-6 * F_L1, "offset_source": text, "offset_prior": True}
+    if ppm in (None, ""):
+        return
+    if drift.load() is None:
+        try:
+            drift.store(float(ppm), str(settings.value("receiver/drift_from", "")))
+        except (TypeError, ValueError):
+            pass
+    for k in ("drift_ppm", "drift_time", "drift_from"):
+        settings.remove(f"receiver/{k}")
+
+
+def store_drift(ppm, path: Optional[str]) -> None:
+    """Remember the clock drift of a position fix (not of synthetic recordings)."""
+    from . import drift
+    if path == "live" or not drift.is_synthetic(path):
+        drift.store(ppm, "live" if path == "live" else os.path.basename(path or ""))
+
+
+def stored_offset() -> dict:
+    """Start value of the frequency offset from the stored clock drift."""
+    from . import drift
+    return drift.start_offset()
 
 
 def _known_offset(results, prior: Optional[dict] = None) -> dict:
@@ -774,7 +771,7 @@ class AcqTab(QtWidgets.QWidget):
         systems = self.systems()
         pars = [self.params(e, s) for s in systems]
         skip = self.skip.value()
-        prior = stored_offset(self.main.settings)
+        prior = stored_offset()
 
         def job(message):
             n = samples_per_ms(e["fs"])
@@ -1018,7 +1015,7 @@ class TrackTab(QtWidgets.QWidget):
         acq_pars = {sys_: acq_tab.params(e, sys_) for sys_ in systems}
         refine_ms = {sys_: acq_tab.refine_ms(sys_) for sys_ in systems}
         skip = acq_tab.skip.value()
-        prior = stored_offset(self.main.settings)
+        prior = stored_offset()
         path = e["file"]
         if acq is not None and (acq.get("_file") != path
                                 or tuple(acq.get("_systems", ())) != tuple(systems)):
@@ -1603,8 +1600,7 @@ class PosTab(QtWidgets.QWidget):
             (k.utc["dt_ls"] for k in nt.channels if _is_gal(k) and k.utc), None)
         self.summ = po.summary(self.solutions, ref, week, leap, chans) if self.solutions else None
         if self.summ and e:
-            store_drift(self.main.settings, self.summ.get("clock_drift_ppm"),
-                        os.path.basename(e["file"]))
+            store_drift(self.summ.get("clock_drift_ppm"), e["file"])
         self.notes = notes
         self.source = tt.source
         self.show_result()
@@ -1727,6 +1723,7 @@ class LiveTab(QtWidgets.QWidget):
         super().__init__()
         self.main = main
         self.worker = None
+        self._drift_origin = "live"
         settings = main.settings
         lay = QtWidgets.QVBoxLayout(self)
         head = QtWidgets.QHBoxLayout()
@@ -1862,9 +1859,10 @@ class LiveTab(QtWidgets.QWidget):
                              wait_for_search=kind == 2,
                              guard=self.guard_on.isChecked(),
                              systems=self.SYSTEMS[self.systems.currentIndex()][1],
-                             offset_prior=stored_offset(m.settings) or None,
+                             offset_prior=stored_offset() or None,
                              estimator=m.pos_tab.estimator_params(
                                  F_L1 - e["fc"] if kind and e else 0.0))
+        self._drift_origin = "live" if kind == 0 else e["file"]
         self.worker = LiveWorker(live.LiveReceiver(source, lp), self)
         self.worker.state.connect(self.show_state)
         self.worker.finished.connect(self._finished)
@@ -1966,7 +1964,7 @@ class LiveTab(QtWidgets.QWidget):
                              f"{sp['east']:.1f}/{sp['north']:.1f}/{sp['up']:.1f} m")
                 if zz.get("clock_drift_ppm") is not None:
                     lines.append(f"Receiver clock drift {zz['clock_drift_ppm']:+.3f} ppm")
-                    store_drift(self.main.settings, zz["clock_drift_ppm"], "live")
+                    store_drift(zz["clock_drift_ppm"], self._drift_origin)
                 for p in zz.get("checks", []):
                     color = _color("green") if p["ok"] else _color("red")
                     lines.append(f"<span style='color:{color}'>{'✓' if p['ok'] else '✗'}</span> "
@@ -2123,6 +2121,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setWindowTitle(f"GNSS-Lab {__version__} – GNSS software receiver (GPS, Galileo)")
         self.setWindowIcon(icon())
         self.settings = settings or _settings()
+        take_over_drift(self.settings)
         self.acq_dict = None
         self.workers = []
 

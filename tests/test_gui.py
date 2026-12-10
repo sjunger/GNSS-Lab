@@ -226,25 +226,41 @@ def test_bar_chart_ticks(app):
 
 def test_drift_stored_as_start_value(app, tmp_path):
     from PySide6 import QtCore
-    from gnsslab import gui
+    from gnsslab import drift, gui
     from gnsslab.constants import F_L1
-    s = QtCore.QSettings(str(tmp_path / "d.ini"), QtCore.QSettings.IniFormat)
-    assert gui.stored_offset(s) == {}
-    gui.store_drift(s, 0.351, "live")
-    k = gui.stored_offset(s)
+    assert gui.stored_offset() == {}
+    gui.store_drift(0.351, "live")
+    k = gui.stored_offset()
     assert k["offset_hz"] == pytest.approx(-0.351e-6 * F_L1) and k["offset_prior"]
     assert "+0.351 ppm" in k["offset_source"] and "(live)" in k["offset_source"]
-    gui.store_drift(s, 0.353, "live")                 # small change: not written
-    assert float(s.value("receiver/drift_ppm")) == pytest.approx(0.351)
-    gui.store_drift(s, 0.42, "rec.bin")
-    assert float(s.value("receiver/drift_ppm")) == pytest.approx(0.42)
-    gui.store_drift(s, None, "x")
-    assert s.value("receiver/drift_from") == "rec.bin"
+    rec = tmp_path / "rec.bin"
+    rec.write_bytes(b"\0" * 8)
+    gui.store_drift(0.42, str(rec))
+    assert drift.load()["origin"] == "rec.bin"
+    (tmp_path / "syn.bin.json").write_text("{}")           # synthetic: not stored
+    gui.store_drift(1.0, str(tmp_path / "syn.bin"))
+    assert drift.load()["drift_ppm"] == pytest.approx(0.42)
     # Galileo prefers the GPS search of the same recording, GPS takes the start value
     gps = type("R", (), {"params": type("P", (), {"system": "gps"}), "offset_reliable": True,
                          "offset_hz": 700.0})
     assert gui._known_offset([], k) == k
     assert gui._known_offset([gps], k) == {"offset_hz": 700.0, "offset_source": "the GPS search"}
+
+
+def test_drift_moved_from_gui_settings(app, tmp_path):
+    """Before the shared file the GUI kept the drift in its settings."""
+    from PySide6 import QtCore
+    from gnsslab import drift
+    from gnsslab.gui import MainWindow
+    s = QtCore.QSettings(str(tmp_path / "old.ini"), QtCore.QSettings.IniFormat)
+    s.setValue("receiver/drift_ppm", 0.356)
+    s.setValue("receiver/drift_time", "2026-12-10 16:56")
+    s.setValue("receiver/drift_from", "rec.bin")
+    w = MainWindow(s)
+    d = drift.load()
+    assert d["drift_ppm"] == pytest.approx(0.356) and d["origin"] == "rec.bin"
+    assert not any(k.startswith("receiver/") for k in s.allKeys())
+    w.close()
 
 
 def test_gui_steps_gps_and_galileo(app, tmp_path):

@@ -17,6 +17,11 @@ been given yet).
 > **Receive only.** The synthetic signal generator writes files only.
 > Generated GPS signals must never be transmitted.
 
+**Manual:** [docs/GNSS-Lab-Manual.pdf](docs/GNSS-Lab-Manual.pdf) – user manual
+(PDF, 15 pages) with installation, quick start, all tabs of the user interface
+with screenshots, command line reference, live operation, guard, OSNMA and
+troubleshooting.
+
 ## Status
 
 | Stage | Content | Status | Command |
@@ -161,9 +166,9 @@ gnsslab/
   desktop.py       desktop icons for macOS, Linux, Windows
   resources/       app icon (PNG, ICO, ICNS), Galileo E1 code tables
 install.sh / install.bat, start.sh / start.bat
-tools/             helper scripts (e.g. generate the icon)
+tools/             helper scripts (icon, PDF manual: manual_screenshots.py, make_manual.py)
 tests/             pytest tests (synthetic data)
-docs/              documentation per stage
+docs/              documentation per stage, user manual (GNSS-Lab-Manual.pdf)
 reference/         original script gps_acq.py (starting point)
 ```
 
@@ -185,6 +190,17 @@ end to end, including the time mark against the generator. For the position
 the generator creates orbit-consistent signals for a freely chosen receiver
 location; the solution must hit this location within a few metres. The guard
 is checked with synthetic jammers and spoofers (files only).
+
+## Rebuilding the manual
+
+The PDF is generated with Qt from `tools/make_manual.py`; the screenshots
+come from the user interface running invisibly on a synthetic recording:
+
+```bash
+gnsslab synth demo.bin --locator JO31jf --duration 45 --count 8 --seed 2
+.venv/bin/python tools/manual_screenshots.py demo.bin shots
+.venv/bin/python tools/make_manual.py shots          # writes docs/GNSS-Lab-Manual.pdf
+```
 
 ## License
 

@@ -1,0 +1,489 @@
+"""Build the PDF manual docs/GNSS-Lab-Manual.pdf.
+
+The manual is written as HTML and printed to PDF with Qt (QTextDocument and
+QPdfWriter) – no extra package is needed. Screenshots of the user interface
+come from tools/manual_screenshots.py:
+
+    gnsslab synth demo.bin --locator JO31jf --duration 45 --count 8 --seed 2
+    python tools/manual_screenshots.py demo.bin shots
+    python tools/make_manual.py shots [docs/GNSS-Lab-Manual.pdf]
+"""
+
+import datetime
+import html
+import os
+import sys
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from gnsslab import __version__  # noqa: E402
+
+BLUE = "#1f4e79"
+CSS = f"""
+body {{ font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; font-size: 10pt;
+       color: #222; }}
+h1 {{ font-size: 20pt; color: {BLUE}; margin-top: 0; }}
+h2 {{ font-size: 14pt; color: {BLUE}; margin-top: 14pt; }}
+h3 {{ font-size: 11.5pt; color: {BLUE}; margin-top: 10pt; }}
+p {{ margin-top: 3pt; margin-bottom: 5pt; }}
+code, pre {{ font-family: Menlo, 'DejaVu Sans Mono', Consolas, monospace; font-size: 8.5pt; }}
+pre {{ background-color: #f3f5f7; }}
+table.t {{ border-collapse: collapse; margin-top: 4pt; margin-bottom: 8pt; }}
+table.t td, table.t th {{ border: 1px solid #b8c4d0; padding: 3px 5px; vertical-align: top; }}
+table.t th {{ background-color: #e4ecf4; text-align: left; }}
+.note {{ background-color: #fff4e0; }}
+.warn {{ background-color: #fde8e8; }}
+.small {{ font-size: 8.5pt; color: #555; }}
+"""
+
+
+def esc(s: str) -> str:
+    return html.escape(s, quote=False)
+
+
+def table(head, rows, widths=None) -> str:
+    w = widths or [None] * len(head)
+    out = ['<table class="t" width="100%" cellspacing="0" cellpadding="3">', "<tr>"]
+    for h, x in zip(head, w):
+        out.append(f'<th{f" width={chr(34)}{x}%{chr(34)}" if x else ""}>{h}</th>')
+    out.append("</tr>")
+    for r in rows:
+        out.append("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>")
+    out.append("</table>")
+    return "".join(out)
+
+
+def box(text: str, kind: str = "note") -> str:
+    return (f'<table class="t {kind}" width="100%" cellspacing="0" cellpadding="6">'
+            f"<tr><td>{text}</td></tr></table>")
+
+
+def pre(text: str) -> str:
+    return f"<pre>{esc(text.strip())}</pre>"
+
+
+def c(text: str) -> str:
+    return f"<code>{esc(text)}</code>"
+
+
+PAGE = '<p style="page-break-before: always;"></p>'
+
+
+TEXT_W = 490          # width of the text column [pt] (A4 minus 2 × 18 mm)
+
+
+def figure(shots: str, name: str, caption: str, width: int = TEXT_W) -> str:
+    path = os.path.join(shots, name)
+    if not os.path.exists(path):
+        return f'<p class="small">[screenshot {esc(name)} missing]</p>'
+    return (f'<p align="center"><img src="shot:{name}" width="{width}"></p>'
+            f'<p class="small" align="center">{caption}</p>')
+
+
+def content(shots: str) -> str:
+    today = datetime.date.today().strftime("%d %B %Y")
+    s = []
+    a = s.append
+
+    # ---------------------------------------------------------------- title
+    a(f"""
+<p>&nbsp;</p><p>&nbsp;</p>
+<h1 align="center" style="font-size: 30pt;">GNSS-Lab</h1>
+<p align="center" style="font-size: 15pt; color: {BLUE};">User manual</p>
+<p align="center">GNSS software receiver for HackRF One IQ data<br>
+GPS L1 C/A · Galileo E1 · live operation · jamming and spoofing guard · OSNMA</p>
+<p align="center" class="small">Version {__version__} · {today}</p>
+<p>&nbsp;</p>
+""")
+    a(box("<b>Experimental software.</b> GNSS-Lab is an experimental learning project, "
+          "not a finished product. Results – positions, times, jamming and spoofing "
+          "warnings, OSNMA authentication – can be wrong and must not be relied on for "
+          "navigation, timing or any safety-related purpose. Interfaces and file formats "
+          "may change at any time.", "warn"))
+    a("<p></p>")
+    a(box("<b>Receive only.</b> GNSS-Lab only receives. The HackRF is used exclusively "
+          f"with {c('hackrf_transfer -r')}. Synthetic GNSS, jamming and spoofing signals "
+          "are written to files only and must <b>never</b> be transmitted – transmitting "
+          "on GNSS frequencies is illegal and endangers others.", "warn"))
+    a(f"""<p>&nbsp;</p>
+<p align="center" class="small">Copyright Stefan Junger · <a href="https://j-lab.io/">https://j-lab.io/</a><br>
+License: GNU General Public License v3.0 or later (GPL-3.0-or-later)<br>
+Source code: <a href="https://github.com/sjunger/GNSS-Lab">https://github.com/sjunger/GNSS-Lab</a></p>
+""")
+
+    # ---------------------------------------------------------------- contents
+    a(PAGE + "<h2>Contents</h2><ol>"
+      "<li>Introduction</li><li>Requirements</li><li>Installation and start</li>"
+      "<li>Quick start</li><li>The user interface</li><li>Command line</li>"
+      "<li>Live operation</li><li>Guard against jamming and spoofing</li>"
+      "<li>Galileo and OSNMA</li><li>Files and folders</li><li>Troubleshooting</li>"
+      "<li>Further reading and licence</li></ol>")
+
+    # ---------------------------------------------------------------- 1
+    a("<h2>1 Introduction</h2>")
+    a("<p>GNSS-Lab is a GNSS receiver written in Python. It processes raw IQ samples "
+      "recorded with a <b>HackRF One</b> – from the search for satellites to your own "
+      "position – and it does so step by step: every stage of a satellite receiver is "
+      "its own module that can be run, visualised and checked on its own. Synthetic "
+      "test signals with known content allow every stage to be tested without any "
+      "hardware.</p>")
+    a(table(["Stage", "What happens", "Command"], [
+        ["–", "Record with the HackRF, check level and spectrum", c("record") + ", " + c("info")],
+        ["1", "Acquisition: which satellites are there, Doppler, code phase", c("acq")],
+        ["2", "Tracking: follow code and carrier (DLL, FLL/PLL), bits, C/N0", c("track")],
+        ["3", "Navigation message: time, ephemeris, clock correction", c("nav")],
+        ["4", "Position: pseudoranges, corrections, DOP, Maidenhead locator", c("pos")],
+        ["5", "Live operation: continuous processing, a position every second", c("live")],
+        ["6A", "Guard against jamming and spoofing", c("guard")],
+        ["6B", "Galileo E1 incl. OSNMA authentication", c("--system galileo|both")],
+        ["6C", "Accuracy: Doppler velocity, carrier smoothing, Kalman filter", c("--solver")],
+    ], [10, 60, 30]))
+    a("<p>All functions are available in a graphical user interface (six tabs, one per "
+      "stage) and on the command line (" + c("gnsslab") + ").</p>")
+
+    # ---------------------------------------------------------------- 2
+    a(PAGE + "<h2>2 Requirements</h2>")
+    a(table(["Item", "Notes"], [
+        ["HackRF One", "with current firmware; a PortaPack must be in HackRF mode. "
+                       "A TCXO (e.g. of the PortaPack, ±0.5…2 ppm) keeps the frequency "
+                       "offset small."],
+        ["GNSS antenna", "active L1 antenna, supplied with 3.3 V by the HackRF (bias tee, "
+                         "on by default). Give it the clearest possible view of the sky – "
+                         "a window sill often sees only 3–5 satellites."],
+        ["Computer", "macOS or Linux (Windows works but is less tested); "
+                     "one CPU core per satellite channel helps."],
+        ["Python", "3.9 or newer"],
+        ["hackrf tools", c("hackrf_transfer") + " (macOS: " + c("brew install hackrf") +
+         ", Debian/Ubuntu: " + c("sudo apt install hackrf") + ")"],
+        ["Disk space", "4 MS/s × 2 bytes = 8 MB per second: 480 MB per minute of recording"],
+    ], [22, 78]))
+    a("<p>Without a HackRF everything except recording and live reception works with "
+      "synthetic recordings (" + c("gnsslab synth") + ", <i>File → Generate test signal</i>).</p>")
+
+    # ---------------------------------------------------------------- 3
+    a("<h2>3 Installation and start</h2>")
+    a("<p>Download or clone the source code from GitHub, then run the install script in "
+      "the project folder. It creates a virtual environment " + c(".venv") + ", installs "
+      "the packages (NumPy, SciPy, matplotlib, PySide6, pyqtgraph) and puts a "
+      "<b>GNSS-Lab</b> icon on the desktop.</p>")
+    a(pre("git clone https://github.com/sjunger/GNSS-Lab.git\ncd GNSS-Lab\n./install.sh"))
+    a(table(["System", "Get Python", "Install", "Start"], [
+        ["macOS", c("brew install python") + " or python.org", c("./install.sh"),
+         "icon <i>GNSS-Lab</i> or " + c("./start.sh")],
+        ["Linux", c("sudo apt install python3 python3-venv"), c("./install.sh"),
+         "icon <i>GNSS-Lab</i> or " + c("./start.sh")],
+        ["Windows", "python.org (tick “Add python.exe to PATH”)", c("install.bat"),
+         "icon <i>GNSS-Lab</i> or " + c("start.bat")],
+    ], [14, 36, 18, 32]))
+    a("<p>Options of " + c("install.sh") + ": " + c("--no-gui") + " (command line only), " +
+      c("--no-desktop") + " (no icon). Remove the icons with " +
+      c(".venv/bin/python -m gnsslab.desktop --remove") + ". On Linux, if Qt reports a "
+      "problem with the platform plugin “xcb”, install " +
+      c("libxcb-cursor0 libxkbcommon-x11-0") + ".</p>")
+    a("<p>The command line is available as " + c(".venv/bin/gnsslab") + " (or "
+      + c("gnsslab") + " after activating the environment with "
+      + c("source .venv/bin/activate") + "). Every command explains its options with "
+      + c("--help") + ".</p>")
+
+    # ---------------------------------------------------------------- 4
+    a(PAGE + "<h2>4 Quick start</h2>")
+    a("<h3>Without hardware</h3>")
+    a("<ol><li>Start GNSS-Lab and choose <i>File → Generate test signal</i>. For a "
+      "position choose a duration of at least 40 s.</li>"
+      "<li>Go through the tabs from left to right and press the start button in each: "
+      "<i>Satellite search</i>, <i>Tracking</i>, <i>Navigation</i>, <i>Position</i>.</li>"
+      "<li>Each tab compares its result with the known content of the test signal.</li></ol>")
+    a("<h3>With the HackRF</h3>")
+    a("<ol><li>Connect antenna and HackRF, put the antenna outside or at a window "
+      "with open sky.</li>"
+      "<li>Tab <i>1 · Recording</i>: duration 60 s, <i>Start recording</i>. Afterwards "
+      "the level should be around −35 … −15 dBFS.</li>"
+      "<li>Tabs 2 to 5 as above. The first position needs ephemerides, which take "
+      "about 30 s to arrive – hence a recording of at least 40 s.</li>"
+      "<li>Or go directly to tab <i>6 · Live</i>, source <i>HackRF</i>, and press "
+      "<i>Start</i>: positions appear after about 30–60 s.</li></ol>")
+    a("<p>The same on the command line:</p>")
+    a(pre("""gnsslab record gps_l1_60s.bin --duration 60   # receive only
+gnsslab info gps_l1_60s.bin --plot              # level and spectrum
+gnsslab acq  gps_l1_60s.bin --plot              # satellite search
+gnsslab pos  gps_l1_60s.bin --system both       # GPS + Galileo position
+gnsslab live --system both                      # live with the HackRF"""))
+
+    # ---------------------------------------------------------------- 5
+    a(PAGE + "<h2>5 The user interface</h2>")
+    a("<p>The window has a row with the recording (file, format, sample rate, centre "
+      "frequency) at the top, six tabs below and a log at the bottom. Plots can be "
+      "enlarged by double-clicking. The program remembers its settings and the last "
+      "file. A missing file is marked red. Menu <i>File</i>: open a recording, "
+      "generate a test signal; menu <i>Help</i>: <i>About GNSS-Lab</i>.</p>")
+    a("<h3>Tab 1 · Recording</h3>")
+    a("<p>Records with the HackRF (duration, LNA and VGA gain, RF amplifier, antenna "
+      "power) and checks a recording: level in dBFS, clipping, DC offset, spectrum. "
+      "A good level for GNSS is −35 … −15 dBFS; a narrow peak in the spectrum can "
+      "be an interferer.</p>")
+    a(figure(shots, "tab1_recording.png", "Tab 1: level and spectrum of a recording"))
+    a(PAGE + "<h3>Tab 2 · Satellite search</h3>")
+    a("<p>Searches all PRNs (GPS 1–32, Galileo E1–E36) over code phase and Doppler. "
+      "Bar chart of the peak ratio per satellite, table with Doppler, code phase and "
+      "C/N0, and the correlation surface of the selected satellite. The frequency "
+      "offset of the receiver is estimated from the detections – or taken over from "
+      "the clock drift of an earlier position fix.</p>")
+    a(figure(shots, "tab2_search.png", "Tab 2: satellite search"))
+    a(PAGE + "<h3>Tab 3 · Tracking</h3>")
+    a("<p>Follows every satellite found with code and carrier loops. Overview of all "
+      "channels (C/N0, Doppler, lock) and a detail view per channel: prompt correlator "
+      "(bits), early/late, carrier phase.</p>")
+    a(figure(shots, "tab3_tracking.png", "Tab 3: tracking"))
+    a(PAGE + "<h3>Tab 4 · Navigation</h3>")
+    a("<p>Decodes the navigation message: GPS subframes with parity, Galileo I/NAV pages "
+      "with CRC; time of week, week number, ephemeris and clock correction per "
+      "satellite.</p>")
+    a(figure(shots, "tab4_navigation.png", "Tab 4: navigation message"))
+    a(PAGE + "<h3>Tab 5 · Position</h3>")
+    a("<p>Computes positions over the recording: latitude, longitude, height, "
+      "Maidenhead locator, DOP, sky view, residuals, velocity, receiver clock and a "
+      "plausibility check against the reference locator (setting <i>reference</i>). "
+      "Solver: Kalman filter with carrier smoothing (default) or single epochs.</p>")
+    a(figure(shots, "tab5_position.png", "Tab 5: position"))
+    a(PAGE + "<h3>Tab 6 · Live</h3>")
+    a("<p>Continuous reception from the HackRF – or replay of a recording – with "
+      "channel list, sky view and a position every second. Systems: GPS, Galileo or "
+      "both. The guard shows its traffic light and the table of all checks "
+      "(chapter 8). Optionally the raw data are captured to a file.</p>")
+    a(figure(shots, "tab6_live.png", "Tab 6: live operation (replay of a synthetic recording)"))
+
+    # ---------------------------------------------------------------- 6
+    a(PAGE + "<h2>6 Command line</h2>")
+    a("<p>" + c("gnsslab COMMAND [options] FILE") + " – the most important options per "
+      "command; " + c("gnsslab COMMAND --help") + " lists all of them. Common to the "
+      "processing commands: " + c("--fs") + " (sample rate, default 4e6), " + c("--format") +
+      " (int8 for the HackRF, uint8, int16, float32), " + c("--fc") + " (centre "
+      "frequency, default 1575.42 MHz), " + c("--system gps|galileo|both") + ".</p>")
+    cmds = [
+        ("record FILE", "record with the HackRF (receive only)",
+         "--duration, --lna, --vga, --amp, --no-antenna-power, --overwrite"),
+        ("info FILE", "level, clipping, DC and spectrum", "--plot, --save PNG, --section"),
+        ("synth FILE", "synthetic recording (file only)",
+         "--duration, --locator, --count, --galileo N, --sat, --jammer, --spoofer, --seed"),
+        ("acq FILE", "stage 1: satellite search",
+         "--ms, --doppler, --refine MS, --prn, --json, --plot, --surface PRN"),
+        ("track FILE", "stage 2: tracking",
+         "--acq JSON, --prn, --duration, --bn-pll, --npz FILE, --plot, --channel PRN"),
+        ("trackplot NPZ", "show saved tracking results", "--channel PRN"),
+        ("nav FILE", "stage 3: navigation message (Galileo with OSNMA)",
+         "--tracks NPZ, --json, --plot, --no-osnma, --osnma-dir DIR"),
+        ("pos FILE", "stage 4: position",
+         "--solver ekf|ls, --no-smoothing, --dynamics, --isb, --reference, --plot"),
+        ("live", "stage 5: live operation or replay",
+         "--file, --speed, --capture BIN, --duration, --system, --no-guard, --no-osnma"),
+        ("guard FILE", "stage 6A: check a recording for jamming and spoofing",
+         "--start-time, --reference, --cache, --save PNG, --json"),
+    ]
+    a(table(["Command", "Purpose", "Important options"],
+            [[c(x), esc(y), c(z)] for x, y, z in cmds], [20, 32, 48]))
+    a("<h3>Examples</h3>")
+    a(pre("""gnsslab acq rec.bin --refine 400 --json acq.json
+gnsslab track rec.bin --acq acq.json --npz tracks.npz
+gnsslab nav rec.bin --tracks tracks.npz --system galileo
+gnsslab pos rec.bin --system both --plot
+gnsslab live --file rec.bin --speed 0 --system both
+# test scenarios – files only, never transmit
+gnsslab synth jam.bin --locator JO31jf --fs 2M --duration 20 \\
+    --jammer cw:25:200k:12
+gnsslab synth spoof.bin --locator JO31jf --fs 2M --duration 20 \\
+    --spoofer JO31nr:0:48:60
+gnsslab guard spoof.bin --fs 2M"""))
+
+    # ---------------------------------------------------------------- 7
+    a("<h2>7 Live operation</h2>")
+    a("<p>" + c("gnsslab live") + " (or tab 6) reads the HackRF continuously through "
+      + c("hackrf_transfer -r -") + " and processes the samples as they come in: "
+      "satellite searches alternate between the systems, every satellite found gets "
+      "a tracking channel, the navigation data are collected, and once four satellites "
+      "have time and ephemeris a position is computed every second.</p>")
+    a(table(["Feature", "Description"], [
+        ["Ephemeris cache", "ephemerides of earlier runs (used ±2 h around their "
+                            "reference time) allow a position before new ones have "
+                            "arrived; stored in the cache folder"],
+        ["Stored clock drift", "the receiver clock drift of the last good fix gives the "
+                               "frequency offset for the next search; only fixes with PDOP "
+                               "&lt; 10 are stored; " + c("--no-stored-drift") + " switches it off"],
+        ["Replay", c("--file REC") + " instead of the HackRF; " + c("--speed 0") +
+         " as fast as possible"],
+        ["Capture", c("--capture BIN") + " writes the raw data at the same time"],
+        ["Status line", "level, compute load, channels (* = used), position, PDOP, UTC, "
+                        "speed, guard"],
+        ["Bridging", "after 20 s of full epochs the Kalman filter continues for up to "
+                     "60 s with three satellites"],
+    ], [22, 78]))
+    a(box("A first position needs about 30 s of navigation data per satellite. With a "
+          "poor view of the sky (few satellites, C/N0 below 30 dB-Hz) it can take several "
+          "minutes, and the position is less accurate (PDOP above 5)."))
+
+    # ---------------------------------------------------------------- 8
+    a(PAGE + "<h2>8 Guard against jamming and spoofing</h2>")
+    a("<p>The guard assesses continuously whether what is received fits genuine "
+      "satellite signals. Each check is <i>normal</i>, <i>suspicious</i> or "
+      "<i>alarm</i>; the traffic light shows the worst. No single check proves an "
+      "attack – shadowing lowers C/N0, multipath shifts the position. Only several "
+      "suspicious checks together form a picture.</p>")
+    a(table(["Check", "What it looks at"], [
+        ["Level", "total power rises (broadband jammer)"],
+        ["Spectrum", "a new narrow line (continuous-wave interferer)"],
+        ["Common C/N0", "C/N0 of all satellites drops at the same time"],
+        ["Satellite losses", "several satellites lost within a short time"],
+        ["Double peaks", "second correlation peak of the same PRN"],
+        ["C/N0 pattern", "signals too strong or all equally strong (one transmitter)"],
+        ["Distance to reference", "position far from the reference locator"],
+        ["Position jump", "position jumps (limit grows with PDOP)"],
+        ["Receiver clock", "jump in the receiver clock error"],
+        ["Doppler/orbit", "Dopplers do not fit position and orbits"],
+        ["Time/computer clock", "GNSS time deviates from the computer clock"],
+        ["Ephemeris", "received ephemeris contradicts the cache or no real orbit"],
+        ["OSNMA", "Galileo TESLA key, root key signature or tags do not check out"],
+    ], [26, 74]))
+    a("<p>" + c("gnsslab guard FILE") + " checks a recording afterwards and prints the "
+      "table; " + c("--start-time") + " enables the time check for recordings whose "
+      "start time is not in the file name.</p>")
+
+    # ---------------------------------------------------------------- 9
+    a(PAGE + "<h2>9 Galileo and OSNMA</h2>")
+    a("<p>With " + c("--system galileo") + " or " + c("both") + " (tab 6: <i>Systems</i>) "
+      "GNSS-Lab also receives Galileo E1: acquisition with the BOC(1,1) codes, tracking "
+      "on the pilot, I/NAV message with Viterbi decoding and CRC, and a common position "
+      "with a GPS–Galileo receiver bias.</p>")
+    a("<p><b>OSNMA</b> (Open Service Navigation Message Authentication) lets the receiver "
+      "check that ephemeris and clock really come from the Galileo system. GNSS-Lab "
+      "collects the 40 OSNMA bits of every page, assembles the root key message "
+      "(DSM-KROOT), checks every TESLA key against it and verifies the tags over the "
+      "navigation data. Results appear in " + c("gnsslab nav") + ", in the live log and "
+      "as the guard check <i>OSNMA</i>.</p>")
+    a(table(["Situation", "Meaning"], [
+        ["“no OSNMA data”", "the satellites send an empty OSNMA field – not every "
+                            "satellite transmits OSNMA at all times"],
+        ["“root key not yet complete”", "the DSM-KROOT needs 7–14 blocks, one per 30 s "
+                                        "per satellite: record 5 minutes or more"],
+        ["“signature not checked”", "the public key from the GSC is missing; keys and "
+                                    "tags are still checked against the root key"],
+        ["“authenticated: E..”", "tags over ephemeris and clock of these satellites "
+                                 "are correct"],
+    ], [32, 68]))
+    a("<p>To check the root key signature, register at the European GNSS Service Centre "
+      "(GSC) OSNMA server, download the public key (" + c(".crt") + " or " + c(".xml") +
+      ") and optionally the Merkle tree file, and copy them into the folder " +
+      c("osnma") + " in the cache folder (chapter 10) or give the folder with " +
+      c("--osnma-dir") + ".</p>")
+
+    # ---------------------------------------------------------------- 10
+    a("<h2>10 Files and folders</h2>")
+    a(table(["What", "macOS", "Linux", "Windows"], [
+        ["Cache folder", c("~/Library/Caches/GNSS-Lab"), c("~/.cache/gnsslab"),
+         c("%LOCALAPPDATA%\\GNSS-Lab")],
+        ["Ephemeris cache", c("ephemerides.json"), "same", "same"],
+        ["Stored clock drift", c("drift.json"), "same", "same"],
+        ["OSNMA key files", c("osnma/"), "same", "same"],
+        ["GUI settings", "system settings of <i>j-lab / GNSS-Lab</i>",
+         c("~/.config/j-lab/"), "registry"],
+    ], [22, 28, 25, 25]))
+    a("<p>Recordings are plain interleaved IQ samples (HackRF: int8). A synthetic "
+      "recording " + c("X.bin") + " has a companion " + c("X.bin.json") + " with its "
+      "content; the processing commands compare their results with it automatically. "
+      "Environment variables " + c("GNSSLAB_DRIFT_FILE") + " and " +
+      c("GNSSLAB_OSNMA_DIR") + " override the paths.</p>")
+
+    # ---------------------------------------------------------------- 11
+    a(PAGE + "<h2>11 Troubleshooting</h2>")
+    a(table(["Problem", "What to do"], [
+        ["No satellites found", "check antenna power (bias tee), antenna position "
+                                "(open sky), level −35 … −15 dBFS; without TCXO use " +
+                                c("--doppler 40000")],
+        ["Level too low / clipping", "change LNA (8 dB steps) or VGA gain; avoid the "
+                                     "RF amplifier unless the antenna is passive"],
+        ["No position from a recording", "record at least 40 s, better 60 s; at least "
+                                         "four satellites must deliver complete ephemerides"],
+        ["Position far off, PDOP high", "too few satellites or poor geometry – improve "
+                                         "the view of the sky; use " + c("--system both")],
+        ["Guard: spectrum suspicious", "a narrow line from a nearby device (USB, "
+                                        "switching power supply) – move the antenna "
+                                        "away from electronics"],
+        ["Search uses a wrong frequency offset", "an old stored clock drift: run once "
+                                                 "with " + c("--no-stored-drift")],
+        ["Qt error “xcb” on Linux", c("sudo apt install libxcb-cursor0 libxkbcommon-x11-0")],
+        ["HackRF busy", "only one program may use the HackRF – close SDR software"],
+    ], [30, 70]))
+
+    # ---------------------------------------------------------------- 12
+    a("<h2>12 Further reading and licence</h2>")
+    a("<p>The folder " + c("docs") + " describes every stage in detail, with the "
+      "underlying theory, design decisions and test results:</p>")
+    a(table(["Document", "Content"], [
+        [c("stage1_acquisition.md"), "satellite search"],
+        [c("stage2_tracking.md"), "tracking loops, bit synchronisation"],
+        [c("stage3_navigation.md"), "GPS navigation message"],
+        [c("stage4_position.md"), "position, corrections, plausibility"],
+        [c("stage5_live.md"), "live operation"],
+        [c("stage6_guard.md"), "guard against jamming and spoofing"],
+        [c("stage6_accuracy.md"), "Kalman filter, carrier smoothing, velocity"],
+        [c("stage6_galileo.md"), "Galileo E1, I/NAV, OSNMA"],
+    ], [35, 65]))
+    a("<p>GNSS-Lab is free software under the GNU General Public License v3.0 or later "
+      "(see " + c("LICENSE") + "). It comes with no warranty.</p>")
+    a("<p>Copyright Stefan Junger · <a href=\"https://j-lab.io/\">https://j-lab.io/</a></p>")
+    return "<html><body>" + "".join(s) + "</body></html>"
+
+
+def build(shots: str, out: str) -> None:
+    """Lay out the pages at the exact text area and print them one by one with
+    a page number (QTextDocument.print_ would add its own 2 cm margins)."""
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])  # noqa: F841
+    writer = QtGui.QPdfWriter(out)
+    writer.setPageSize(QtGui.QPageSize(QtGui.QPageSize.A4))
+    writer.setPageMargins(QtCore.QMarginsF(18, 16, 18, 12), QtGui.QPageLayout.Millimeter)
+    writer.setResolution(300)
+    writer.setTitle("GNSS-Lab – User manual")
+    writer.setCreator("GNSS-Lab tools/make_manual.py")
+    area = writer.pageLayout().paintRect(QtGui.QPageLayout.Point)     # in points
+    footer = 22.0
+    page = QtCore.QSizeF(area.width(), area.height() - footer)
+    doc = QtGui.QTextDocument()
+    doc.setDefaultStyleSheet(CSS)
+    doc.setDocumentMargin(0)
+    doc.setPageSize(page)
+    # screenshots at about 290 dpi in the text column: sharp, but not oversized
+    for name in sorted(os.listdir(shots)):
+        if name.endswith(".png"):
+            img = QtGui.QImage(os.path.join(shots, name))
+            if img.width() > 2000:
+                img = img.scaledToWidth(2000, QtCore.Qt.SmoothTransformation)
+            doc.addResource(QtGui.QTextDocument.ImageResource, QtCore.QUrl(f"shot:{name}"), img)
+    doc.setHtml(content(shots))
+    scale = writer.resolution() / 72.0
+    painter = QtGui.QPainter(writer)
+    painter.scale(scale, scale)
+    font = QtGui.QFont("Helvetica")
+    font.setPixelSize(8)                  # the painter works in points already
+    for i in range(doc.pageCount()):
+        if i:
+            writer.newPage()
+        painter.save()
+        painter.translate(0, -i * page.height())
+        doc.drawContents(painter, QtCore.QRectF(0, i * page.height(), page.width(), page.height()))
+        painter.restore()
+        if i:
+            painter.setFont(font)
+            painter.setPen(QtGui.QColor("#777777"))
+            painter.drawText(QtCore.QRectF(0, page.height() + 6, page.width(), footer - 6),
+                             QtCore.Qt.AlignLeft, f"GNSS-Lab {__version__} – User manual")
+            painter.drawText(QtCore.QRectF(0, page.height() + 6, page.width(), footer - 6),
+                             QtCore.Qt.AlignRight, str(i + 1))
+    painter.end()
+    print(f"written: {out} ({doc.pageCount()} pages)")
+
+
+if __name__ == "__main__":
+    build(os.path.abspath(sys.argv[1]),
+          sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "docs", "GNSS-Lab-Manual.pdf"))

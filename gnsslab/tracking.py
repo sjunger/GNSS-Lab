@@ -271,6 +271,9 @@ class ChannelTracker:
         if status:
             self.status = status
 
+    def _boundary(self, hist: np.ndarray) -> Optional[int]:
+        return bit_boundary_from_transitions(hist)
+
     def _make_room(self) -> None:
         """Memory full: in window mode drop the oldest periods, otherwise grow."""
         n = self.k - self.k0
@@ -325,7 +328,7 @@ class ChannelTracker:
 
         # operating mode
         mode = MODE_FLL
-        hist = np.zeros(20)
+        hist = np.zeros(self.SYNC_PERIOD)
         bit_boundary = None
         p_prev = None                                 # last 1 ms prompt (FLL phase)
         acc_e = acc_p = acc_l = 0j                    # accumulators (PLL phase)
@@ -390,7 +393,7 @@ class ChannelTracker:
                     if dot != 0:
                         e_fll = np.arctan(cross / dot) / (2 * np.pi * T1)       # [Hz]
                     if t_run >= par.settle_time and dot < 0:
-                        hist[k % 20] += 1
+                        hist[k % self.SYNC_PERIOD] += 1
                 p_prev = p
                 ae, al = abs(e), abs(l_)
                 e_dll = (ae - al) / (ae + al) * (2 - par.correlator_spacing) / 2 if ae + al else 0.0
@@ -401,7 +404,7 @@ class ChannelTracker:
                 out["e_fll"][i], out["e_dll"][i] = e_fll, e_dll
                 # determine the bit boundary as soon as there are enough statistics
                 if t_run >= par.settle_time + par.bitsync_ms / 1000:
-                    bit_boundary = bit_boundary_from_transitions(hist)
+                    bit_boundary = self._boundary(hist)
                     if bit_boundary is None and t_run >= par.settle_time + par.bitsync_max_ms / 1000:
                         self.status = f"lost after {t_run:.1f} s (no bit boundary – no signal?)"
                         self.k = k + 1
@@ -502,6 +505,9 @@ def track_channel(path: str, start: ChannelStart, par: TrackParams) -> Track:
     if start.system == "galileo":
         from .galtracking import GalileoTracker
         v = GalileoTracker(reader, start, par, capacity=n_max // 4 + 5)
+    elif start.system == "sbas":
+        from .sbas import SbasTracker
+        v = SbasTracker(reader, start, par, capacity=n_max)
     else:
         v = ChannelTracker(reader, start, par, capacity=n_max)
     v.advance(end)

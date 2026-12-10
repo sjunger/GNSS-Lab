@@ -680,6 +680,62 @@ def cmd_nav(args):
         plots.navigation(channels, tracks[0].fs if tracks else args.fs, args.save, args.plot)
 
 
+# --------------------------------------------------------------------------- sbas
+
+def _sbas_decode(args, duration=None):
+    from . import sbas
+    _check_file(args.file)
+    print(f"SBAS search (PRN {sbas.PRNS[0]}–{sbas.PRNS[-1]}) …")
+
+    def show(tr, ch):
+        c = ch.counts()
+        print(f"  S{tr.prn}: {tr.status}, {len(ch.messages)} messages with a valid CRC "
+              f"(of {len(sbas.soft_symbols(tr)[0]) // sbas.SYMBOLS_PER_MSG})"
+              + (f" – {ch.note}" if ch.note else ""))
+        if c:
+            print("    per type: " + ", ".join(f"{k} {sbas.NAMES.get(k, '?')}: {v}"
+                                                for k, v in sorted(c.items())))
+    chans, tracks = sbas.decode_file(args.file, args.format, args.fs, duration,
+                                     getattr(args, "doppler", 0.0) or 0.0, show)
+    if not chans:
+        print("  no SBAS satellite found")
+    return chans, tracks
+
+
+def cmd_sbas(args):
+    from . import sbas
+    chans, _ = _sbas_decode(args, args.duration)
+    state = sbas.Corrections()
+    fs = args.fs
+    for m in sorted((m for c in chans for m in c.messages), key=lambda m: m.sample):
+        state.add(m, m.sample / fs)
+        if args.messages:
+            print(f"  {m.sample / fs:8.1f} s  S{m.prn}  type {m.mt:2d}  "
+                  f"{sbas.NAMES.get(m.mt, '')}")
+    print("\n" + state.summary())
+    if state.mask:
+        prns = max(state.mask.items())[1]
+        print("PRN mask: " + ", ".join(map(str, prns)))
+    for p in sorted(state.fast):
+        f = state.fast[p]
+        lt = state.long.get(p)
+        print(f"  G{p:02d}: fast correction {f['prc']:+6.2f} m (UDREI {f['udrei']})"
+              + (f", long-term IODE {lt['iode']}: Δpos ({lt['dx']:+.2f}, {lt['dy']:+.2f}, "
+                 f"{lt['dz']:+.2f}) m, Δclock {lt['daf0'] * 299792458:+.2f} m" if lt else ""))
+
+
+def _sbas_corrections(args, corr, tracks):
+    from dataclasses import replace
+    from . import sbas
+    duration = max((len(t.data["sample"]) for t in tracks), default=0) / 1000 or None
+    chans, _ = _sbas_decode(args, duration)
+    msgs = [m for c in chans for m in c.messages]
+    if not msgs:
+        print("  note: no SBAS messages – position without corrections")
+        return corr
+    return replace(corr, sbas=sbas.Corrections(use_test=args.sbas_test), sbas_messages=msgs)
+
+
 # --------------------------------------------------------------------------- pos
 
 def cmd_pos(args):
@@ -692,6 +748,8 @@ def cmd_pos(args):
                      "Klobuchar with default values")
     corr = po.Corrections(ionosphere=not args.no_iono, troposphere=not args.no_tropo,
                           iono_params=iono, isb=args.isb)
+    if getattr(args, "sbas", False):
+        corr = _sbas_corrections(args, corr, tracks)
     print(f"Satellites with time mark and ephemeris: "
           f"{', '.join(po.sat_label(k.prn) for k in chans) or 'none'}")
     for h in notes:
@@ -1305,8 +1363,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", metavar="FILE", help="save the result as JSON")
     p.add_argument("--plot", action="store_true", help="show plots")
     p.add_argument("--save", metavar="PNG", help="save the plot to a file")
+    p.add_argument("--sbas", action="store_true",
+                   help="stage 6D: apply EGNOS/SBAS corrections from the same recording")
+    p.add_argument("--sbas-test", action="store_true",
+                   help="use SBAS corrections even while type 0 (test mode) is sent")
     _estimator_options(p)
     p.set_defaults(func=cmd_pos)
+
+    p = sub.add_parser("sbas", help="stage 6D: decode EGNOS/SBAS messages of a recording")
+    _common_input(p)
+    p.add_argument("--duration", type=float, help="decoded duration [s] (default: everything)")
+    p.add_argument("--doppler", type=float, default=0.0,
+                   help="centre of the search [Hz] (receiver frequency offset, default 0)")
+    p.add_argument("--messages", action="store_true", help="list every message")
+    p.set_defaults(func=cmd_sbas)
     return ap
 
 

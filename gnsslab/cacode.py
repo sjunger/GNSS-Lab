@@ -1,4 +1,5 @@
-"""C/A code generator for GPS L1 (PRN 1–32) according to IS-GPS-200.
+"""C/A code generator for GPS L1 (PRN 1–32) according to IS-GPS-200 and for
+SBAS satellites such as EGNOS (PRN 120–148, RTCA DO-229).
 
 The C/A code is a Gold code of length 1023, formed from two 10-stage
 shift registers:
@@ -43,11 +44,42 @@ FIRST_CHIPS_OCTAL = {
 }
 
 
+# SBAS (EGNOS, WAAS, …): same Gold code family, the G2 code is delayed by a
+# number of chips instead of being tapped (RTCA DO-229, appendix A).
+SBAS_G2_DELAY = {
+    120: 145, 121: 175, 122: 52, 123: 21, 124: 237, 125: 235, 126: 886, 127: 657,
+    128: 634, 129: 762, 130: 355, 131: 1012, 132: 176, 133: 603, 134: 130, 135: 359,
+    136: 595, 137: 68, 138: 386, 139: 797, 140: 456, 141: 499, 142: 883, 143: 307,
+    144: 127, 145: 211, 146: 121, 147: 118, 148: 163,
+}
+# PRN 149–158 are left out: the delays and check values available here do not
+# agree for them; EGNOS uses PRNs from the range 120–138.
+
+
+def _register(taps_fb, n=1023) -> np.ndarray:
+    """Output sequence (stage 10) of a 10-stage register started with all ones."""
+    reg = [1] * 10
+    out = np.empty(n, dtype=np.uint8)
+    for i in range(n):
+        out[i] = reg[9]
+        fb = 0
+        for t in taps_fb:
+            fb ^= reg[t - 1]
+        reg = [fb] + reg[:9]
+    return out
+
+
 @lru_cache(maxsize=None)
 def ca_code_bits(prn: int) -> np.ndarray:
     """C/A code as logic sequence (0/1, uint8, 1023 chips)."""
+    if prn in SBAS_G2_DELAY:
+        g1 = _register((3, 10))
+        g2 = _register((2, 3, 6, 8, 9, 10))
+        bits = g1 ^ np.roll(g2, SBAS_G2_DELAY[prn])
+        bits.setflags(write=False)
+        return bits
     if prn not in G2_TAPS:
-        raise ValueError(f"invalid PRN {prn} (allowed: 1–32)")
+        raise ValueError(f"invalid PRN {prn} (allowed: 1–32, SBAS 120–148)")
     g1 = [1] * 10
     g2 = [1] * 10
     t1, t2 = G2_TAPS[prn]

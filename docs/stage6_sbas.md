@@ -1,0 +1,78 @@
+# Stage 6D – EGNOS / SBAS
+
+EGNOS satellites are geostationary and transmit on L1 with C/A codes of the
+GPS family. They transmit no ranging message here. What they carry is corrections and
+integrity data for GPS. This stage receives them from the same recording as
+GPS and applies the satellite corrections in the position.
+
+```bash
+gnsslab sbas rec.bin --doppler -500          # decode, list the corrections
+gnsslab pos  rec.bin --sbas                  # position with EGNOS corrections
+```
+
+`--doppler` is the receiver's frequency offset (the Doppler of a GEO
+satellite is only a few Hz). Without it the search covers ±6 kHz.
+
+## Codes
+
+SBAS PRNs use the GPS Gold codes. The G2 sequence is delayed by a fixed
+number of chips instead of being tapped (RTCA DO-229). `cacode.py` holds the delays for
+PRN 120–148. The test checks the first 10 chips of all of them against a
+second, independent table. For PRN 149–158 the two tables at hand disagree,
+so these PRNs are left out. EGNOS uses PRNs in the range 120–138.
+
+## Signal and decoding
+
+- 250 bit/s, convolutional code rate 1/2, K = 7 (171/133 octal) → 500
+  symbols/s, one symbol per 2 code periods, no interleaving.
+- Tracking: the GPS loop with a symbol boundary at 2 ms (`SbasTracker`):
+  - coherent integration over one symbol;
+  - PLL 5 Hz, FLL assist 0.5 Hz;
+  - the false-lock detector of GPS (made for 20 ms bits) is switched off.
+- Viterbi over the continuous stream (unknown start state). Both symbol
+  pairings and both polarities are tried.
+- Message: preamble (0x53, 0x9A, 0xC6 in turn), 6-bit type, 212 data
+  bits, CRC-24Q.
+
+## Corrections
+
+| Type | Content | Use |
+|------|---------|-----|
+| 0 | do not use (test) | corrections are not used for 60 s (`--sbas-test` overrides) |
+| 1 | PRN mask, IODP | order of the corrections |
+| 2–5 | fast corrections PRC (0.125 m), UDREI | added to the pseudorange; timeout 18 s; UDREI 14/15 = not used |
+| 24/25 | long-term: δx, δy, δz, δaf0 (and rates) per IODE | added to satellite position and clock if the IODE matches the broadcast ephemeris |
+| 18/26 | ionospheric grid | counted, **not applied** (the broadcast Klobuchar model stays) |
+| others | integrity, degradation, GEO navigation, time, almanac | counted |
+
+Not done:
+- The ionospheric grid. The IGP band tables were not available reliably here.
+- Integrity (protection levels) and degradation (UDRE → weights).
+- Live operation.
+- Using the GEO satellites as ranging sources.
+
+## Result with a real recording (10 December 2026, 15 min)
+
+| Satellite | messages with valid CRC |
+|-----------|-------------------------|
+| S121 (EGNOS) | 877 of 898 |
+| S136 (EGNOS) | 895 of 898 |
+| S148 | found in the search, but no symbol boundary |
+
+- No type 0: EGNOS was operational.
+- Mask: GPS 1–32 plus S121 and S136.
+- Fast corrections for 12 GPS satellites, mostly within ±1.3 m.
+- Long-term corrections in the metre range.
+- The IODEs of the long-term corrections are those of the broadcast
+  ephemerides decoded from the same recording: G02 59, G08 45 and G16 41.
+  This confirms the field layout.
+
+Position, 592 epochs with only 4 GPS satellites (PDOP 5.6):
+- With EGNOS the mean moved by about 1 m.
+- The spread (about 20 m east) is dominated by code noise at 33 dB-Hz.
+- With this weak sky an accuracy gain cannot be measured. That needs a
+  recording with more satellites.
+
+Before the tracking was changed, half of the messages failed the CRC. With the
+GPS false-lock detector, 180° phase slips occurred, which broke the
+messages around them.

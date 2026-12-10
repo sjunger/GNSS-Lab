@@ -1,0 +1,437 @@
+"""Stage 6D – SBAS (EGNOS): signal, messages and corrections.
+
+EGNOS satellites are geostationary and transmit on L1 with C/A codes of the
+GPS family (PRN 120–148 here). They carry no ranging message of their own
+here; they carry corrections and integrity data for GPS:
+
+Signal
+------
+250 bit/s, convolutionally encoded with rate 1/2 (constraint length 7,
+polynomials 171 and 133 octal, like Galileo I/NAV) to 500 symbols/s – one
+symbol every 2 code periods, no interleaving. The tracking is the GPS
+tracking with a symbol length of 2 ms instead of a bit length of 20 ms.
+
+Messages
+--------
+Every second one message of 250 bits: 8-bit preamble, 6-bit message type,
+212 data bits, 24-bit CRC-24Q (as Galileo). The preambles of three
+consecutive messages are 0x53, 0x9A, 0xC6.
+
+Decoded here (RTCA DO-229): type 0 (do not use), 1 (PRN mask), 2–5 (fast
+corrections), 24 (long-term half), 25 (long-term corrections), 63 (null);
+other types are counted. The ionospheric grid (types 18/26) is counted but
+not applied: the GPS broadcast model (Klobuchar) stays in use.
+
+Corrections (applied in the position, stage 4)
+----------------------------------------------
+- fast correction PRC [m] (types 2–5): added to the pseudorange; it mainly
+  holds the fast part of the satellite clock error;
+- long-term correction (type 25): δx, δy, δz [m] are added to the satellite
+  position from the broadcast ephemeris, δaf0 (+ δaf1) [s] to its clock –
+  valid only for the ephemeris with the same IODE.
+
+EGNOS works in test mode as long as it sends type 0; this program then
+does not use the corrections unless explicitly asked to (`use_test`).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from .inav import crc24q
+from .tracking import ChannelTracker, TrackParams
+
+PRNS = tuple(range(120, 149))
+EGNOS_PRNS = (121, 123, 126, 136)        # EGNOS satellites in recent years
+PREAMBLES = (0x53, 0x9A, 0xC6)
+MSG_BITS = 250
+SYMBOLS_PER_MSG = 500
+NAMES = {0: "do not use (test)", 1: "PRN mask", 2: "fast corrections", 3: "fast corrections",
+         4: "fast corrections", 5: "fast corrections", 6: "integrity", 7: "degradation of the "
+         "fast corrections", 9: "GEO navigation", 10: "degradation parameters",
+         12: "SBAS time / UTC", 17: "GEO almanacs", 18: "ionospheric grid mask",
+         24: "fast + long-term corrections", 25: "long-term corrections",
+         26: "ionospheric delays", 27: "service message", 28: "clock/ephemeris covariance",
+         62: "internal test", 63: "null message"}
+PRC_LSB = 0.125                         # m
+FAST_TIMEOUT_S = 18.0                   # en route / non-precision approach: 18 s
+LONG_TIMEOUT_S = 360.0
+
+
+# ---------------------------------------------------------------------------
+# tracking: GPS loop, symbols of 2 ms
+# ---------------------------------------------------------------------------
+class SbasTracker(ChannelTracker):
+    """GPS tracking for SBAS signals: symbol boundary instead of bit boundary
+    (every 2 code periods), coherent integration over one symbol."""
+
+    SYSTEM = "sbas"
+    SYNC_PERIOD = 2
+
+    def __init__(self, source, start, par: TrackParams, capacity: int = 0,
+                 window_ms: Optional[int] = None):
+        from dataclasses import replace
+        # Tested on a real recording (EGNOS PRN 121/136, about 33 dB-Hz): the
+        # false-lock detector of the GPS loop (made for 20 ms bits) causes phase
+        # slips with 2 ms symbols; PLL 5 Hz with a weak FLL assist holds the
+        # phase: 57 of 58 messages instead of 30.
+        par = replace(par, coh_ms=2, bitsync_ms=min(par.bitsync_ms, 600), bn_pll=5.0,
+                      bn_fll=0.5, false_lock_hz=1e9)
+        super().__init__(source, start, par, capacity, window_ms)
+
+    def _boundary(self, hist: np.ndarray) -> Optional[int]:
+        """Two positions only: symbol changes pile up at one of them (about
+        every second symbol), noise spreads evenly over both."""
+        a, b = float(hist[0]), float(hist[1])
+        hi, lo = max(a, b), min(a, b)
+        if hi < 40 or hi < 2.0 * lo + 10:
+            return None
+        return 0 if a > b else 1
+
+
+def soft_symbols(track) -> Tuple[np.ndarray, np.ndarray]:
+    """Soft symbols (sum of the prompt I over the 2 code periods of a symbol)
+    from the PLL part of a track, and the code period index of each symbol."""
+    d = track.data
+    ip = np.asarray(d["ip"], dtype=np.float64)
+    mode = np.asarray(d["mode"])
+    if track.bit_boundary is None:
+        return np.zeros(0), np.zeros(0, dtype=np.int64)
+    k = np.arange(len(ip))
+    first = np.flatnonzero((mode == 1) & ((k - track.bit_boundary) % 2 == 0))
+    first = first[first + 1 < len(ip)]
+    first = first[mode[first + 1] == 1]
+    sym = ip[first] + ip[first + 1]
+    good = np.isfinite(sym)
+    return sym[good], first[good]
+
+
+# ---------------------------------------------------------------------------
+# Viterbi for the continuous stream
+# ---------------------------------------------------------------------------
+G1, G2 = 0o171, 0o133
+
+
+def _parity(x: int) -> int:
+    return bin(x).count("1") & 1
+
+
+def _tables(invert_g2: bool):
+    out = np.zeros((64, 2, 2), dtype=np.int8)
+    for s in range(64):
+        for b in (0, 1):
+            reg = (b << 6) | s
+            out[s, b] = (_parity(reg & G1), _parity(reg & G2) ^ int(invert_g2))
+    return out
+
+
+def conv_encode(bits: Sequence[int], invert_g2: bool = False) -> np.ndarray:
+    out_t = _tables(invert_g2)
+    s = 0
+    out = np.empty(2 * len(bits), dtype=np.uint8)
+    for i, b in enumerate(bits):
+        out[2 * i:2 * i + 2] = out_t[s, int(b)]
+        s = ((int(b) << 6) | s) >> 1
+    return out
+
+
+def viterbi_stream(soft: np.ndarray, invert_g2: bool = False) -> Tuple[np.ndarray, float]:
+    """Most likely bits of a continuous symbol stream (positive = bit 0); the
+    start state is unknown. Returns (bits, quality 0…1)."""
+    n = len(soft) // 2
+    exp = 1.0 - 2.0 * _tables(invert_g2).astype(np.float64)
+    d = np.arange(64)
+    b = d >> 5
+    p0, p1 = 2 * (d & 31), 2 * (d & 31) + 1
+    e0, e1 = exp[p0, b], exp[p1, b]
+    metric = np.zeros(64)
+    choice = np.zeros((n, 64), dtype=np.int8)
+    y = soft[:2 * n].reshape(n, 2)
+    for i in range(n):
+        c0 = metric[p0] + e0 @ y[i]
+        c1 = metric[p1] + e1 @ y[i]
+        choice[i] = c1 > c0
+        metric = np.maximum(c0, c1)
+        metric -= metric.max()
+    s = int(np.argmax(metric))
+    bits = np.zeros(n, dtype=np.uint8)
+    for i in range(n - 1, -1, -1):
+        bits[i] = s >> 5
+        s = 2 * (s & 31) + int(choice[i, s])
+    # quality: agreement of the re-encoded bits with the symbols
+    enc = 1.0 - 2.0 * conv_encode(bits, invert_g2)
+    norm = float(np.abs(y).sum()) or 1.0
+    return bits, float((enc[6:] * soft[6:2 * n]).sum() / norm)
+
+
+# ---------------------------------------------------------------------------
+# messages
+# ---------------------------------------------------------------------------
+@dataclass
+class Message:
+    prn: int
+    symbol: int                         # index of its first symbol in the stream
+    sample: float                       # sample of its first symbol (time stamp)
+    bits: np.ndarray                    # 250 bits
+    mt: int = -1
+    crc_ok: bool = False
+    t: Optional[float] = None           # GPS time of reception (if known)
+
+    @property
+    def data(self) -> np.ndarray:
+        return self.bits[14:226]
+
+
+@dataclass
+class SbasChannel:
+    prn: int
+    messages: List[Message] = field(default_factory=list)
+    quality: float = 0.0
+    note: str = ""
+
+    def counts(self) -> Dict[int, int]:
+        out: Dict[int, int] = {}
+        for m in self.messages:
+            if m.crc_ok:
+                out[m.mt] = out.get(m.mt, 0) + 1
+        return out
+
+
+def _value(bits: np.ndarray) -> int:
+    v = 0
+    for b in bits:
+        v = (v << 1) | int(b)
+    return v
+
+
+def _signed(bits: np.ndarray) -> int:
+    v = _value(bits)
+    return v - (1 << len(bits)) if bits[0] else v
+
+
+def find_messages(bits: np.ndarray) -> List[Tuple[int, bool]]:
+    """Message starts (bit index, inverted) with a valid CRC."""
+    out: List[Tuple[int, bool]] = []
+    pre = {p: np.array([(p >> (7 - i)) & 1 for i in range(8)], dtype=np.uint8)
+           for p in PREAMBLES}
+    for inv in (False, True):
+        b = bits ^ np.uint8(inv)
+        for i in range(0, len(b) - MSG_BITS + 1):
+            if not any(np.array_equal(b[i:i + 8], p) for p in pre.values()):
+                continue
+            if crc24q(b[i:i + 226]) == _value(b[i + 226:i + 250]):
+                out.append((i, inv))
+    return out
+
+
+def decode_track(track) -> SbasChannel:
+    """Symbols → bits (both symbol pairings, both G2 conventions) → messages."""
+    ch = SbasChannel(prn=track.prn)
+    soft, k = soft_symbols(track)
+    if len(soft) < 2 * SYMBOLS_PER_MSG:
+        ch.note = "too few symbols"
+        return ch
+    best = None
+    for shift in (0, 1):
+        for inv_g2 in (False, True):
+            bits, q = viterbi_stream(soft[shift:], inv_g2)
+            starts = find_messages(bits)
+            if best is None or len(starts) > len(best[0]):
+                best = (starts, bits, shift, q)
+    starts, bits, shift, q = best
+    ch.quality = q
+    samples = np.asarray(track.data["sample"], dtype=np.float64)
+    for i, inv in starts:
+        b = bits[i:i + MSG_BITS] ^ np.uint8(inv)
+        sym = shift + 2 * i
+        m = Message(prn=track.prn, symbol=sym, sample=float(samples[k[sym]]), bits=b,
+                    mt=_value(b[8:14]), crc_ok=True)
+        ch.messages.append(m)
+    if not ch.messages:
+        ch.note = "no message with a valid CRC"
+    return ch
+
+
+# ---------------------------------------------------------------------------
+# message contents
+# ---------------------------------------------------------------------------
+def prn_mask(data: np.ndarray) -> Tuple[List[int], int]:
+    """Type 1: PRNs in mask order (GPS 1–37, GLONASS slots as 37+n, SBAS
+    120–158) and IODP."""
+    prns = []
+    for i in range(210):
+        if data[i]:
+            prns.append(i + 1)          # slot = GPS PRN 1–37, GLONASS 38–61, SBAS PRN
+    return prns, _value(data[210:212])
+
+
+def fast_corrections(mt: int, data: np.ndarray) -> dict:
+    """Types 2–5: IODF, IODP, 13 corrections [m] and UDREI for the mask
+    entries 13·(mt−2) … 13·(mt−2)+12."""
+    iodf, iodp = _value(data[0:2]), _value(data[2:4])
+    prc = [_signed(data[4 + 12 * j:16 + 12 * j]) * PRC_LSB for j in range(13)]
+    udrei = [_value(data[160 + 4 * j:164 + 4 * j]) for j in range(13)]
+    return {"iodf": iodf, "iodp": iodp, "first": 13 * (mt - 2), "prc": prc, "udrei": udrei}
+
+
+def long_term_half(h: np.ndarray) -> List[dict]:
+    """One half (106 bits) of type 25 (or of type 24): corrections per mask
+    entry. Velocity code 0: two satellites, position and clock; 1: one
+    satellite with rates."""
+    out: List[dict] = []
+    if h[0] == 0:
+        for j in range(2):
+            o = 1 + 51 * j
+            idx = _value(h[o:o + 6])
+            if idx == 0:
+                continue
+            out.append({"mask_no": idx, "iode": _value(h[o + 6:o + 14]),
+                        "dx": _signed(h[o + 14:o + 23]) * 0.125,
+                        "dy": _signed(h[o + 23:o + 32]) * 0.125,
+                        "dz": _signed(h[o + 32:o + 41]) * 0.125,
+                        "daf0": _signed(h[o + 41:o + 51]) * 2.0 ** -31,
+                        "dvx": 0.0, "dvy": 0.0, "dvz": 0.0, "daf1": 0.0, "t0": None,
+                        "iodp": _value(h[103:105])})
+    else:
+        idx = _value(h[1:7])
+        if idx:
+            out.append({"mask_no": idx, "iode": _value(h[7:15]),
+                        "dx": _signed(h[15:26]) * 0.125, "dy": _signed(h[26:37]) * 0.125,
+                        "dz": _signed(h[37:48]) * 0.125,
+                        "daf0": _signed(h[48:59]) * 2.0 ** -31,
+                        "dvx": _signed(h[59:67]) * 2.0 ** -11,
+                        "dvy": _signed(h[67:75]) * 2.0 ** -11,
+                        "dvz": _signed(h[75:83]) * 2.0 ** -11,
+                        "daf1": _signed(h[83:91]) * 2.0 ** -39,
+                        "t0": _value(h[91:104]) * 16.0, "iodp": _value(h[104:106])})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# collected corrections
+# ---------------------------------------------------------------------------
+class Corrections:
+    """State of the corrections from the messages of one or more SBAS
+    satellites. `add(message, t)` takes messages in time order (t = GPS
+    time of week of reception); `for_sat(prn, t, iode)` returns what applies."""
+
+    def __init__(self, use_test: bool = False):
+        self.use_test = use_test
+        self.mask: Dict[int, List[int]] = {}            # IODP → PRNs in mask order
+        self.fast: Dict[int, dict] = {}                 # prn → {prc, udrei, t, iodp}
+        self.long: Dict[int, dict] = {}                 # prn → long-term correction + t
+        self.test_mode_seen = False
+        self.last_mt0: Optional[float] = None
+        self.counts: Dict[int, int] = {}
+        self.sources: set = set()
+
+    def add(self, m: Message, t: float) -> None:
+        if not m.crc_ok:
+            return
+        self.counts[m.mt] = self.counts.get(m.mt, 0) + 1
+        self.sources.add(m.prn)
+        d = m.data
+        if m.mt == 0:
+            self.test_mode_seen = True
+            self.last_mt0 = t
+            return
+        if m.mt == 1:
+            prns, iodp = prn_mask(d)
+            self.mask[iodp] = prns
+        elif 2 <= m.mt <= 5:
+            f = fast_corrections(m.mt, d)
+            prns = self.mask.get(f["iodp"])
+            if prns is None:
+                return
+            for j in range(13):
+                n = f["first"] + j
+                if n < len(prns) and f["udrei"][j] < 14:       # 14: not monitored, 15: do not use
+                    self.fast[prns[n]] = {"prc": f["prc"][j], "udrei": f["udrei"][j], "t": t,
+                                          "iodp": f["iodp"]}
+                elif n < len(prns):
+                    self.fast.pop(prns[n], None)
+        elif m.mt in (24, 25):
+            halves = [d[106:212]] if m.mt == 24 else [d[0:106], d[106:212]]
+            for h in halves:
+                for c in long_term_half(h):
+                    prns = self.mask.get(c["iodp"])
+                    if prns is None or c["mask_no"] > len(prns):
+                        continue
+                    self.long[prns[c["mask_no"] - 1]] = dict(c, t=t)
+
+    def usable(self, t: float) -> bool:
+        """A mask is there and no type 0 ("do not use") within the last minute."""
+        test = self.last_mt0 is not None and abs(t - self.last_mt0) <= 60
+        return bool(self.mask) and (self.use_test or not test)
+
+    def for_sat(self, prn: int, t: float, iode: Optional[int]) -> Optional[dict]:
+        """{"prc": m, "dpos": (dx, dy, dz) m, "dclock": s} or None."""
+        if not self.usable(t):
+            return None
+        f = self.fast.get(prn)
+        if f is None or abs(t - f["t"]) > FAST_TIMEOUT_S:
+            return None
+        out = {"prc": f["prc"], "dpos": (0.0, 0.0, 0.0), "dclock": 0.0,
+               "udrei": f["udrei"], "long_term": False}
+        lt = self.long.get(prn)
+        if lt is not None and abs(t - lt["t"]) <= LONG_TIMEOUT_S and \
+                (iode is None or lt["iode"] == iode % 256):
+            dt = 0.0 if lt["t0"] is None else t - lt["t0"]
+            out["dpos"] = (lt["dx"] + lt["dvx"] * dt, lt["dy"] + lt["dvy"] * dt,
+                           lt["dz"] + lt["dvz"] * dt)
+            out["dclock"] = lt["daf0"] + lt["daf1"] * dt
+            out["long_term"] = True
+        return out
+
+    def summary(self) -> str:
+        if not self.counts:
+            return "no SBAS messages"
+        mts = ", ".join(f"{k}: {v}" for k, v in sorted(self.counts.items()))
+        src = ", ".join(f"S{p}" for p in sorted(self.sources))
+        mode = "TEST MODE (type 0 received) – corrections not used" if self.test_mode_seen \
+            and not self.use_test else ("test mode, used on request" if self.test_mode_seen
+                                        else "no type 0 (operational)")
+        return (f"SBAS from {src}: messages per type {{{mts}}}; {mode}; fast corrections for "
+                f"{len(self.fast)} satellites, long-term for {len(self.long)}")
+
+
+# ---------------------------------------------------------------------------
+# whole recording
+# ---------------------------------------------------------------------------
+def search(path: str, fmt: str = "int8", fs: float = 4e6, start_s: float = 1.0,
+           doppler_center: float = 0.0, doppler_max: float = 6000.0,
+           prns: Sequence[int] = PRNS, min_significance: float = 12.0):
+    """Acquisition of the SBAS satellites (200 ms non-coherent; geostationary,
+    so the Doppler is essentially the receiver's frequency offset)."""
+    from . import acquisition as aq
+    from .tracking import ChannelStart
+    iq, *_ = aq.load_window(path, fmt, fs, 200, start_s * 1000)
+    par = aq.AcqParams(fs=fs, ms=200, prns=list(prns), doppler_center=doppler_center,
+                       doppler_max=doppler_max, doppler_step=50, threshold=1.0,
+                       z_threshold=0.0)
+    res = aq.acquire(iq, par, start_sample=int(start_s * fs))
+    found = [c for c in res.channels if c.significance >= min_significance]
+    return [ChannelStart(c.prn, c.doppler, start_s * fs + c.code_phase_samples, "sbas")
+            for c in found], res
+
+
+def decode_file(path: str, fmt: str = "int8", fs: float = 4e6,
+                duration: Optional[float] = None, doppler_center: float = 0.0,
+                progress=None) -> Tuple[List[SbasChannel], list]:
+    """Search, track and decode all SBAS satellites of a recording.
+    Returns (channels, tracks)."""
+    from .tracking import TrackParams, track_channel
+    starts, _ = search(path, fmt, fs, doppler_center=doppler_center)
+    par = TrackParams(fs=fs, fmt=fmt, duration=duration)
+    chans, tracks = [], []
+    for s in starts:
+        tr = track_channel(path, s, par)
+        ch = decode_track(tr)
+        if progress:
+            progress(tr, ch)
+        tracks.append(tr)
+        chans.append(ch)
+    return chans, tracks

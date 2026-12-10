@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from gnsslab import cacode
 from gnsslab.cacode import FIRST_CHIPS_OCTAL, ca_code, ca_code_bits, first_chips_octal, sampled_code
 
 
@@ -45,3 +46,25 @@ def test_sampling():
     # at 4 MS/s: 4000 samples cover exactly 1023 chips
     s = sampled_code(5, 4e6, 4000)
     assert s.size == 4000 and s[0] == ca_code(5)[0] and s[-1] == ca_code(5)[-1]
+
+
+# first 10 chips (octal) of the SBAS codes, RTCA DO-229 appendix A
+SBAS_FIRST_CHIPS_OCTAL = {
+    120: 0o671, 121: 0o536, 122: 0o1510, 123: 0o1545, 124: 0o160, 125: 0o701,
+    126: 0o13, 127: 0o1060, 128: 0o245, 129: 0o527, 130: 0o1436, 131: 0o1226,
+    132: 0o1257, 133: 0o46, 134: 0o1071, 135: 0o561, 136: 0o1037, 137: 0o770,
+    138: 0o1327, 139: 0o1472, 140: 0o124, 141: 0o366, 142: 0o133, 143: 0o465,
+    144: 0o717, 145: 0o217, 146: 0o1742, 147: 0o1422, 148: 0o1442,
+}
+
+
+def test_sbas_codes_first_chips_and_family():
+    for prn, want in SBAS_FIRST_CHIPS_OCTAL.items():
+        bits = cacode.ca_code_bits(prn)
+        assert int("".join(map(str, bits[:10])), 2) == want, prn
+    # same Gold family: cross-correlation with GPS codes stays at the three values
+    a = cacode.ca_code(123)
+    for prn in (1, 17, 32, 136):
+        b = cacode.ca_code(prn)
+        cc = {int(round(np.dot(a, np.roll(b, k)))) for k in range(1023)}
+        assert cc <= {-65, -1, 63}, prn

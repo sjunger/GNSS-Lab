@@ -38,7 +38,7 @@ troubleshooting.
 | 6A | Guard against jamming and spoofing | done | `gnsslab guard` → [docs](docs/stage6_guard.md) |
 | 6C | Accuracy: Doppler velocity, carrier smoothing, Kalman filter | done | `gnsslab pos`/`live --solver` → [docs](docs/stage6_accuracy.md) |
 | 6B | Galileo E1: codes, acquisition, tracking, I/NAV, common GPS + Galileo position, OSNMA | done | `gnsslab pos --system both` → [docs](docs/stage6_galileo.md) |
-| 6D | further extensions (EGNOS) | later | |
+| 6D | EGNOS/SBAS: messages, fast and long-term corrections (offline) | first version | `gnsslab sbas`, `gnsslab pos --sbas` → [docs](docs/stage6_sbas.md) |
 
 > **Renamed.** Until December 2026 the project was called *GPS-Lab*. The
 > command `gpslab` still works as an alias of `gnsslab`; settings, the
@@ -159,6 +159,7 @@ gnsslab/
   galtracking.py   stage 6B: Galileo tracking (pilot PLL, BOC DLL, secondary code sync)
   inav.py          stage 6B: Galileo I/NAV (Viterbi, deinterleaving, CRC-24Q, words, GST)
   osnma.py         stage 6B: OSNMA – TESLA keys, tags, DSM-KROOT/PKR, ECDSA P-256
+  sbas.py          stage 6D: EGNOS/SBAS – tracking (2 ms symbols), Viterbi, messages, corrections
   plots.py         plots for the command line (matplotlib)
   hackrf.py        recording via hackrf_transfer (receive only, transmit options blocked)
   cli.py           command line `gnsslab`

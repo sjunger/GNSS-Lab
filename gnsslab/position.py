@@ -326,7 +326,8 @@ def channels_from(tracks: Sequence, nav_channels: Sequence,
         if system == "galileo":
             tow -= ggto_s(ggto, tow)
             period_s = 0.004
-        out.append(Channel(sid, k.ephemeris, smp, ok, tm["period"], tow,
+        eph = k.ephemeris if "prn" in k.ephemeris else dict(k.ephemeris, prn=k.prn)
+        out.append(Channel(sid, eph, smp, ok, tm["period"], tow,
                            d.get("f_carrier"), d.get("carrier_phase"), d.get("cn0"), period_s))
     return out, notes
 
@@ -388,6 +389,8 @@ class Corrections:
     isb: str = "auto"         # GPS–Galileo bias: "estimate", "auto" (estimate with ≥ 2
                               # satellites of each system and ≥ 6 in all), "fixed" (use isb_m)
     isb_m: float = 0.0        # bias added to Galileo pseudoranges when not estimated [m]
+    sbas: Optional[object] = None             # stage 6D: sbas.Corrections (state) or None
+    sbas_messages: Optional[list] = None      # stage 6D: decoded SBAS messages (with sample)
 
 
 @dataclass
@@ -413,8 +416,17 @@ def sat_model(eph: dict, tsv: float, x: np.ndarray, corr: "Corrections", iono: d
     travel time is assumed to be 75 ms and the atmosphere is left out.
     """
     dtsv = nav.clock_correction(eph, tsv) if corr.clock else 0.0
+    fast = 0.0
+    sb = None
+    if corr.sbas is not None and eph.get("system", "gps") == "gps":
+        sb = corr.sbas.for_sat(eph.get("prn"), tsv, eph.get("iode"))
+        if sb is not None:
+            dtsv += sb["dclock"]
+            fast = sb["prc"]
     t_tx = tsv - dtsv
     sat = satellite_position(eph, t_tx)
+    if sb is not None:
+        sat = sat + np.asarray(sb["dpos"])
     travel = np.linalg.norm(sat - x) / C if lla is not None else 0.075
     if corr.sagnac:
         sat = sagnac(sat, travel)
@@ -429,7 +441,8 @@ def sat_model(eph: dict, tsv: float, x: np.ndarray, corr: "Corrections", iono: d
             delay += C * klobuchar(iono, lla[0], lla[1], az, el, (t_tx + travel) % 86400)
     if eph.get("system") == "galileo":
         delay += corr.isb_m
-    return SatModel(sat, d / r, r, r - C * dtsv + delay, dtsv, t_tx, travel, az, el)
+    # SBAS fast correction: corrected pseudorange = measured + PRC
+    return SatModel(sat, d / r, r, r - C * dtsv + delay - fast, dtsv, t_tx, travel, az, el)
 
 
 def _least_squares(meas: List[Tuple[int, float]], ephs: Dict[int, dict], t_rx: float,
@@ -552,6 +565,12 @@ def positions(channels: Sequence[Channel], fs: float, interval: float = 1.0,
     ephs = {k.prn: k.eph for k in channels}
     out: List[Solution] = []
     t0 = None
+    sbas_state, sbas_msgs, sbas_next = None, [], 0
+    if corr is not None and corr.sbas_messages:
+        from .sbas import Corrections as SbasCorrections
+        sbas_state = corr.sbas if corr.sbas is not None else SbasCorrections()
+        sbas_msgs = sorted(corr.sbas_messages, key=lambda m: m.sample)
+        corr = replace(corr, sbas=sbas_state)
     s = begin
     while s <= end:
         meas = [(k.prn, t) for k in channels if (t := k.t_sv(s)) is not None]
@@ -561,6 +580,11 @@ def positions(channels: Sequence[Channel], fs: float, interval: float = 1.0,
             if t0 is None:
                 # set the receiver clock arbitrarily: ≈ 70 ms after the earliest transmit time
                 t0 = max(t for _, t in meas) + 0.070 - s / fs
+            if sbas_state is not None:          # SBAS messages received up to this epoch
+                while sbas_next < len(sbas_msgs) and sbas_msgs[sbas_next].sample <= s:
+                    m = sbas_msgs[sbas_next]
+                    sbas_state.add(m, t0 + m.sample / fs)
+                    sbas_next += 1
             if estimator is None:
                 sol = solve(meas, ephs, t0 + s / fs, corr, mask_deg, sample=s)
             else:

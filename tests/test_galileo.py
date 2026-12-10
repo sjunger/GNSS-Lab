@@ -86,12 +86,13 @@ def test_live_search_takes_over_gps_offset(mixed):
     sz, iq = mixed
     own = search_job(iq, 0, sz.fs, list(gal.PRNS), (40,), 4, "galileo")
     assert not own["offset_reliable"] and not own["offset_given"]
-    res = search_job(iq, 0, sz.fs, list(gal.PRNS), (40,), 4, "galileo", sz.offset_hz())
+    res = search_job(iq, 0, sz.fs, list(gal.PRNS), (40,), 4, "galileo", sz.offset_hz(),
+                     "the GPS search")
     assert res["offset_given"] and res["offset_hz"] == sz.offset_hz()
     assert sorted(f["prn"] for f in res["found"]) == [11, 24]
 
     rx = LiveReceiver.__new__(LiveReceiver)        # only the state _adopt touches
-    rx.gps_offset_hz, rx.channels, rx.messages = None, {}, []
+    rx.gps_offset_hz, rx.channels, rx.messages, rx.solutions = None, {}, [], []
     rx.ring, rx.fs = SimpleNamespace(begin=0, end=0), sz.fs
     rx.par = SimpleNamespace(max_channels=12)
     rx.report = rx.messages.append
@@ -101,10 +102,28 @@ def test_live_search_takes_over_gps_offset(mixed):
     rx._adopt({"found": [], "compute_time": 0.1, "system": "gps",
                "offset_hz": 858.0, "offset_reliable": True, "offset_given": False})
     assert rx.gps_offset_hz == 858.0
+    assert rx._search_offset("galileo") == (858.0, "the GPS search")
+    assert rx._search_offset("gps") == (None, "")
     rx._adopt({"found": [], "compute_time": 0.1, "system": "galileo",
-               "offset_hz": 858.0, "offset_reliable": True, "offset_given": True})
+               "offset_hz": 858.0, "offset_reliable": True, "offset_given": True,
+               "offset_source": "the GPS search"})
     assert rx.gps_offset_hz == 858.0
     assert "frequency offset +858 Hz taken over from the GPS search" in rx.messages
+
+    # once there is a position: offset = −drift × f_L1 for both systems
+    from gnsslab.constants import C, F_L1
+    rx.ring.end = int(20 * sz.fs)
+    rx.solutions.append(SimpleNamespace(sample=19 * sz.fs, drift_mps=0.344e-6 * C))
+    for system in ("gps", "galileo"):
+        off, src = rx._search_offset(system)
+        assert off == pytest.approx(-0.344e-6 * F_L1) and "clock drift" in src
+    rx.ring.end = int(40 * sz.fs)                  # solution too old: back to the GPS search
+    assert rx._search_offset("galileo") == (858.0, "the GPS search")
+    # a GPS search with the drift offset does not overwrite the kept GPS offset
+    rx._adopt({"found": [], "compute_time": 0.1, "system": "gps",
+               "offset_hz": -542.0, "offset_reliable": True, "offset_given": True,
+               "offset_source": "the clock drift of the position fix"})
+    assert rx.gps_offset_hz == 858.0
 
 
 def test_cli_synth_and_acq(tmp_path, capsys):

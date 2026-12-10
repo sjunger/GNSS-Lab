@@ -316,12 +316,23 @@ in the live tab of the GUI run both systems at the same time.
   GPS channels are running, Galileo needs fewer satellites of its own, so
   the staged search usually stops after the 40 ms stage. The regular
   re-search with 200 ms finds the rest.
-- **Frequency offset.** As in the step tabs (see below), the Galileo search
-  takes over the frequency offset of the GPS search, because both systems
-  share one oscillator. The receiver keeps the offset of the last GPS search
-  that found at least 3 satellites. A re-search that finds fewer keeps the
-  previous value. The message reads "frequency offset … Hz taken over from
-  the GPS search". Without a usable GPS offset, Galileo estimates its own.
+- **Frequency offset.** A search estimates the receiver frequency offset as
+  the median of the Dopplers it finds. That assumes the satellite Dopplers
+  cancel out, which with 4–6 satellites they rarely do. In the live test of
+  10 December 2026, 14:30 UTC, the GPS search gave +1624 Hz. The clock drift
+  of the position fix (+0.351 ppm, confirmed by the carrier at +0.344 ppm)
+  gives −0.351 ppm × 1575.42 MHz ≈ −550 Hz, so the search was 2.2 kHz off.
+  With a limit of ±6 kHz for the satellite Doppler, an error of that size
+  can reject a true satellite. The live receiver therefore uses, for every
+  search of both systems:
+  1. once there is a position (not older than 10 s): offset = −drift × f_L1,
+     accurate to a few Hz;
+  2. before that, for Galileo: the offset of the last GPS search that found
+     at least 3 satellites (same oscillator; coarse, but better than the
+     median of one or two Galileo satellites);
+  3. otherwise the search's own estimate.
+  The message reads "frequency offset … Hz taken over from the clock drift
+  of the position fix" or "… from the GPS search".
 - **Renewed start values.** A search runs on older signal than the one that
   is current when it finishes. GPS start values are carried forward over the
   search time. For Galileo this is not good enough: a Doppler error of 60 Hz

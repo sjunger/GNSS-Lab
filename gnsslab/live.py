@@ -406,20 +406,20 @@ class EphemerisCache:
 # ---------------------------------------------------------------------------
 def search_job(iq: np.ndarray, start: int, fs: float, prns: Sequence[int],
                stages: Sequence[int], min_sats: int, system: str = "gps",
-               offset_hz: Optional[float] = None) -> dict:
+               offset_hz: Optional[float] = None, offset_source: str = "") -> dict:
     """Searches in iq (runs in its own process). Stages: integration times [ms].
 
     The next stage only runs if fewer than min_sats were found. Galileo uses
     whole 4 ms code periods (at least 40 ms). offset_hz: receiver frequency
-    offset known from an earlier GPS search (same oscillator); it replaces the
-    estimate of this search in the plausibility check.
+    offset known from the clock drift of the position fix or from an earlier
+    GPS search (same oscillator); it replaces the estimate of this search in
+    the plausibility check.
     """
     from .acquisition import AcqParams, acquire
     n = samples_per_ms(fs)
     t0 = time.time()
     best = None
     offset, reliable = None, False
-    source = "the GPS search" if offset_hz is not None else ""
     for ms in stages:
         if system == "galileo":
             ms = max(40, ms // 4 * 4)
@@ -427,7 +427,8 @@ def search_job(iq: np.ndarray, start: int, fs: float, prns: Sequence[int],
             continue
         par = gal.acq_params(fs, ms=ms, prns=list(prns)) if system == "galileo" else \
             AcqParams(fs=fs, ms=ms, prns=list(prns))
-        res = acquire(iq, par, start_sample=start, offset_hz=offset_hz, offset_source=source)
+        res = acquire(iq, par, start_sample=start, offset_hz=offset_hz,
+                      offset_source=offset_source)
         found = [{"prn": k.prn, "system": system, "doppler": float(k.doppler),
                   "code_start": float(start + k.code_phase_samples),
                   "cn0": float(k.cn0_dbhz), "ms": ms} for k in res.channels if k.ok]
@@ -439,7 +440,7 @@ def search_job(iq: np.ndarray, start: int, fs: float, prns: Sequence[int],
     return {"found": best or [], "compute_time": time.time() - t0,
             "stages": list(stages), "prns": len(prns), "system": system,
             "offset_hz": offset, "offset_reliable": reliable,
-            "offset_given": offset_hz is not None}
+            "offset_given": offset_hz is not None, "offset_source": offset_source}
 
 
 # ---------------------------------------------------------------------------
@@ -729,11 +730,9 @@ class LiveReceiver:
         others = sum(1 for lc in self.channels.values()
                      if (lc.tracker.SYSTEM == "galileo") != (system == "galileo"))
         min_sats = max(2, self.par.min_sats - others) if others else self.par.min_sats
-        # both systems share one oscillator: Galileo takes over the GPS offset,
-        # because the median of few Galileo Dopplers is coarse
-        offset = self.gps_offset_hz if system == "galileo" else None
+        offset, source = self._search_offset(system)
         self._search = self._executor().submit(search_job, iq, start, self.fs, free, stages,
-                                               min_sats, system, offset)
+                                               min_sats, system, offset, source)
         self.searches += 1
         self._next_system += 1
         name = "Galileo" if system == "galileo" else "GPS"
@@ -745,11 +744,28 @@ class LiveReceiver:
             gap = 0.5                                 # search the other system right away
         self.next_search = self.ring.end + int(gap * self.fs)
 
+    def _search_offset(self, system: str) -> tuple:
+        """Known receiver frequency offset for the next search: (offset_hz, source).
+
+        The median of the Dopplers found by a search is only a coarse estimate:
+        it assumes that the satellite Dopplers cancel out, which with 4–6
+        satellites they rarely do (live test: +1624 Hz instead of −540 Hz).
+        Once there is a position, the clock drift of the solution gives the
+        offset to a few Hz: offset = −drift × f_L1. Before that, Galileo takes
+        over the offset of the GPS search (same oscillator)."""
+        last = self.solutions[-1] if self.solutions else None
+        if last is not None and last.drift_mps is not None \
+                and self.ring.end - last.sample <= 10.0 * self.fs:
+            return -last.drift_mps / C * F_L1, "the clock drift of the position fix"
+        if system == "galileo" and self.gps_offset_hz is not None:
+            return self.gps_offset_hz, "the GPS search"
+        return None, ""
+
     def _adopt(self, res: dict) -> None:
         new = []
         if res.get("offset_given"):
             self.report(f"frequency offset {res['offset_hz']:+.0f} Hz taken over "
-                        f"from the GPS search")
+                        f"from {res.get('offset_source') or 'the GPS search'}")
         elif res.get("system", "gps") == "gps" and res.get("offset_reliable") \
                 and res.get("offset_hz") is not None:
             self.gps_offset_hz = float(res["offset_hz"])

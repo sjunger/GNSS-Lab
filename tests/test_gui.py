@@ -156,6 +156,36 @@ def test_settings_of_former_name_taken_over(app, tmp_path):
     assert old.fileName().startswith(str(tmp_path))
     old.setValue("live/systems", 2)
     old.sync()
+    old.setValue("file", "old.bin")
+    old.sync()
+    new = QtCore.QSettings(ini, QtCore.QSettings.UserScope, "j-lab", "GNSS-Lab")
+    new.setValue("file", "new.bin")          # GNSS-Lab already ran once: its value wins
+    new.sync()
     s = gui._settings(ini)
     assert s.fileName().startswith(str(tmp_path)) and "GNSS-Lab" in s.fileName()
-    assert int(s.value("live/systems")) == 2
+    assert int(s.value("live/systems")) == 2 and s.value("file") == "new.bin"
+    # only once: later changes of the old settings are not copied again
+    old.setValue("format", "int16")
+    old.sync()
+    assert gui._settings(ini).value("format") is None
+
+
+def test_german_settings_keys_mapped(app, tmp_path):
+    from PySide6 import QtCore
+    from gnsslab import gui
+    ini = QtCore.QSettings.IniFormat
+    QtCore.QSettings.setPath(ini, QtCore.QSettings.UserScope, str(tmp_path))
+    new = QtCore.QSettings(ini, QtCore.QSettings.UserScope, "j-lab", "GNSS-Lab")
+    assert new.fileName().startswith(str(tmp_path))
+    new.setValue("meta/taken_over_from_gps_lab", True)
+    new.setValue("aufnahme/lna", 24)
+    new.setValue("position/referenz", "JO31jf")
+    new.setValue("position/reference", "JO30aa")           # English key wins
+    new.setValue("datei", "/x/rec.bin")
+    new.setValue("file", "")                               # also an empty value wins
+    new.setValue("aufnahme/dauer", 90)
+    new.sync()
+    s = gui._settings(ini)
+    assert int(s.value("record/lna")) == 24 and s.value("position/reference") == "JO30aa"
+    assert s.value("file") == "" and float(s.value("record/duration")) == 90
+    assert not any(k in s.allKeys() for k in gui.LEGACY_KEYS)

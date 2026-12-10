@@ -1776,19 +1776,48 @@ class TestSignalDialog(QtWidgets.QDialog):
 
 # ---------------------------------------------------------------- main window
 
+LEGACY_KEYS = {
+    "aufnahme/amp": "record/amp", "aufnahme/bias": "record/bias",
+    "aufnahme/dauer": "record/duration", "aufnahme/lna": "record/lna",
+    "aufnahme/vga": "record/vga", "datei": "file", "geometrie": "geometry",
+    "position/referenz": "position/reference", "live/quelle": "live/source",
+    "live/speicher": "live/cache",
+}
+
+
 def _settings(fmt=None) -> QtCore.QSettings:
     """Settings of GNSS-Lab; those of the former name GPS-Lab are taken over once.
 
+    Keys that GNSS-Lab does not have yet are copied, then a marker is set.
+    Fallbacks are switched off: on macOS they add system-wide keys, so a new,
+    empty settings file would not look empty.
     fmt: QSettings format (tests use IniFormat in a temporary folder)."""
     def open_(name):
         if fmt is None:
-            return QtCore.QSettings("j-lab", name)
-        return QtCore.QSettings(fmt, QtCore.QSettings.UserScope, "j-lab", name)
+            q = QtCore.QSettings("j-lab", name)
+        else:
+            q = QtCore.QSettings(fmt, QtCore.QSettings.UserScope, "j-lab", name)
+        q.setFallbacksEnabled(False)
+        return q
     new = open_("GNSS-Lab")
-    if not new.allKeys():
+    if not new.value("meta/taken_over_from_gps_lab"):
         old = open_("GPS-Lab")
+        have = set(new.allKeys())
         for key in old.allKeys():
-            new.setValue(key, old.value(key))
+            if key not in have:
+                new.setValue(key, old.value(key))
+        new.setValue("meta/taken_over_from_gps_lab", True)
+        new.sync()
+    # keys from the time the interface was German: their values move to the
+    # English keys (only where the English key is still missing)
+    changed = False
+    for old_key, key in LEGACY_KEYS.items():
+        if new.contains(old_key):
+            if not new.contains(key):
+                new.setValue(key, new.value(old_key))
+            new.remove(old_key)
+            changed = True
+    if changed:
         new.sync()
     return new
 

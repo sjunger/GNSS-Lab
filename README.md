@@ -6,7 +6,7 @@
 > navigation, timing or any safety-related purpose. Interfaces and file
 > formats may change at any time.
 
-A GNSS receiver in Python (GPS L1 C/A; since stage 6B Galileo E1, since stage 7 BeiDou B1C),
+A GNSS receiver in Python (GPS L1 C/A; since stage 6B Galileo E1, since stage 7 BeiDou B1C and B1I),
 built step by step, that processes IQ data
 from a **HackRF One** – from the satellite search to your own position.
 It is a learning project: every stage can be followed, visualised and tested
@@ -49,7 +49,7 @@ channels:
 | 6C | Accuracy: Doppler velocity, carrier smoothing, Kalman filter | done | `gnsslab pos`/`live --solver` → [docs](docs/stage6_accuracy.md) |
 | 6B | Galileo E1: codes, acquisition, tracking, I/NAV, common GPS + Galileo position, OSNMA | done | `gnsslab pos --system both` → [docs](docs/stage6_galileo.md) |
 | 6D | EGNOS/SBAS: corrections, ionospheric grid, protection levels (HPL/VPL) | done | `gnsslab sbas`, `pos --sbas`, `live --sbas` → [docs](docs/stage6_sbas.md), [message types](docs/sbas_message_types.md) |
-| 7 | BeiDou B1C: Weil codes, acquisition, tracking, B-CNAV1 (BCH, LDPC), common GPS + Galileo + BeiDou position, live operation; BDGIM ionosphere, GPS–BeiDou bias, almanacs of all systems and a search prediction | done | `gnsslab pos`/`live --system all` → [docs](docs/stage7_beidou.md) |
+| 7 | BeiDou B1C: Weil codes, acquisition, tracking, B-CNAV1 (BCH, LDPC), common GPS + Galileo + BeiDou position, live operation; BDGIM ionosphere, GPS–BeiDou bias, almanacs of all systems and a search prediction; BeiDou B1I (1561.098 MHz) from a 20 MS/s wideband recording, D1 message | done | `gnsslab pos`/`live --system all`, `record --wide`, `split`, `pos --b1i` → [docs](docs/stage7_beidou.md) |
 
 > **Renamed.** Until December 2026 the project was called *GPS-Lab*. The
 > command `gpslab` still works as an alias of `gnsslab`; settings, the
@@ -219,6 +219,10 @@ gnsslab/
   bdgim.py         stage 7: BeiDou global ionospheric model (BDGIM)
   almanac.py       stage 7: almanacs of GPS, Galileo and BeiDou, visibility prediction
   bcnav1.py        stage 7: B-CNAV1 (BCH, 64-ary LDPC, interleaver, CRC, ephemeris, BGTO)
+  b1i.py           stage 7: BeiDou B1I Gold codes, Neumann-Hoffman code
+  b1itracking.py   stage 7: B1I tracking (GPS channel, bit start from the NH pattern)
+  d1nav.py         stage 7: BeiDou D1 (BCH(15,11), subframes, ephemeris, almanac, UTC)
+  wideband.py      stage 7: split a 20 MS/s wideband recording into the L1 and B1I bands
   osnma.py         stage 6B: OSNMA – TESLA keys, tags, DSM-KROOT/PKR, ECDSA P-256
   sbas.py          stage 6D: EGNOS/SBAS – tracking (2 ms symbols), Viterbi, messages, corrections
   plots.py         plots for the command line (matplotlib)
@@ -264,6 +268,13 @@ gnsslab synth demo.bin --locator JO31jf --duration 45 --count 8 --seed 2
 .venv/bin/python tools/manual_screenshots.py demo.bin shots
 .venv/bin/python tools/make_manual.py shots          # writes docs/GNSS-Lab-Manual.pdf
 ```
+
+## FAQ
+
+Background questions – does a thunderstorm affect the signals, what do the
+ionosphere and solar storms do, reception through a window, gain settings,
+why BeiDou time is 14 s behind GPS, how accurate the position can be:
+**[docs/faq.md](docs/faq.md)**.
 
 ## References
 

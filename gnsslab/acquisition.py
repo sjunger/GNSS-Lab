@@ -89,8 +89,11 @@ class AcqParams:
         if self.system == "beidou":
             from . import beidou
             return beidou
+        if self.system == "b1i":
+            from . import b1i
+            return b1i
         if self.system != "gps":
-            raise ValueError(f"unknown system {self.system!r} (gps, galileo, beidou)")
+            raise ValueError(f"unknown system {self.system!r} (gps, galileo, beidou, b1i)")
         return None
 
     @property
@@ -307,7 +310,7 @@ def evaluate_peaks(raw: dict, prns: Sequence[int], dopplers: np.ndarray, fs: flo
         (32 PRNs, ±10 kHz) at most z ≈ 8 at 20 ms, ≈ 6.5 at 100 ms.
     """
     n = raw["n"]
-    chips_per_sample = F_CHIP / fs
+    chips_per_sample = code_len / n                  # B1I: 2.046 Mcps, others 1.023
     excl = int(np.ceil(1.5 / chips_per_sample))      # blank ±1.5 chips around the peak
     t_coh = n / fs                                    # coherent integration time (1 code period)
     step = dopplers[1] - dopplers[0] if len(dopplers) > 1 else 0.0

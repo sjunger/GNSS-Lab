@@ -52,7 +52,12 @@ def _check_file(path: str):
 
 
 def _centre_offset(args) -> float:
-    """If the recording is not exactly on L1, the signal appears shifted by F_L1 − fc."""
+    """If the recording is not exactly on the carrier, the signal appears shifted by
+    carrier − fc. B1I: a band file of 'gnsslab split' lies on 1561.098 MHz; the
+    default --fc (L1) is taken to mean exactly that."""
+    if getattr(args, "system", "gps") == "b1i":
+        from .b1i import F_CARRIER
+        return 0.0 if args.fc == F_L1 else F_CARRIER - args.fc
     return F_L1 - args.fc
 
 
@@ -230,10 +235,11 @@ def cmd_acq(args):
     _check_file(args.file)
     gal = args.system == "galileo"
     bds = args.system == "beidou"
+    b1i_ = args.system == "b1i"
     if args.prn and args.system == "gps" and max(args.prn) > 32:
         sys.exit("GPS PRNs are 1–32")
     per = {"galileo": 4, "beidou": 10}.get(args.system, 1)
-    name = {"galileo": "Galileo", "beidou": "BeiDou"}.get(args.system, "")
+    name = {"galileo": "Galileo", "beidou": "BeiDou", "b1i": "BeiDou B1I"}.get(args.system, "")
     if args.ms is None:
         args.ms = {"galileo": 40, "beidou": 80}.get(args.system, 20)
     if args.ms % per:
@@ -242,6 +248,8 @@ def cmd_acq(args):
         sys.exit(f"{name}: --refine must be a multiple of {per}")
     if bds:
         from .beidou import PRNS as BDS_PRNS
+    if b1i_:
+        from .b1i import PRNS as BDS_PRNS
     par = AcqParams(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
                     doppler_step=args.step or {"galileo": 125.0, "beidou": 50.0}.get(
                         args.system, 250.0),
@@ -249,7 +257,8 @@ def cmd_acq(args):
                     threshold=args.threshold, z_threshold=args.significance,
                     max_sat_doppler=args.max_sat_doppler,
                     max_ppm=args.max_ppm, code_doppler=not args.no_code_doppler,
-                    prns=args.prn or (list(BDS_PRNS) if bds else list(range(1, 37 if gal else 33))),
+                    prns=args.prn or (list(BDS_PRNS) if bds or b1i_ else
+                                      list(range(1, 37 if gal else 33))),
                     system=args.system)
     n = samples_per_ms(args.fs)
     ms_read = max(args.ms, args.refine or 0)
@@ -268,6 +277,7 @@ def cmd_acq(args):
     n_dop = len(par.dopplers())
     print(f"Searching {'Galileo E1 (data + pilot, 4 ms blocks) ' if gal else ''}"
           f"{'BeiDou B1C (pilot + data, 10 ms blocks) ' if bds else ''}"
+          f"{'BeiDou B1I (2046 chips, 1 ms) ' if b1i_ else ''}"
           f"PRN {_prn_text(par.prns)}, Doppler {par.doppler_center:+.0f} Hz ±"
           f"{par.doppler_max/1000:g} kHz in {par.doppler_step:g} Hz steps ({n_dop} bins), "
           f"{par.ms} ms non-coherent …")
@@ -321,6 +331,8 @@ def _sys_name(system: str, prn: int) -> str:
         return f"E{prn:02d}"
     if system == "beidou":
         return f"C{prn:02d}"
+    if system == "b1i":
+        return f"C{prn:02d}i"
     return f"{prn:3d}"
 
 
@@ -415,6 +427,10 @@ def _acq_for_tracking(args) -> dict:
         from .beidou import acq_params as bds_acq_params
         par = bds_acq_params(args.fs, ms=max(80, args.ms // 10 * 10), doppler_max=args.doppler,
                              doppler_center=_centre_offset(args))
+    elif getattr(args, "system", "gps") == "b1i":
+        from .b1i import acq_params as b1i_acq_params
+        par = b1i_acq_params(args.fs, ms=args.ms, doppler_max=args.doppler,
+                             doppler_center=_centre_offset(args))
     else:
         par = AcqParams(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
                         doppler_center=_centre_offset(args))
@@ -422,6 +438,9 @@ def _acq_for_tracking(args) -> dict:
     # Galileo and BeiDou take over the offset of the GPS search of the same recording
     # (same oscillator); otherwise the stored clock drift of the last fix is the start value
     known = shared if shared and par.system in ("galileo", "beidou") else {}
+    if shared and par.system == "b1i":            # same oscillator, other carrier
+        from .b1i import F_CARRIER
+        known = dict(shared, offset_hz=shared["offset_hz"] * F_CARRIER / F_L1)
     if not known and not getattr(args, "no_stored_drift", False):
         from . import drift
         known = drift.start_offset()
@@ -477,9 +496,15 @@ def _compute_tracks(args):
         for system in systems:
             print(f"=== {SYSTEM_NAMES[system]} ===")
             t, par = _compute_tracks(argparse.Namespace(**{**vars(args), "system": system,
-                                                          "_shared": shared}))
+                                                          "_shared": shared, "b1i": None}))
             tracks += t
+        if getattr(args, "b1i", None):
+            tracks += _b1i_tracks(args, shared)
         return tracks, par
+    if getattr(args, "b1i", None):
+        tracks, par = _compute_tracks(argparse.Namespace(**{**vars(args), "b1i": None,
+                                                           "_shared": {}}))
+        return tracks + _b1i_tracks(args, getattr(args, "_shared", {})), par
     from .tracking import TrackParams, starts_from_acq, track_all
     _check_file(args.file)
     acq = _acq_for_tracking(args)
@@ -489,7 +514,7 @@ def _compute_tracks(args):
     par = TrackParams(fs=args.fs, fmt=args.format, duration=args.duration, coh_ms=args.coh_ms,
                       bn_pll=args.bn_pll, bn_dll=args.bn_dll, bn_fll=args.bn_fll,
                       correlator_spacing=args.correlator_spacing)
-    gal = starts[0].system in ("galileo", "beidou")
+    gal = starts[0].system in ("galileo", "beidou", "b1i")
     names = ", ".join(_sys_name(s.system, s.prn).strip() for s in starts)
     print(f"Tracking {SYSTEM_NAMES[starts[0].system] + ' ' + names if gal else 'PRN ' + names}"
           + (f" for {args.duration:g} s" if args.duration else " to the end of the file")
@@ -505,6 +530,19 @@ def _compute_tracks(args):
     tracks = track_all(args.file, starts, par, processes=args.processes, progress=progress)
     print(f"  total {time.time() - t0:.1f} s\n")
     return tracks, par
+
+
+def _b1i_tracks(args, shared) -> list:
+    """B1I tracks from the B1I band file of the same wideband recording (--b1i).
+
+    'gnsslab split' gives both band files the same sample clock, so the B1I
+    samples count on the same time line as those of the main file."""
+    _check_file(args.b1i)
+    print(f"=== BeiDou B1I ({args.b1i}) ===")
+    t, _par = _compute_tracks(argparse.Namespace(
+        **{**vars(args), "file": args.b1i, "system": "b1i", "fc": F_L1, "acq": None,
+           "_shared": shared, "b1i": None, "prn": None}))
+    return t
 
 
 def cmd_track(args):
@@ -630,11 +668,50 @@ def _tracks_and_nav(args):
     gps = [tr for tr in tracks if tr.system not in ("galileo", "beidou")]
     gal = [tr for tr in tracks if tr.system == "galileo"]
     bds = [tr for tr in tracks if tr.system == "beidou"]
-    channels = decode(gps, reference_from_file(source)) + inav.decode(gal) + bcnav1.decode(bds)
+    b1 = [tr for tr in tracks if tr.system == "b1i"]
+    gps = [tr for tr in gps if tr.system != "b1i"]
+    from . import d1nav
+    channels = decode(gps, reference_from_file(source)) + inav.decode(gal) + bcnav1.decode(bds) \
+        + d1nav.decode(b1)
     return tracks, channels, source, time.time() - t0
 
 
-SYSTEM_NAMES = {"gps": "GPS", "galileo": "Galileo", "beidou": "BeiDou"}
+SYSTEM_NAMES = {"gps": "GPS", "galileo": "Galileo", "beidou": "BeiDou", "b1i": "BeiDou B1I"}
+
+
+def _d1_report(channels, source, args) -> None:
+    """Table of the decoded BeiDou D1 subframes (B1I, stage 7 step 7)."""
+    from .d1nav import BDT_WEEK_OFFSET
+    from .navigation import gps_time_text
+    print(" Sat   bits  subframes            first BDT time             status")
+    print(" ----  ----  -------------------  -------------------------  ------")
+    for k in channels:
+        ids = " ".join(str(f.fra_id) for f in k.subframes[:10]) + \
+            (" …" if len(k.subframes) > 10 else "")
+        sow = next((f.sow for f in k.subframes), None)
+        week = None if k.week is None else k.week + BDT_WEEK_OFFSET
+        t = gps_time_text(week, sow).replace(" GPS", " BDT") if sow is not None else "–"
+        print(f" C{k.prn:02d}i {k.bits:5d}  {ids or '–':19s}  {t:25s}  {k.note}")
+    print("\n  One subframe = 6 s, one frame (SF1–5) = 30 s; SF1–3 ephemeris and clock, "
+          "SF4/5 almanac, SF5 page 10 UTC.")
+    for k in channels:
+        e = k.ephemeris
+        if not e:
+            continue
+        print(f"\n C{k.prn:02d}i: {'GEO' if e.get('geo') else 'MEO/IGSO'}, AODE {e['iode']}, "
+              f"toe {e['toe']:.0f} s, √A {e['sqrt_a']:.3f} √m, e {e['e']:.5f}, "
+              f"i0 {np.degrees(e['i0']):.2f}°, clock a0 {e['af0'] * 1e6:+.3f} µs, "
+              f"TGD1 {e['tgd1'] * 1e9:+.2f} ns, health {e['health']}")
+    u = next((k.utc for k in channels if getattr(k, "utc", None)), None)
+    if u:
+        print(f"\nBDT − UTC: {u['dt_ls']:.0f} s leap seconds (GPS − UTC = {u['dt_ls'] + 14:.0f} s), "
+              f"A0 {u['a0_utc'] * 1e9:+.2f} ns")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump({"stage": "navigation", "system": "b1i", "source": source,
+                       "channels": [k.as_dict() for k in channels]}, fh, indent=2,
+                      ensure_ascii=False, default=float)
+        print(f"\nResult saved: {args.json}")
 
 
 def _bcnav1_report(channels, source, args) -> None:
@@ -730,7 +807,15 @@ def cmd_nav(args):
     print(f"Navigation message decoded ({dt:.2f} s):\n")
     gal = [k for k in channels if getattr(k, "system", "gps") == "galileo"]
     bds = [k for k in channels if getattr(k, "system", "gps") == "beidou"]
-    channels = [k for k in channels if getattr(k, "system", "gps") not in ("galileo", "beidou")]
+    b1 = [k for k in channels if getattr(k, "system", "gps") == "b1i"]
+    channels = [k for k in channels
+                if getattr(k, "system", "gps") not in ("galileo", "beidou", "b1i")]
+    if b1:
+        _d1_report(b1, source, args if not (channels or gal or bds) else
+                   argparse.Namespace(**{**vars(args), "json": None}))
+        if not (channels or gal or bds):
+            return
+        print()
     if bds:
         _bcnav1_report(bds, source, args if not (channels or gal) else
                        argparse.Namespace(**{**vars(args), "json": None}))
@@ -882,9 +967,16 @@ def cmd_pos(args):
     bdgim = None if getattr(args, "klobuchar", False) else \
         next((k.iono for k in navc if getattr(k, "system", "") == "beidou" and k.iono), None)
     if bdgim:
-        notes.append("BeiDou: ionosphere from BDGIM (B-CNAV1 page 1)")
+        notes.append("BeiDou: ionosphere from BDGIM (B-CNAV1 page 1)"
+                     + (", also for B1I" if any(po.is_b1i(k.prn) for k in chans) else ""))
+    b1i_iono = None if bdgim else \
+        next((k.iono for k in navc if getattr(k, "system", "") == "b1i" and k.iono), None)
+    if b1i_iono and not getattr(args, "klobuchar", False):
+        notes.append("BeiDou B1I: ionosphere from the D1 Klobuchar parameters")
+    else:
+        b1i_iono = None
     corr = po.Corrections(ionosphere=not args.no_iono, troposphere=not args.no_tropo,
-                          iono_params=iono, isb=args.isb, bdgim=bdgim)
+                          iono_params=iono, isb=args.isb, bdgim=bdgim, b1i_iono=b1i_iono)
     if getattr(args, "sbas", False):
         corr, extra, more = _sbas_corrections(args, corr, tracks, chans)
         chans, notes = chans + extra, notes + more
@@ -906,10 +998,12 @@ def cmd_pos(args):
     if week is None:
         from .bcnav1 import BDT_WEEK_OFFSET
         from .inav import GST_WEEK_OFFSET
-        week = next((k.week + (BDT_WEEK_OFFSET if k.system == "beidou" else GST_WEEK_OFFSET)
+        week = next((k.week + (BDT_WEEK_OFFSET if k.system in ("beidou", "b1i")
+                               else GST_WEEK_OFFSET)
                      for k in navc if k.week is not None), None)
-    leap = iono["dt_ls"] if iono else None
+    leap, leap_src = po.leap_seconds_from(navc)
     z = po.summary(sols, args.reference, week, leap, chans)
+    z["leap_source"] = leap_src or "default"
     _store_drift(z.get("clock_drift_ppm"), args.file, args, z)
     print(f"{len(sols)} epochs solved at {args.interval:g} s intervals ({time.time() - t0:.2f} s), "
           f"solver {_solver_text(args)}\n")
@@ -917,9 +1011,12 @@ def cmd_pos(args):
                                                              for k in chans)
     mixed_bds = any(po.is_beidou(k.prn) for k in chans) and any(not po.is_beidou(k.prn)
                                                                 for k in chans)
+    mixed_b1i = any(po.is_b1i(k.prn) for k in chans) and any(not po.is_b1i(k.prn)
+                                                             for k in chans)
     print("   t [s]  sats  lat [°]      lon [°]     height [m]  PDOP  HDOP  RMS [m]  clock [km]"
           "  speed [m/s]" + ("  G+E bias [m]" if mixed else "")
-          + ("  G+C bias [m]" if mixed_bds else ""))
+          + ("  G+C bias [m]" if mixed_bds else "")
+          + ("  G+Ci bias [m]" if mixed_b1i else ""))
     step = max(1, len(sols) // 12)
     for l in sols[::step]:
         la, lo, h = l.lla
@@ -928,7 +1025,9 @@ def cmd_pos(args):
               f"{l.dop['pdop']:4.1f}  {l.dop['hdop']:4.1f}  {l.rms:7.1f}  {l.clock_m / 1000:9.2f}"
               f"  {v}" + (f"  {l.isb_m:+12.1f}" if mixed and l.isb_m is not None else
                           ("             –" if mixed else ""))
-              + (f"  {l.isb_bds_m:+12.1f}" if mixed_bds and l.isb_bds_m is not None else ""))
+              + (f"  {l.isb_bds_m:+12.1f}" if mixed_bds and l.isb_bds_m is not None else
+                 ("             –" if mixed_bds else ""))
+              + (f"  {l.isb_b1i_m:+13.1f}" if mixed_b1i and l.isb_b1i_m is not None else ""))
     sp = z["spread_m"]
     print(f"""
 Position (mean over {z['epochs']} epochs):
@@ -937,7 +1036,7 @@ Position (mean over {z['epochs']} epochs):
   spread east {sp['east']:.1f} m, north {sp['north']:.1f} m, up {sp['up']:.1f} m
   DOP: GDOP {z['dop']['gdop']:.1f}  PDOP {z['dop']['pdop']:.1f}  HDOP {z['dop']['hdop']:.1f}  \
 VDOP {z['dop']['vdop']:.1f}  TDOP {z['dop']['tdop']:.1f}
-  time: {z['gps_time']} = {z['utc']} (GPS − UTC = {z['leap_seconds']} s)
+  time: {z['gps_time']} = {z['utc']} (GPS − UTC = {z['leap_seconds']} s, from {z['leap_source']})
   receiver clock: error {z['clock_error_ms']:+.3f} ms (arbitrary start), drift {z['clock_drift_ppm']:+.3f} ppm""")
     if z.get("velocity"):
         print(_velocity_text(z["velocity"], "  "))
@@ -952,6 +1051,11 @@ VDOP {z['dop']['vdop']:.1f}  TDOP {z['dop']['tdop']:.1f}
         print(f"  GPS–BeiDou bias (receiver, after BGTO): {np.mean(isb_bds):+.1f} m "
               f"= {np.mean(isb_bds) / 0.299792458:+.1f} ns, spread {np.std(isb_bds):.1f} m "
               f"(estimated in {len(isb_bds)} of {len(sols)} epochs)")
+    isb_b1i = [l.isb_b1i_m for l in sols if l.isb_b1i_m is not None]
+    if isb_b1i:
+        print(f"  GPS–BeiDou B1I bias (receiver, after BGTO): {np.mean(isb_b1i):+.1f} m "
+              f"= {np.mean(isb_b1i) / 0.299792458:+.1f} ns, spread {np.std(isb_b1i):.1f} m "
+              f"(estimated in {len(isb_b1i)} of {len(sols)} epochs)")
     if getattr(args, "sbas", False):
         _integrity_report(sols)
     mid = sols[len(sols) // 2]
@@ -1278,11 +1382,22 @@ def cmd_record(args):
     from . import hackrf
     if os.path.exists(args.output) and not args.overwrite:
         sys.exit(f"{args.output} already exists (--overwrite to replace it).")
+    bw = args.bandwidth
+    if args.wide:
+        from . import wideband
+        if args.fs != 4e6 or args.fc != F_L1:
+            sys.exit("--wide sets --fs and --fc itself (20 MS/s at 1568.259 MHz)")
+        args.fs, args.fc, bw = wideband.WIDE_FS, wideband.WIDE_FC, bw or wideband.WIDE_BW
     par = hackrf.RecordParams(duration=args.duration, fs=args.fs, fc=args.fc, lna=args.lna,
                               vga=args.vga, amp=args.amp,
-                              antenna_power=not args.no_antenna_power)
-    print(f"HackRF recording (receive only): {args.duration:g} s, {args.fs/1e6:g} MS/s, "
-          f"{par.bytes/1e6:.0f} MB → {args.output}")
+                              antenna_power=not args.no_antenna_power, bandwidth=bw)
+    free = _free_bytes(os.path.dirname(os.path.abspath(args.output)))
+    if free is not None and par.bytes > 0.95 * free:
+        sys.exit(f"not enough disk space: {par.bytes/1e9:.1f} GB needed, "
+                 f"{free/1e9:.1f} GB free")
+    print(f"HackRF recording (receive only): {args.duration:g} s, {args.fs/1e6:g} MS/s at "
+          f"{args.fc/1e6:.3f} MHz" + (f", filter {bw/1e6:g} MHz" if bw else "")
+          + f", {par.bytes/1e6:.0f} MB → {args.output}")
     try:
         rc = hackrf.record(args.output, par)
     except (FileNotFoundError, ValueError) as e:
@@ -1292,16 +1407,56 @@ def cmd_record(args):
                  f"HackRF mode?)")
     n = os.path.getsize(args.output) // 2
     print(f"\nDone: {n} samples = {n / args.fs:.2f} s. Next step: "
-          f"gnsslab info {args.output}")
+          + (f"gnsslab split {args.output}" if args.wide else f"gnsslab info {args.output}"))
+
+
+def _free_bytes(folder: str) -> Optional[int]:
+    try:
+        import shutil
+        return shutil.disk_usage(folder).free
+    except OSError:
+        return None
+
+
+# --------------------------------------------------------------------------- split
+
+def cmd_split(args):
+    from . import wideband
+    _check_file(args.file)
+    out = wideband.output_paths(args.file)
+    for o in out.values():
+        if os.path.exists(o) and not args.overwrite:
+            sys.exit(f"{o} already exists (--overwrite to replace it).")
+    print(f"Splitting {args.file} ({args.fs/1e6:g} MS/s at {args.fc/1e6:.3f} MHz) into "
+          + ", ".join(f"{b} {wideband.BANDS[b]/1e6:.3f} MHz" for b in out)
+          + f" at {args.fs / wideband.DECIM / 1e6:g} MS/s …")
+    t0 = time.time()
+
+    def progress(frac):
+        print(f"  {100 * frac:5.1f} %", end="\r", flush=True)
+    try:
+        res = wideband.split(args.file, args.format, args.fs, args.fc, out, progress=progress)
+    except ValueError as e:
+        sys.exit(str(e))
+    print(f"\n  done in {time.time() - t0:.0f} s")
+    for b, o in out.items():
+        print(f"  {b:4s}: {o}")
+    print(f"\nNext steps:\n  gnsslab pos {out['l1']} --system all --b1i {out['b1i']}\n"
+          f"  gnsslab acq {out['b1i']} --system b1i")
+    return res
 
 
 # --------------------------------------------------------------------------- main
 
 def _tracking_options(p):
-    p.add_argument("--system", choices=("gps", "galileo", "beidou", "both", "all"),
+    p.add_argument("--system", choices=("gps", "galileo", "beidou", "b1i", "both", "all"),
                    default="gps",
                    help="gps (C/A), galileo (E1, stage 6B), beidou (B1C, stage 7), "
+                        "b1i (BeiDou B1I, a band file of 'gnsslab split'), "
                         "both (GPS + Galileo) or all three – default gps")
+    p.add_argument("--b1i", metavar="FILE",
+                   help="add BeiDou B1I from this band file of the same wideband recording "
+                        "('gnsslab split': NAME_b1i.bin with NAME_l1.bin as FILE)")
     p.add_argument("--acq", metavar="JSON",
                    help="start values from 'gnsslab acq --json'; otherwise a search runs first")
     p.add_argument("--prn", type=_prn_list, default=None,
@@ -1368,8 +1523,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("output", help="target file (int8, like hackrf_transfer)")
     p.add_argument("--duration", type=float, default=60.0, help="duration [s] (default 60)")
     _hackrf_options(p)
+    p.add_argument("--bandwidth", type=_number, default=None,
+                   help="baseband filter [Hz] (1.75M … 28M; default: hackrf_transfer's "
+                        "choice, 0.75 × fs)")
+    p.add_argument("--wide", action="store_true",
+                   help="wideband recording for GPS/Galileo/B1C and BeiDou B1I: "
+                        "20 MS/s at 1568.259 MHz, 20 MHz filter (40 MB/s) – then "
+                        "'gnsslab split'")
     p.add_argument("--overwrite", action="store_true", help="replace an existing file")
     p.set_defaults(func=cmd_record)
+
+    p = sub.add_parser("split", help="split a wideband recording into the L1 and B1I bands")
+    p.add_argument("file", help="wideband IQ file ('gnsslab record --wide')")
+    from .wideband import WIDE_FC, WIDE_FS
+    p.add_argument("--fs", type=_number, default=WIDE_FS, help="sample rate [Hz] (default 20e6)")
+    p.add_argument("--fc", type=_number, default=WIDE_FC,
+                   help="centre frequency [Hz] (default 1568.259M)")
+    p.add_argument("--format", default="int8", help="sample format (default int8)")
+    p.add_argument("--overwrite", action="store_true", help="replace existing band files")
+    p.set_defaults(func=cmd_split)
 
     p = sub.add_parser("live", help="stage 5: live operation with the HackRF (or replay)")
     p.add_argument("--file", help="replay a recording instead of the HackRF")
@@ -1467,8 +1639,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("acq", help="stage 1: satellite search (acquisition)")
     _common_input(p)
-    p.add_argument("--system", choices=("gps", "galileo", "beidou"), default="gps",
-                   help="gps (C/A), galileo (E1, stage 6B) or beidou (B1C, stage 7) – default gps")
+    p.add_argument("--system", choices=("gps", "galileo", "beidou", "b1i"), default="gps",
+                   help="gps (C/A), galileo (E1, stage 6B), beidou (B1C, stage 7) or b1i "
+                        "(BeiDou B1I, band file of 'gnsslab split') – default gps")
     p.add_argument("--ms", type=int, default=None,
                    help="integration [ms], code periods summed non-coherently "
                         "(default 20 for GPS, 40 for Galileo)")

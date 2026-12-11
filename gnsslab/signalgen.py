@@ -64,7 +64,10 @@ class SatSignal:
                                    # of week, GST) or random; pilot with secondary code;
                                    # "beidou" (B1C, stage 7): code_phase in chips of the
                                    # 10230-chip code, B-CNAV1 from nav_tow_s (GPS second of
-                                   # week, frame start) or random symbols (100/s)
+                                   # week, frame start) or random symbols (100/s);
+                                   # "b1i" (BeiDou B1I, 1561.098 MHz, stage 7 step 7):
+                                   # code_phase in chips of the 2046-chip code, D1 from
+                                   # nav_tow_s (GPS second of week) or random bits, NH code
 
 
 @dataclass
@@ -92,16 +95,31 @@ class Scenario:
     seed: Optional[int] = None
     sats: list = field(default_factory=list)
     jammers: list = field(default_factory=list)
+    fc: float = F_L1               # centre frequency of the receiver [Hz] (wideband: 1568.259 MHz)
 
     def measured_doppler(self, sat: SatSignal) -> float:
         """Frequency at which the satellite appears in baseband [Hz]."""
         eps = self.ppm * 1e-6
-        return (sat.doppler - eps * F_L1) / (1 + eps)
+        return (sat.doppler + carrier_of(sat.system) - self.fc - eps * self.fc) / (1 + eps)
 
     def offset_hz(self) -> float:
         """Common frequency offset caused by the crystal [Hz]."""
         eps = self.ppm * 1e-6
-        return -eps * F_L1 / (1 + eps)
+        return -eps * self.fc / (1 + eps)
+
+
+def carrier_of(system: str) -> float:
+    if system == "b1i":
+        from .b1i import F_CARRIER
+        return F_CARRIER
+    return F_L1
+
+
+def chip_rate_of(system: str) -> float:
+    if system == "b1i":
+        from .b1i import F_CHIP as F_B1I_CHIP
+        return F_B1I_CHIP
+    return F_CHIP
 
 
 class Generator:
@@ -124,6 +142,26 @@ class Generator:
         self.frame_lead = []      # BeiDou: code periods since the last frame start at sample 0
         for s in sz.sats:
             lead = 0
+            if s.system == "b1i":
+                from . import d1nav
+                r = np.random.default_rng(s.seed if s.seed is not None else
+                                          (None if sz.seed is None else sz.seed * 100 + s.prn))
+                if s.nav_bits is not None:
+                    b = np.asarray(s.nav_bits, dtype=np.float32)
+                elif s.nav_tow_s is not None:
+                    from .navigation import toe_for
+                    sow = (s.nav_tow_s - d1nav.BDT_GPS_S) % 604800.0
+                    sf = int(np.floor(sow / 6.0) * 6)
+                    lead = int(round((sow - sf) * 1000))           # ms since the subframe start
+                    wk = s.nav_week - d1nav.BDT_WEEK_OFFSET
+                    eph = d1nav.example_ephemeris(s.prn, toe_for(sf), wk)
+                    nb = d1nav.encode_bits(eph, s.prn, sf, n_bits + lead // 20 + 2)
+                    b = (1.0 - 2.0 * nb).astype(np.float32)
+                else:
+                    b = r.choice(np.array([-1.0, 1.0], dtype=np.float32), n_bits)
+                self.bits.append(b)
+                self.frame_lead.append(lead)
+                continue
             if s.system == "beidou":
                 from . import bcnav1
                 r = np.random.default_rng(s.seed if s.seed is not None else
@@ -184,8 +222,11 @@ class Generator:
                                    b1c_code(s.prn, "secondary")))
             elif s.system == "gps":
                 self.codes.append(ca_code(s.prn))
+            elif s.system == "b1i":
+                from .b1i import b1i_code
+                self.codes.append(b1i_code(s.prn))
             else:
-                raise ValueError(f"unknown system {s.system!r} (gps, galileo, beidou)")
+                raise ValueError(f"unknown system {s.system!r} (gps, galileo, beidou, b1i)")
         # jammers: own random generator so that the base noise stays unchanged
         self.rng_jam = np.random.default_rng(None if sz.seed is None else sz.seed + 7919)
 
@@ -196,10 +237,13 @@ class Generator:
     def _chips(self, i: int, tau):
         """Received code phase [chips] at true time tau (code grows with the Doppler)."""
         s = self.sz.sats[i]
-        return F_CHIP * (tau + self._doppler_cycles(i, tau) / F_L1) - s.code_phase
+        return chip_rate_of(s.system) * (tau + self._doppler_cycles(i, tau)
+                                         / carrier_of(s.system)) - s.code_phase
 
     def _carrier_cycles(self, i: int, tau):
-        return self._doppler_cycles(i, tau) - self.sz.ppm * 1e-6 * F_L1 * tau
+        s = self.sz.sats[i]
+        return (self._doppler_cycles(i, tau) + (carrier_of(s.system) - self.sz.fc) * tau
+                - self.sz.ppm * 1e-6 * self.sz.fc * tau)
 
     # --- expected values for tests (index i = position in sz.sats) ---
     def expected_chips(self, i: int, sample) -> np.ndarray:
@@ -211,7 +255,8 @@ class Generator:
         s = self.sz.sats[i]
         tau = np.asarray(sample, dtype=np.float64) * self.dt
         eps = self.sz.ppm * 1e-6
-        return (s.doppler + s.doppler_rate * tau - eps * F_L1) / (1 + eps)
+        return (s.doppler + s.doppler_rate * tau + carrier_of(s.system) - self.sz.fc
+                - eps * self.sz.fc) / (1 + eps)
 
     def expected_bit(self, i: int, sample) -> np.ndarray:
         """Navigation bit (±1) transmitted at the sample positions."""
@@ -238,6 +283,15 @@ class Generator:
                 p_ = code[1][ci] * code[2][(period + self.frame_lead[i]) % bds.SEC_LEN]
                 env = (np.sqrt(bds.P_DATA) * d_ + 1j * np.sqrt(bds.P_PILOT_A) * p_) \
                     * bds.subcarrier(chips) / np.sqrt(bds.P_DATA + bds.P_PILOT_A)
+                cycles = np.mod(self._carrier_cycles(i, tau), 1.0)
+                part = a * env * np.exp(1j * (2 * np.pi * cycles + s.carrier_phase))
+                sig += part * _window(tau, s.start_s, s.end_s)
+                continue
+            if s.system == "b1i":
+                from . import b1i as b1
+                ms = np.floor_divide(code_idx, b1.CODE_LEN) + self.frame_lead[i]
+                env = code[code_idx % b1.CODE_LEN] * b1.NH_SIGN[ms % 20] * \
+                    bits[np.floor_divide(ms, 20) % len(bits)]
                 cycles = np.mod(self._carrier_cycles(i, tau), 1.0)
                 part = a * env * np.exp(1j * (2 * np.pi * cycles + s.carrier_phase))
                 sig += part * _window(tau, s.start_s, s.end_s)

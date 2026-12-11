@@ -118,6 +118,8 @@ class Track:
     def name(self) -> str:
         if self.system == "beidou":
             return f"C{self.prn:02d}"
+        if self.system == "b1i":
+            return f"C{self.prn:02d}i"
         return f"E{self.prn:02d}" if self.system == "galileo" else f"PRN {self.prn}"
 
     def __len__(self):
@@ -230,6 +232,14 @@ class ChannelTracker:
     FIELDS = FIELDS
     SYSTEM = "gps"
     SYNC_PERIOD = 20                   # code periods per navigation bit
+    CODE_LENGTH = CODE_LEN             # chips per code period
+    CHIP_RATE = F_CHIP                 # [chips/s]
+    CARRIER = F_L1                     # carrier frequency [Hz] (code Doppler aiding)
+    SECONDARY: Optional[np.ndarray] = None   # ±1 per code period after the bit start
+                                             # (B1I: NH code), None = none
+
+    def _code(self, prn: int) -> np.ndarray:
+        return ca_code(prn)
 
     def __init__(self, source, start: ChannelStart, par: TrackParams,
                  capacity: int = 0, window_ms: Optional[int] = None):
@@ -312,7 +322,9 @@ class ChannelTracker:
 
         # code with margin so that early/late can reach across the period boundary
         margin = 2
-        code_ext = ca_code(start.prn)[np.arange(-margin, CODE_LEN + margin) % CODE_LEN]
+        CODE_LEN, F_CHIP, F_L1 = self.CODE_LENGTH, self.CHIP_RATE, self.CARRIER
+        sec = self.SECONDARY
+        code_ext = self._code(start.prn)[np.arange(-margin, CODE_LEN + margin) % CODE_LEN]
         half = par.correlator_spacing / 2
         out = self.data
 
@@ -367,6 +379,9 @@ class ChannelTracker:
             e = complex(bb @ code_ext[(ph + half).astype(np.int64)])
             p = complex(bb @ code_ext[ph.astype(np.int64)])
             l_ = complex(bb @ code_ext[(ph - half).astype(np.int64)])
+            if sec is not None and bit_boundary is not None:
+                sg = sec[(k - bit_boundary) % self.SYNC_PERIOD]   # wipe the secondary code
+                e, p, l_ = e * sg, p * sg, l_ * sg
 
             t_ms = out["sample"][i] = pos - rem_code / step
             t_run = t_ms / fs - t_start
@@ -510,6 +525,9 @@ def track_channel(path: str, start: ChannelStart, par: TrackParams) -> Track:
     elif start.system == "beidou":
         from .bdstracking import BeidouTracker
         v = BeidouTracker(reader, start, par, capacity=n_max // 10 + 5)
+    elif start.system == "b1i":
+        from .b1itracking import B1ITracker
+        v = B1ITracker(reader, start, par, capacity=n_max)
     elif start.system == "sbas":
         from .sbas import SbasTracker
         v = SbasTracker(reader, start, par, capacity=n_max)
@@ -586,6 +604,8 @@ def save(path: str, tracks: Sequence[Track], par: TrackParams, source: str) -> N
 def _key(system: str, prn: int) -> str:
     if system == "beidou":
         return f"bds{prn}"
+    if system == "b1i":
+        return f"b1i{prn}"
     return f"gal{prn}" if system == "galileo" else f"prn{prn}"
 
 

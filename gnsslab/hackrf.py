@@ -23,6 +23,9 @@ TRANSMIT_OPTIONS = {"-t", "-c", "-x", "-R"}
 
 LNA_STEPS = tuple(range(0, 41, 8))           # 0 … 40 dB in 8 dB steps
 VGA_STEPS = tuple(range(0, 63, 2))           # 0 … 62 dB in 2 dB steps
+# baseband filter bandwidths of the MAX2837 [Hz]
+BW_STEPS = (1.75e6, 2.5e6, 3.5e6, 5e6, 5.5e6, 6e6, 7e6, 8e6, 9e6, 10e6, 12e6, 14e6, 15e6,
+            20e6, 24e6, 28e6)
 
 INSTALL_HINT = (
     "hackrf_transfer not found. Installation: macOS 'brew install hackrf', "
@@ -39,6 +42,8 @@ class RecordParams:
     vga: int = 30                     # -g: VGA gain (baseband) [dB]
     amp: bool = False                 # -a: RF preamplifier (+14 dB)
     antenna_power: bool = True        # -p: bias tee 3.3 V for an active antenna
+    bandwidth: Optional[float] = None  # -b: baseband filter [Hz]; None = hackrf_transfer's
+                                       # default (0.75 × fs)
 
     @property
     def samples(self) -> int:
@@ -80,11 +85,16 @@ def command(path: str, par: RecordParams, program: Optional[str] = None) -> List
         raise ValueError("sample rate must be between 2 and 20 MS/s")
     if par.duration is not None and par.duration <= 0:
         raise ValueError("duration must be positive")
+    if par.bandwidth is not None and par.bandwidth not in BW_STEPS:
+        raise ValueError(f"baseband filter {par.bandwidth / 1e6:g} MHz invalid ("
+                         + ", ".join(f"{b / 1e6:g}" for b in BW_STEPS) + " MHz)")
     b = [program or PROGRAM, "-r", path,
          "-f", str(int(round(par.fc))), "-s", str(int(round(par.fs))),
          "-a", "1" if par.amp else "0",
          "-l", str(par.lna), "-g", str(par.vga),
          "-p", "1" if par.antenna_power else "0"]
+    if par.bandwidth is not None:
+        b += ["-b", str(int(round(par.bandwidth)))]
     if par.duration is not None:
         b += ["-n", str(par.samples)]
     check_receive_only(b)

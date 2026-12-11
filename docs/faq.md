@@ -1,0 +1,210 @@
+# FAQ – background questions
+
+Short answers to questions that come up around GNSS-Lab: weather, space
+weather, reception set-up, signals and accuracy. The stage documents
+explain the algorithms; this page covers the *why*.
+
+---
+
+## Weather and environment
+
+### Does a thunderstorm affect the satellite signals?
+
+Hardly the signals themselves; mainly the antenna and the receiver
+around it.
+
+* **Rain and clouds (troposphere).** At 1.2–1.6 GHz even heavy rain
+  attenuates by only tenths of a dB. More important is the water vapour:
+  it lengthens the signal path (the "wet" part of the tropospheric delay,
+  typically 5–30 cm in the zenith, somewhat more and patchier under a
+  thunderstorm). GNSS-Lab uses a standard atmosphere and cannot follow it;
+  with code positions at metre level it disappears in the noise.
+* **Ionosphere.** A single thunderstorm changes the electron density only a
+  little and locally. Research reports small travelling TEC waves above
+  large storm cells, of the order of a tenth of a TECU, i.e. millimetres to
+  centimetres on L1. A solar storm is orders of magnitude stronger (see
+  below), even though both are colloquially called a "storm".
+* **Lightning.** A stroke radiates over a wide band, but most of its energy
+  lies in the kHz to MHz range. At 1.5 GHz so little arrives that at most a
+  single very short spike shows up in the noise.
+* **What can be noticed.** A wet antenna (water film, snow or ice on the
+  housing) costs some C/N0 and can shift the phase centre slightly. Wet
+  foliage and walls nearby strengthen multipath.
+* **Safety.** With an outdoor antenna, disconnect the antenna cable from
+  the HackRF and the computer during a thunderstorm. A nearby strike
+  couples overvoltage into the coax – that is the real risk.
+
+To try it: record during a thunderstorm and compare C/N0 and the position
+spread with a fair-weather recording. Apart from a wet antenna, little
+difference is to be expected.
+
+### Do rain, snow or fog matter otherwise?
+
+Fog and light rain: no measurable effect at L-band. Snow or ice *on the
+antenna* attenuates by a few dB and is the most common weather effect in
+practice. Wet trees between antenna and satellite attenuate noticeably more
+than dry ones.
+
+### Does temperature matter?
+
+For the receiver, yes: the HackRF's TCXO drifts with temperature. GNSS-Lab
+measures the oscillator error continuously (a common Doppler offset of all
+satellites, typically around +0.3…+1.5 ppm) and estimates the clock drift in
+the position solution, so slow changes are absorbed. Fast temperature jumps
+(sun on the device, a fan switching on) show up as a changing clock drift.
+
+---
+
+## Ionosphere and space weather
+
+### What does the ionosphere do to the signals?
+
+The free electrons between about 60 and 1000 km delay the code (and advance
+the carrier phase) in proportion to the total electron content (TEC) along
+the path and to 1/f². 1 TECU (10¹⁶ electrons/m²) is 0.16 m on L1 and 0.17 m
+on B1I. In the zenith over Central Europe typical values are 5–30 TECU,
+at low elevation three times more. A single-frequency receiver can only use a
+model: Klobuchar (GPS, BeiDou D1), NeQuick-G (Galileo, not implemented), BDGIM
+(BeiDou B-CNAV1) or the EGNOS grid.
+
+### How good is BDGIM compared with a real ionosphere map?
+
+Compared with a CODE global ionosphere map (11 December 2026,
+35–70° N, −10…30° E): BDGIM lies on average 2.8 TECU below the map,
+RMS 3.4 TECU – about 0.5 m on L1. The tool `tools/bdgim_vs_ionex.py`
+repeats the comparison for any IONEX file (see
+[stage 7](stage7_beidou.md)).
+
+### What happens during a solar storm?
+
+A geomagnetic storm can raise the TEC by tens of TECU within hours and
+create irregularities. The broadcast models do not follow it: position
+errors of several metres up to tens of metres are possible. In addition,
+**scintillation** (fast fluctuations of amplitude and phase) can make the
+PLL lose lock – in Central Europe rare, at high and equatorial latitudes
+common. A strong solar radio burst can also raise the noise floor at L-band
+and lower the C/N0 of all satellites at once on the day side.
+
+### Do the Sun or Moon in the antenna's view matter?
+
+The quiet Sun adds a little noise when it is in the antenna pattern – not
+measurable with a patch antenna. The Moon: no.
+
+---
+
+## Reception set-up
+
+### Why does reception through a window work at all – and what does it cost?
+
+Normal window glass attenuates L-band by only 1–3 dB. Coated
+(low-emissivity) glass, metallised films and reinforced concrete
+attenuate far more. The larger effect is the geometry: only part of the sky
+is visible, which raises the DOP (PDOP 3–6 instead of 1.5–2) and favours
+reflections from the walls opposite. Satellites that are missing in one
+direction are usually blocked, not wrongly predicted.
+
+### Which gain settings make sense?
+
+The recording level should be well below full scale, about −30 to −35
+dBFS: GNSS signals lie below the noise anyway, and headroom protects
+against strong interferers. With an active antenna (antenna power on),
+LNA 32 dB and VGA 20–30 dB are a good start; the HackRF's RF amplifier
+(`--amp`) is usually not needed and only increases the risk of overload by
+mobile and DVB-T signals.
+
+### Why must the antenna power be switched off for a passive antenna?
+
+The HackRF supplies 3.3 V on the antenna connector ("bias tee") for active
+antennas. A passive antenna, an attenuator or a DC-short at the input does
+not need it and in the worst case short-circuits it.
+
+### Why is the wideband recording 20 MS/s and not 4 MS/s?
+
+GPS L1 / Galileo E1 / BeiDou B1C share 1575.42 MHz; BeiDou B1I lies at
+1561.098 MHz, 14.3 MHz lower. One recording centred at 1568.259 MHz with
+20 MS/s and a 20 MHz baseband filter covers both; `gnsslab split` cuts it
+digitally into two 4 MS/s bands with a common sample clock. Without an
+explicit 20 MHz filter the HackRF would choose 15 MHz and cut the bands.
+20 MS/s means 40 MB/s – about 9.6 GB for 4 minutes.
+
+### Can a recording lose samples?
+
+Yes, at high sample rates. The HackRF streams over USB 2.0; at 20 MS/s
+(40 MB/s) a busy computer or a slow disk can make hackrf_transfer drop a
+block now and then. The file looks normal (level and spectrum unchanged),
+but from that point all satellites are shifted by the same amount: every
+channel loses lock at the same moment. In the first wideband recording
+(240 s) this happened three times. At 4 MS/s (8 MB/s) it has not been
+observed. Remedies: close other programs, record to the internal SSD, keep
+recordings short, and process clean sections with `--skip` and
+`--duration`.
+
+---
+
+## Signals and systems
+
+### Why are the BeiDou GEO satellites (C01–C05, C59–C63) not decoded on B1I?
+
+They broadcast the D2 message: 500 bit/s, 2 ms bits, no Neumann-Hoffman
+code, mostly correction data for the regional service. From Central Europe
+only C05 stands a little above the horizon (about 14°); the others are below
+or just above it. The effort is not worth it for one low satellite.
+
+### Why does BeiDou time need "+14 s"?
+
+BeiDou time (BDT) started on 1 January 2006 and, like GPS time, has no leap
+seconds; at that date GPS was already 14 s ahead of UTC. Hence
+BDT = GPS time − 14 s (plus a few nanoseconds, broadcast as BGTO on B1C).
+
+### Why does each system get its own receiver bias?
+
+The signals travel through different filters, cables and – in the HackRF –
+slightly different group delays; in addition the system times are offset
+by a few nanoseconds. GNSS-Lab therefore estimates one bias each for
+Galileo, BeiDou B1C and BeiDou B1I against GPS (a few metres up to ±10 m are
+normal). B1I and B1C are different signals of the same satellites and have
+different biases.
+
+### What are "leap seconds" and where do they come from?
+
+GPS time runs without leap seconds; UTC has them. The difference (18 s since
+2017) is broadcast by GPS (subframe 4, page 18), Galileo (I/NAV word 6) and
+BeiDou (D1 subframe 5 page 10, as BDT − UTC = 4 s). GNSS-Lab uses the first
+one received, in this order.
+
+---
+
+## Accuracy
+
+### How accurate is the position?
+
+With a single frequency and broadcast corrections, a few metres
+horizontally (residuals around 1–2 m RMS in good recordings), more in
+height. Limits: ionosphere model (0.5–3 m), multipath, the geometry through
+a window, and the orbit/clock errors of the broadcast ephemerides (about
+1 m). Carrier smoothing and the Kalman filter reduce the noise, not these
+systematic errors. EGNOS improves the ionosphere and the clocks.
+
+### Why does the position wander when nothing moves?
+
+Slowly changing errors – ionosphere, multipath as the satellites move,
+switching between satellites – shift the solution by metres over minutes.
+This is normal for a single-frequency code receiver and is not a sign of
+spoofing; the guard (stage 6A) looks for other patterns (sudden jumps, equal
+C/N0, clock steps).
+
+---
+
+## Safety and legal
+
+### Does GNSS-Lab transmit anything?
+
+No. GNSS-Lab only receives. Synthetic signals (including those from
+gps-sdr-sim) are used exclusively as files and are never transmitted via
+the HackRF – transmitting on GNSS frequencies is prohibited and dangerous
+for others.
+
+### Is my position published anywhere?
+
+No. Everything is processed locally. The documentation shows only
+statistics; screenshots come from synthetic recordings.

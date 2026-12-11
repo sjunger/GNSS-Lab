@@ -1,4 +1,4 @@
-# Stage 7 – BeiDou B1C
+# Stage 7 – BeiDou B1C and B1I
 
 BeiDou-3 (BDS-3) transmits its modern open signal B1C on 1575.42 MHz, the
 carrier of GPS L1 and Galileo E1. Every recording made for GPS already
@@ -14,6 +14,8 @@ Office, December 2017), see [references.md](references.md).
 | 3 | B-CNAV1 message (BCH, LDPC, interleaver, CRC, ephemeris, BGTO) | done |
 | 4 | Common GPS + Galileo + BeiDou position (time scales) | done |
 | 5 | Live operation and user interface | done |
+| 6 | Subframe 3, BDGIM, GPS–BeiDou bias, almanacs, search prediction | done |
+| 7 | B1I with a wideband recording, D1 message, UTC from every system, BDGIM against IONEX | done |
 
 ## The signal
 
@@ -256,11 +258,133 @@ G18, G28, G31, E02, E03, E08, E32, E36, C30, C36):
   residuals do not change.
 - EOP: polar motion 0.09″/0.34″, UT1 − UTC −0.10 s; BDT − UTC: 4 s.
 
+## B1I, wideband recording and D1 (step 7)
+
+**Why a second BeiDou signal.** B1I is the open signal of BeiDou-2, kept
+on BeiDou-3: all MEO, IGSO and GEO satellites transmit it, so more
+satellites are visible than on B1C. It lies on 1561.098 MHz, 14.322 MHz
+below L1. Source: BDS-SIS-ICD-B1I-3.0 (February 2019), see
+[references.md](references.md).
+
+**Wideband recording.** `gnsslab record --wide` records 20 MS/s at
+1568.259 MHz, exactly between the two carriers (±7.161 MHz), with the
+HackRF baseband filter set to 20 MHz (`-b 20000000`; hackrf_transfer
+would otherwise choose 0.75 × fs = 15 MHz and cut both bands at the edge).
+That is 40 MB/s, 9.6 GB for 4 minutes. `gnsslab split` turns it into two
+ordinary 4 MS/s files (gnsslab/wideband.py):
+
+1. mix each band to 0 Hz with a phase-continuous table (7.161 MHz / 20 MHz
+   = 7161/20000, so a table of 20000 samples repeats exactly);
+2. low-pass with a 121-tap windowed sinc (Blackman-Harris, cut-off
+   1.8 MHz; the other band, 14.3 MHz away, ends up far below the noise);
+3. keep every fifth sample and write int8 with an RMS of 20 LSB.
+
+Both band files come from the same samples, so their sample number *k*
+means the same instant: the B1I tracks count on the time line of the L1
+file, and the position mixes them like any other channel. The filter delay
+(12 output samples) is the same for both and falls into the receiver clock.
+`NAME_split.json` records the source, scaling and filter.
+
+**Signal** (gnsslab/b1i.py). BPSK, 2.046 Mcps, a 2046-chip Gold code
+(1 ms). It is made of two 11-bit shift registers, G1 = 1+X+X⁷+X⁸+X⁹+X¹⁰+X¹¹
+and G2 = 1+X+X²+X³+X⁴+X⁵+X⁸+X⁹+X¹¹, initial state 01010101010, with the G2
+phase taps of ICD table 4-1; the 2047-chip sequence is shortened by its
+last chip. Autocorrelation side lobes and cross-correlation stay below
+175/2046. The MEO/IGSO satellites carry the D1 message (50 bit/s) and,
+on top, the 20-bit Neumann-Hoffman code 00000100110101001110 at 1 kbit/s.
+The GEOs carry D2 (500 bit/s, no NH code).
+
+**Acquisition and tracking.** The search is the GPS search with the
+2046-chip code (`--system b1i`, 1 ms coherent). The tracker is the GPS
+channel with other constants (gnsslab/b1itracking.py). The bit sync
+counts sign changes between code periods as for GPS. With the NH code they
+follow a fixed pattern of 11 changes per 20 ms, and its best position
+among the 20 shifts is the bit start. From then on every prompt is
+multiplied by its NH chip: the PLL integrates coherently over up to 20 ms
+and the bits are formed as for GPS.
+
+**D1 message** (gnsslab/d1nav.py). Subframes of 300 bits (6 s), frames of
+five subframes (30 s). Word 1 has the preamble 11100010010 and 15 plain
+bits, then one BCH(15,11) code word. Words 2–10 each hold two BCH(15,11)
+words, bit-interleaved. The decoder corrects one error per code word.
+Subframes 1–3 carry clock, ionosphere (BeiDou Klobuchar) and ephemeris;
+subframes 4/5 carry 24 + 6 almanac pages (plus 13 extension pages for
+PRN 31–63), health and the BDT–UTC parameters (subframe 5 page 10).
+Ephemeris and clock are evaluated as for GPS, with the BeiDou constants
+(μ, Ω̇e), BDT = GPS − 14 s, the group delay TGD1 and, for GEOs, the extra
+rotation by −5° of the ICD.
+
+**Position.** B1I satellites get their own ids (500 + PRN, shown as
+"C30i"). B1I is another signal than B1C, so the solution estimates a
+third receiver bias, GPS–B1I, with the same rules as for Galileo and
+B1C. If the measurements do not suffice, B1I is given up first, then B1C,
+then Galileo. Ionosphere: BDGIM (from B1C), scaled to 1561.098 MHz,
+otherwise the D1 Klobuchar parameters. Carrier smoothing, Doppler velocity
+and the Doppler check use the wavelength of each signal.
+
+```bash
+gnsslab record gnss_w.bin --wide --duration 240          # 9.6 GB
+gnsslab split gnss_w.bin                                 # gnss_w_l1.bin, gnss_w_b1i.bin
+gnsslab acq gnss_w_b1i.bin --system b1i
+gnsslab nav gnss_w_b1i.bin --system b1i
+gnsslab pos gnss_w_l1.bin --system all --b1i gnss_w_b1i.bin
+```
+
+**Synthetic checks.** Two B1I satellites, 25 s: found with the right
+Doppler and code phase, bit start from the NH pattern, D1 frames 1–3
+decoded, ephemeris complete, time mark exactly on a code start
+(tests/test_b1i.py). An orbit-consistent scenario with 7 GPS and 5 B1I
+satellites in two band files: position 0.5 m RMS residuals, GPS–B1I bias
+−0.1 m (true 0), Doppler check over both bands consistent to 0.000 ppm.
+
+**Real wideband recording** (11 December 2026, 17:20 UTC, 4 min, window
+antenna, 20 MS/s at 1568.259 MHz, level −27.5 dBFS, no clipping):
+
+- **Sample gaps.** hackrf_transfer lost samples three times in the 240 s
+  (at 49 s, 77 s and 197 s). The file shows nothing (the level stays
+  constant), but all channels lose lock at the same moment, and a new search
+  finds every satellite again shifted by the same number of samples (for
+  example 2320 at 4 MS/s for all four GPS satellites at 49 s). The clean
+  section 78–196 s was used: `--skip 78000 --duration 118`.
+- **B1I found:** C11i (a BeiDou-2 MEO, which has no B1C), C29i, C36i, C39i.
+  The search on the band file confirms the code generation (registers,
+  phase taps, truncation) on real signals.
+- **D1:** all four satellites have a complete ephemeris after the first
+  frame; the subframes run 5 1 2 3 4 5 1 … without a BCH failure. TGD1
+  between −20.7 and +19.3 ns.
+- **Position** from 13 satellites (G16, G26, G27, G28, G31, E34, C29, C36,
+  C39 on B1C, C11i, C29i, C36i, C39i): 118 epochs, residuals 1.8 m RMS, PDOP
+  3.0. GPS–B1C bias +4.4 m, GPS–B1I bias +5.6 m (both spread about 2 m).
+  The same satellite on B1C and B1I: residuals C29 +1.5 / +1.6 m,
+  C36 +1.5 / −0.1 m, C39 −1.6 / +0.9 m.
+- **Doppler check:** all 13 satellites −552.5 ± 0.2 Hz (B1I referred to L1),
+  crystal +0.351 ppm against a clock drift of +0.344 ppm. The two bands of
+  the split share one oscillator, as they should; the drift is the same as
+  in the 4 MS/s recordings of the same day.
+- **Leap seconds:** GPS page 18 did not arrive in the 2 minutes, the time
+  came from Galileo word 6 ("GPS − UTC = 18 s, from Galileo").
+
+**UTC from every system (open point 7).** GPS − UTC now comes from the first
+system that has sent it: GPS subframe 4 page 18, else Galileo word 6, else
+B-CNAV1 page 1 or D1 subframe 5 page 10 (BDT − UTC + 14 s). The output names
+the source. The EOP (polar motion, UT1 − UTC) stay display-only: a receiver
+that works in WGS-84/CGCS2000 and GPS time does not need them.
+
+**BDGIM against an ionosphere map (open point 8).** `tools/bdgim_vs_ionex.py`
+reads an IONEX map and compares the BDGIM vertical TEC on its grid. Against
+the CODE map (predicted, 11 December 2026, 14–17 UTC) with the α values of
+the recording of that day: over Europe (35–70° N, 10° W–30° E) BDGIM lies
+2.8 TECU below the map, RMS 3.4 TECU (≈ 0.5 m on L1). Globally between 60° S
+and 60° N: −2.9 TECU, RMS 5.9 TECU. BDGIM is designed to correct roughly three quarters of
+the delay; a residual of a few TECU is within that.
+
 ## Open
 
-- The EOP and BDT–UTC parameters are only decoded and shown; the receiver
-  does not need them (UTC comes from the GPS leap seconds).
-- BDGIM against an independent ionosphere map (for example an IGS map) has
-  only been compared on synthetic values and one real recording.
-- B1I (BeiDou-2 and the BDS-3 GEOs) is on another frequency (1561.098 MHz)
-  and outside the HackRF's band at the GPS centre frequency and 4 MS/s.
+- D2 (GEO satellites on B1I, 500 bit/s) is not decoded: from Central Europe
+  only C05 stands a little above the horizon.
+- B1I in live operation and in the user interface (live needs the 20 MS/s stream and the split in real
+  time); so far B1I works on files.
+- Sample gaps of hackrf_transfer at 20 MS/s are not detected automatically;
+  so far they are found with repeated searches (code phase jumps of all
+  satellites) and avoided with `--skip`/`--duration`.
+- The comparison with a final (rapid) IONEX map instead of the predicted one.

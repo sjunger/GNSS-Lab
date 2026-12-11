@@ -1764,8 +1764,7 @@ class PosTab(QtWidgets.QWidget):
         offset = {"gps": 0, "galileo": GST_WEEK_OFFSET, "beidou": BDT_WEEK_OFFSET}
         week = next((k.week + offset[_system(k)] for sys_ in ("gps", "galileo", "beidou")
                      for k in nt.channels if _system(k) == sys_ and k.week is not None), None)
-        leap = iono["dt_ls"] if iono else next(
-            (k.utc["dt_ls"] for k in nt.channels if _is_gal(k) and k.utc), None)
+        leap, _src = po.leap_seconds_from(nt.channels)
         self.summ = po.summary(self.solutions, ref, week, leap, chans) if self.solutions else None
         if self.summ and e:
             store_drift(self.summ.get("clock_drift_ppm"), e["file"], self.summ)

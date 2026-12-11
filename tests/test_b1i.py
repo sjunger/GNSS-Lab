@@ -1,0 +1,165 @@
+"""Stage 7 step 7: BeiDou B1I – codes, D1 message, tracking, wideband split, leap seconds."""
+
+import json
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from gnsslab import b1i, d1nav, hackrf, position as po, signalgen as sg, wideband
+from gnsslab.b1itracking import nh_boundary
+
+
+# --------------------------------------------------------------------------- codes
+
+def test_b1i_codes_length_balance_correlation():
+    c1, c2 = b1i.b1i_code(1).astype(float), b1i.b1i_code(2).astype(float)
+    assert len(c1) == b1i.CODE_LEN == 2046
+    assert abs(c1.sum()) <= 2 and abs(c2.sum()) <= 2
+    f1, f2 = np.fft.fft(c1), np.fft.fft(c2)
+    auto = np.real(np.fft.ifft(f1 * np.conj(f1)))
+    cross = np.real(np.fft.ifft(f1 * np.conj(f2)))
+    assert auto[0] == pytest.approx(2046)
+    assert np.max(np.abs(auto[1:])) < 200 and np.max(np.abs(cross)) < 200
+    assert len({b1i.octal_chips(p) for p in b1i.PRNS}) == len(b1i.PRNS)
+
+
+def test_geo_prns():
+    assert all(b1i.is_geo(p) for p in (1, 5, 59, 63))
+    assert not any(b1i.is_geo(p) for p in (6, 19, 30, 46))
+
+
+def test_nh_boundary_from_sign_changes():
+    rng = np.random.default_rng(1)
+    for b in (0, 7, 19):
+        hist = np.zeros(20)
+        for _ in range(60):                         # 60 data bits of 20 ms
+            bit_change = rng.random() < 0.5
+            for j in range(20):
+                if j == 0:
+                    hist[b] += bit_change
+                elif b1i.NH[j] != b1i.NH[j - 1]:
+                    hist[(b + j) % 20] += 1
+        assert nh_boundary(hist) == b
+    assert nh_boundary(np.zeros(20)) is None
+
+
+# --------------------------------------------------------------------------- D1
+
+def test_bch_corrects_one_error():
+    info = [1, 0, 1, 1, 0, 0, 1, 0, 1, 1, 1]
+    w = d1nav.bch_encode(info)
+    assert len(w) == 15
+    for i in range(15):
+        bad = list(w)
+        bad[i] ^= 1
+        out, fixed = d1nav.bch_decode(bad)
+        assert list(out) == info and fixed == 1
+
+
+def test_d1_encode_decode_fields():
+    eph = d1nav.example_ephemeris(30, 352800.0, 1092)
+    bits = d1nav.encode_bits(eph, 30, 345600, 900)        # SF1, SF2, SF3
+    assert bits[:11].tolist() == [1, 1, 1, 0, 0, 0, 1, 0, 0, 1, 0]
+    infos = [d1nav.decode_subframe(bits[i * 300:(i + 1) * 300])[0] for i in range(3)]
+    f = [d1nav.read_fields(x, t) for x, t in zip(infos, (d1nav.SF1, d1nav.SF2, d1nav.SF3))]
+    assert f[0]["fra_id"] == 1 and f[1]["fra_id"] == 2 and f[2]["fra_id"] == 3
+    assert f[0]["sow"] == 345600 and f[2]["sow"] == 345612
+    assert f[1]["sqrt_a"] == pytest.approx(eph["sqrt_a"], abs=2 ** -19)
+    assert f[2]["i0"] == pytest.approx(eph["i0"], abs=1e-8)
+    assert f[0]["af0"] == pytest.approx(eph["af0"], abs=2 ** -33)
+
+
+@pytest.fixture(scope="module")
+def b1i_file(tmp_path_factory):
+    """25 s of two B1I satellites (D1 from subframe 1), 4 MS/s on 1561.098 MHz."""
+    path = str(tmp_path_factory.mktemp("b1i") / "b1i.bin")
+    tow = 345704.0 - 4                         # GPS time → BDT second 345686, SF1 at 345690
+    sats = [sg.SatSignal(prn=30, system="b1i", doppler=1200, code_phase=300.5, cn0=44,
+                         nav_tow_s=tow),
+            sg.SatSignal(prn=14, system="b1i", doppler=-2500, code_phase=1500.2, cn0=41,
+                         nav_tow_s=tow)]
+    sz = sg.Scenario(fs=4e6, fc=b1i.F_CARRIER, ppm=0.5, seed=5, sats=sats)
+    sg.generate_file(path, sz, 25.0)
+    return path, sz
+
+
+def test_b1i_acquisition_tracking_d1(b1i_file):
+    from gnsslab import tracking as tk
+    from gnsslab.acquisition import acquire, load_window
+    path, sz = b1i_file
+    par = b1i.acq_params(4e6, prns=[30, 14, 7], doppler_max=5000)
+    iq, start = load_window(path, "int8", 4e6, par.ms, 100)
+    res = acquire(iq, par, start)
+    found = {k.prn: k for k in res.found()}
+    assert set(found) == {30, 14}
+    g = sg.Generator(sz, 100)
+    for i, s in enumerate(sz.sats):
+        assert found[s.prn].doppler == pytest.approx(sz.measured_doppler(s), abs=60)
+        delay = -g.expected_chips(i, start) % 2046          # code delay at the window start
+        assert found[s.prn].code_phase_chips == pytest.approx(delay, abs=0.3)
+    trs = tk.track_all(path, tk.starts_from_acq(res.as_dict()), tk.TrackParams(fs=4e6),
+                       processes=1)
+    assert {t.name for t in trs} == {"C30i", "C14i"}
+    chans = d1nav.decode(trs)
+    for ch in chans:
+        assert ch.ephemeris is not None, ch.note
+        assert ch.ephemeris["system"] == "b1i" and ch.ephemeris["week"] == 2448
+        tm = ch.time_mark()
+        assert tm["tow_s"] == pytest.approx(345704.0)         # GPS time of SF2 (BDT + 14 s)
+        i = [s.prn for s in sz.sats].index(ch.prn)
+        chips = g.expected_chips(i, tm["sample"])
+        # the time mark sample is a code start: chips ≡ 0 (mod 2046)
+        assert min(chips % 2046, 2046 - chips % 2046) < 0.05
+
+
+# --------------------------------------------------------------------------- wideband
+
+def test_split_moves_both_bands_to_baseband(tmp_path):
+    fs, n = wideband.WIDE_FS, 2_000_000                 # 0.1 s
+    t = np.arange(n) / fs
+    f_l1 = 1575.42e6 - wideband.WIDE_FC + 100e3      # +100 kHz in the L1 band
+    f_b1 = b1i.F_CARRIER - wideband.WIDE_FC - 200e3  # −200 kHz in the B1I band
+    rng = np.random.default_rng(0)
+    x = 20 * np.exp(2j * np.pi * f_l1 * t) + 20 * np.exp(2j * np.pi * f_b1 * t) \
+        + 10 * (rng.standard_normal(n) + 1j * rng.standard_normal(n))
+    src = str(tmp_path / "w.bin")
+    raw = np.empty(2 * n, dtype=np.int8)
+    raw[0::2], raw[1::2] = np.clip(np.round(x.real), -128, 127), np.clip(np.round(x.imag), -128, 127)
+    raw.tofile(src)
+    res = wideband.split(src)
+    from gnsslab.iq import read_iq
+    for band, f in (("l1", 100e3), ("b1i", -200e3)):
+        y = read_iq(res.outputs[band], "int8", 0, 400_000 - 100)
+        assert len(y) > 390_000
+        spec = np.abs(np.fft.fft(y[:2 ** 18])) ** 2
+        freqs = np.fft.fftfreq(2 ** 18, 1 / (fs / wideband.DECIM))
+        assert freqs[np.argmax(spec)] == pytest.approx(f, abs=50)
+        assert np.sqrt(np.mean(np.abs(y) ** 2)) == pytest.approx(wideband.TARGET_RMS, rel=0.1)
+    meta = json.load(open(res.meta_path))
+    assert meta["fs"] == 4e6 and meta["bands"]["b1i"]["fc"] == b1i.F_CARRIER
+
+
+def test_record_command_wideband_filter():
+    par = hackrf.RecordParams(duration=1.0, fs=wideband.WIDE_FS, fc=wideband.WIDE_FC,
+                              bandwidth=wideband.WIDE_BW)
+    cmd = hackrf.command("x.bin", par, program="hackrf_transfer")
+    assert cmd[cmd.index("-b") + 1] == "20000000"
+    assert cmd[cmd.index("-f") + 1] == str(int(round(wideband.WIDE_FC)))
+    assert "-t" not in cmd                                     # receive only
+    with pytest.raises(ValueError):
+        hackrf.command("x.bin", hackrf.RecordParams(bandwidth=13e6), program="hackrf_transfer")
+
+
+# --------------------------------------------------------------------------- leap seconds
+
+def test_leap_seconds_from_any_system():
+    gps = SimpleNamespace(system="gps", iono_utc={"dt_ls": 18})
+    gal = SimpleNamespace(system="galileo", utc={"dt_ls": 18})
+    bds = SimpleNamespace(system="beidou", utc={"dt_ls": 4})
+    d1 = SimpleNamespace(system="b1i", utc={"dt_ls": 4})
+    assert po.leap_seconds_from([bds, gal, gps]) == (18, "GPS")
+    assert po.leap_seconds_from([bds, gal]) == (18, "Galileo")
+    assert po.leap_seconds_from([bds]) == (18, "BeiDou")
+    assert po.leap_seconds_from([d1]) == (18, "BeiDou D1")
+    assert po.leap_seconds_from([SimpleNamespace(system="gps", iono_utc=None)]) == (None, "")

@@ -635,6 +635,7 @@ class LiveReceiver:
         self.ggto: Optional[dict] = None    # GST − GPS (Galileo word 10)
         self.bgto: Optional[dict] = None    # BDT − GPS (B-CNAV1 subframe 3, page 3)
         self.bdgim: Optional[dict] = None   # BeiDou ionosphere (B-CNAV1 page 1)
+        self.leap_other: Optional[int] = None   # GPS − UTC from Galileo or BeiDou
         self.almanac = alm_mod.AlmanacStore(self.cache.almanacs if self.par.cache else None)
         self._almanac_new = 0
         self._searches_of: Dict[str, int] = {}      # searches per system (full search cycle)
@@ -1151,6 +1152,8 @@ class LiveReceiver:
         self._take_almanacs("galileo", acc.almanac,
                             None if acc.week is None else acc.week + inav.GST_WEEK_OFFSET,
                             None if tm0 is None else tm0["tow_s"])
+        if acc.utc and acc.utc.get("dt_ls") is not None:
+            self.leap_other = int(acc.utc["dt_ls"])           # Galileo before BeiDou
         if acc.ggto and acc.ggto != self.ggto:
             first = self.ggto is None
             self.ggto = acc.ggto
@@ -1221,6 +1224,8 @@ class LiveReceiver:
                                    frames=[lc.frames[k] for k in sorted(lc.frames)])
         bcnav1._assign_time(acc)
         bcnav1._assemble(acc)
+        if acc.utc and acc.utc.get("dt_ls") is not None and self.leap_other is None:
+            self.leap_other = int(acc.utc["dt_ls"]) + po.BDT_GPS_LEAP_S
         if acc.iono and acc.iono != self.bdgim:
             if self.bdgim is None:
                 self.report(f"BeiDou ionosphere (BDGIM) received ({po.sat_label(lc.prn)})")
@@ -1499,7 +1504,12 @@ class LiveReceiver:
         return z
 
     def _leap_seconds(self) -> int:
-        return int(self.iono["dt_ls"]) if self.iono else po.DEFAULT_LEAP_SECONDS
+        """GPS − UTC: GPS page 18, else Galileo, else BeiDou (BDT − UTC + 14 s)."""
+        if self.iono:
+            return int(self.iono["dt_ls"])
+        if self.leap_other is not None:
+            return self.leap_other
+        return po.DEFAULT_LEAP_SECONDS
 
     # ---- run ---------------------------------------------------------------
     def run(self, stop: Optional[threading.Event] = None,

@@ -443,9 +443,9 @@ def test_solution_estimates_beidou_bias():
     gps = [m for m in meas if po.system_of(m[0]) == "gps"][:3]
     gal = [m for m in meas if po.is_galileo(m[0])][:2]
     bds = [m for m in meas if po.is_beidou(m[0])][:2]
-    assert po._estimate_isb(gps + gal + bds, po.Corrections()) == (True, True)
-    assert po._estimate_isb(gps[:2] + gal + bds, po.Corrections()) == (True, False)
-    assert po._estimate_isb(gps + bds + gal[:1], po.Corrections()) == (False, True)
+    assert po._estimate_isb(gps + gal + bds, po.Corrections()) == (True, True, False)
+    assert po._estimate_isb(gps[:2] + gal + bds, po.Corrections()) == (True, False, False)
+    assert po._estimate_isb(gps + bds + gal[:1], po.Corrections()) == (False, True, False)
 
 
 # --------------------------------------------------------------------------- search prediction
@@ -481,3 +481,25 @@ def test_search_prediction_skips_satellites_below_the_horizon():
     assert below and "almanac, locator JO31jf" == why
     # no almanac for a system: everything is searched
     assert rx._predict("beidou", [19, 20]) == ([19, 20], [], "")
+
+
+# --------------------------------------------------------------------------- B1I (stage 7 step 7)
+
+def test_solution_estimates_b1i_bias():
+    from gnsslab import d1nav, position as po
+    rx, ephs, meas, t_rx = _three_system_measurements(25.0, -40.0)
+    for p in (6, 14, 21, 24, 26, 30, 33, 34):
+        e = d1nav.position_ephemeris(d1nav.example_ephemeris(p, 345600.0, 1092), p)
+        tsv, _az, el = po.signal_time(e, rx, t_rx)
+        if el < 10:
+            continue
+        sid = po.sat_id("b1i", p)
+        ephs[sid] = e
+        meas.append((sid, tsv - (12345.0 + 7.5) / po.C))
+    assert sum(po.is_b1i(p) for p, _ in meas) >= 2
+    assert po.sat_label(po.sat_id("b1i", 30)) == "C30i" and not po.is_beidou(po.sat_id("b1i", 30))
+    sol = po.solve(meas, ephs, t_rx, po.Corrections(iono_params=None))
+    assert sol.isb_m == pytest.approx(25.0, abs=0.05)
+    assert sol.isb_bds_m == pytest.approx(-40.0, abs=0.05)
+    assert np.linalg.norm(sol.ecef - rx) < 0.1
+    assert sol.isb_b1i_m == pytest.approx(7.5, abs=0.05)

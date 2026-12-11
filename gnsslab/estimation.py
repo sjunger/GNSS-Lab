@@ -49,6 +49,13 @@ from .constants import C, F_L1
 
 LAMBDA = C / F_L1                     # L1 wavelength ≈ 0.19 m
 
+
+def _lam(eph_or_sat) -> float:
+    """Wavelength of the signal: B1I 0.192 m, all others L1 (0.190 m)."""
+    if isinstance(eph_or_sat, dict):
+        return C / 1561.098e6 if eph_or_sat.get("system") == "b1i" else LAMBDA
+    return C / po.carrier_hz(eph_or_sat)
+
 # white acceleration noise [m²/s³] of the motion model
 DYNAMICS = {"static": 1e-3, "walk": 0.5, "car": 10.0}
 
@@ -129,7 +136,7 @@ def clock_drift(eph: dict, t: float) -> float:
 def _rate_row(eph: dict, g: po.SatModel, f_hz: float, corr: po.Corrections):
     """Observation z = −λ·f + c·ḋt_SV − u·v_sat for the model z = −u·v + d."""
     vsat = satellite_velocity(eph, g.t_tx, g.travel, corr.sagnac)
-    z = -LAMBDA * f_hz + (C * clock_drift(eph, g.t_tx) if corr.clock else 0.0)
+    z = -_lam(eph) * f_hz + (C * clock_drift(eph, g.t_tx) if corr.clock else 0.0)
     return z - float(g.u @ vsat), g.u, vsat
 
 
@@ -195,7 +202,7 @@ class HatchSmoother:
             return p, 1
         if st is not None and 0 < s - st.s <= max_gap:
             dphi = phase - st.phase - self.offset * (s - st.s) / self.fs
-            pred = st.p - LAMBDA * dphi
+            pred = st.p - _lam(prn) * dphi
             if abs(p - pred) <= self.slip_m:
                 n = min(st.n + 1, self.window)
                 ps = p / n + (n - 1) / n * pred
@@ -367,6 +374,8 @@ class Estimator:
         self._isb_n = 0
         self.isb_bds: Optional[float] = None      # GPS–BeiDou bias [m], likewise
         self._isb_bds_n = 0
+        self.isb_b1i: Optional[float] = None      # GPS–BeiDou B1I bias [m], likewise
+        self._isb_b1i_n = 0
 
     def reset(self) -> None:
         self.initialized = False
@@ -388,7 +397,7 @@ class Estimator:
                 continue
             dt = (s - old[0]) / self.fs
             # code change minus carrier change, in cycles per second
-            rates.append(((p - old[1]) / LAMBDA + (ph - old[2])) / dt
+            rates.append(((p - old[1]) / k.wavelength + (ph - old[2])) / dt
                          - self.par.carrier_offset_hz)
         self._prev = now
         if len(rates) < 3:
@@ -447,10 +456,15 @@ class Estimator:
             self._isb_bds_n = min(self._isb_bds_n + 1, 100)
             self.isb_bds = snapshot.isb_bds_m if self.isb_bds is None else \
                 self.isb_bds + (snapshot.isb_bds_m - self.isb_bds) / self._isb_bds_n
-        if (self.isb is not None or self.isb_bds is not None) and corr.isb != "fixed":
+        if snapshot is not None and snapshot.isb_b1i_m is not None:
+            self._isb_b1i_n = min(self._isb_b1i_n + 1, 100)
+            self.isb_b1i = snapshot.isb_b1i_m if self.isb_b1i is None else \
+                self.isb_b1i + (snapshot.isb_b1i_m - self.isb_b1i) / self._isb_b1i_n
+        if (self.isb is not None or self.isb_bds is not None or self.isb_b1i is not None) \
+                and corr.isb != "fixed":
             # the filter has no bias states: it uses the averaged estimates
             corr_f = po.replace(corr, isb="fixed", isb_m=self.isb or 0.0,
-                                isb_bds_m=self.isb_bds or 0.0)
+                                isb_bds_m=self.isb_bds or 0.0, isb_b1i_m=self.isb_b1i or 0.0)
         else:
             corr_f = corr
         if snapshot is not None and rates:
@@ -494,6 +508,7 @@ class Estimator:
         if sol is not None:
             sol.isb_m = self.isb
             sol.isb_bds_m = self.isb_bds
+            sol.isb_b1i_m = self.isb_b1i
         if sol is not None and snapshot is not None:
             far = np.linalg.norm(sol.ecef - snapshot.ecef) > par.reinit_m
             self.diverged = self.diverged + 1 if far else 0

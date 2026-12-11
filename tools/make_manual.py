@@ -95,7 +95,7 @@ def content(shots: str) -> str:
 <h1 align="center" style="font-size: 30pt;">GNSS-Lab</h1>
 <p align="center" style="font-size: 15pt; color: {BLUE};">User manual</p>
 <p align="center">GNSS software receiver for HackRF One IQ data<br>
-GPS L1 C/A · Galileo E1 · BeiDou B1C · live operation · jamming and spoofing guard · OSNMA</p>
+GPS L1 C/A · Galileo E1 · BeiDou B1C/B1I · live operation · jamming and spoofing guard · OSNMA</p>
 <p align="center" class="small">Version {__version__} · {today}</p>
 <p>&nbsp;</p>
 """)
@@ -147,7 +147,8 @@ Source code: <a href="https://github.com/sjunger/GNSS-Lab">https://github.com/sj
         ["6B", "Galileo E1 incl. OSNMA authentication", c("--system galileo|both")],
         ["6C", "Accuracy: Doppler velocity, carrier smoothing, Kalman filter", c("--solver")],
         ["6D", "EGNOS (SBAS) corrections, also live", c("sbas") + ", " + c("--sbas")],
-        ["7", "BeiDou B1C with the B-CNAV1 message, also live", c("--system beidou|all")],
+        ["7", "BeiDou B1C with the B-CNAV1 message, also live; BeiDou B1I from a "
+              "wideband recording", c("--system beidou|all") + ", " + c("--b1i")],
     ], [10, 60, 30]))
 
     # ---------------------------------------------------------------- 2
@@ -275,7 +276,10 @@ gnsslab live --system both                      # live with the HackRF"""))
       " (both = GPS + Galileo, all = GPS + Galileo + BeiDou).</p>")
     cmds = [
         ("record FILE", "record with the HackRF (receive only)",
-         "--duration, --lna, --vga, --amp, --no-antenna-power, --overwrite"),
+         "--duration, --lna, --vga, --amp, --no-antenna-power, --bandwidth, --wide, "
+         "--overwrite"),
+        ("split FILE", "wideband recording (--wide) → L1 and B1I band files at 4 MS/s",
+         "--overwrite"),
         ("info FILE", "level, clipping, DC and spectrum", "--plot, --save PNG, --section"),
         ("synth FILE", "synthetic recording (file only)",
          "--duration, --locator, --count, --galileo N, --beidou N, --sat, --jammer, --spoofer, "
@@ -286,10 +290,10 @@ gnsslab live --system both                      # live with the HackRF"""))
          "--acq JSON, --prn, --duration, --bn-pll, --npz FILE, --plot, --channel PRN"),
         ("trackplot NPZ", "show saved tracking results", "--channel PRN"),
         ("nav FILE", "stage 3: navigation message (Galileo with OSNMA)",
-         "--tracks NPZ, --json, --plot, --no-osnma, --osnma-dir DIR"),
+         "--tracks NPZ, --json, --plot, --no-osnma, --osnma-dir DIR, --system b1i"),
         ("pos FILE", "stage 4: position",
          "--solver ekf|ls, --no-smoothing, --dynamics, --isb, --reference, --plot, --sbas, "
-         "--sbas-ranging"),
+         "--sbas-ranging, --b1i FILE, --klobuchar"),
         ("sbas FILE", "stage 6D: EGNOS/SBAS messages and corrections",
          "--duration, --doppler HZ, --messages"),
         ("live", "stage 5: live operation or replay",
@@ -367,6 +371,13 @@ gnsslab guard spoof.bin --fs 2M"""))
       "on the pilot, I/NAV message with Viterbi decoding and CRC, and a common position "
       "with a GPS–Galileo receiver bias. BeiDou B1C (" + c("--system all") + ") gets its "
       "own GPS–BeiDou bias and its own ionosphere model (BDGIM).</p>")
+    a("<p><b>BeiDou B1I.</b> B1I lies on 1561.098 MHz, outside the 4 MS/s band around L1. "
+      + c("gnsslab record FILE --wide") + " records 20 MS/s at 1568.259 MHz with a 20 MHz "
+      "filter (40 MB/s, 9.6 GB for 4 minutes); " + c("gnsslab split FILE") + " cuts it into "
+      + c("FILE_l1.bin") + " and " + c("FILE_b1i.bin") + " with a common sample clock. "
+      + c("gnsslab pos FILE_l1.bin --system all --b1i FILE_b1i.bin") + " then adds the B1I "
+      "satellites (shown as C30i) with a third receiver bias, GPS–B1I. B1I works on files; "
+      "the live mode stays at 4 MS/s.</p>")
     a("<p><b>Search prediction.</b> Live, the receiver keeps the almanacs of all three "
       "systems in the ephemeris cache and searches only satellites above the horizon "
       "(every fourth search checks all PRNs; " + c("--no-predict") + " switches it off).</p>")
@@ -489,8 +500,9 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
         [c("stage6_accuracy.md"), "Kalman filter, carrier smoothing, velocity"],
         [c("stage6_galileo.md"), "Galileo E1, I/NAV, OSNMA"],
         [c("stage6_sbas.md"), "EGNOS / SBAS"],
-        [c("stage7_beidou.md"), "BeiDou B1C, B-CNAV1"],
+        [c("stage7_beidou.md"), "BeiDou B1C, B-CNAV1, B1I, D1, wideband recording"],
         [c("sbas_message_types.md"), "SBAS message types: fields, EGNOS values"],
+        [c("faq.md"), "FAQ: weather, ionosphere, reception set-up, accuracy"],
         [c("references.md"), "references: standards, literature, software"],
     ], [35, 65]))
     a("<p>GNSS-Lab is free software under the GNU General Public License v3.0 or later "

@@ -20,6 +20,18 @@ automatically with synthetic data (see [Inspiration](#inspiration)).
 with screenshots, command line reference, live operation, guard, OSNMA, EGNOS and
 troubleshooting.
 
+## Screenshots
+
+Live operation: position, sky view, channels and the jamming and spoofing
+guard (replay of a synthetic recording):
+
+![Tab 6 · Live](docs/images/live.png)
+
+Tracking: navigation bits, signal strength, Doppler and PLL lock of all
+channels:
+
+![Tab 3 · Tracking](docs/images/tracking.png)
+
 ## Status
 
 | Stage | Content | Status | Command |

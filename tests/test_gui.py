@@ -401,3 +401,36 @@ def test_gui_b1i_needs_wideband_recording(app, tmp_path, monkeypatch):
     assert lt.worker is None
     assert shown and "20 MS/s" in shown[0]
     w.close()
+
+
+def test_gui_b1i_checkbox_sets_centre(app, tmp_path):
+    """The checkbox shows 20 MS/s and 1568.259 MHz; unchecking restores the fields."""
+    from PySide6 import QtCore
+    from gnsslab.gui import MainWindow
+    settings = QtCore.QSettings(str(tmp_path / "test.ini"), QtCore.QSettings.IniFormat)
+    w = MainWindow(settings)
+    w.fs.setValue(8.0)
+    w.fc.setValue(1575.42)
+    lt = w.live_tab
+    lt.wide_on.setChecked(False)
+    lt.wide_on.setChecked(True)
+    assert w.fs.value() == 20.0 and abs(w.fc.value() - 1568.259) < 1e-6
+    lt.wide_on.setChecked(False)
+    assert w.fs.value() == 8.0 and abs(w.fc.value() - 1575.42) < 1e-6
+    w.close()
+
+
+def test_gui_takes_centre_from_recording(app, tmp_path):
+    """A synthetic wideband file brings its centre along (.json), like NAME.rec.json."""
+    from PySide6 import QtCore
+    from gnsslab import wideband
+    from gnsslab.gui import MainWindow
+    path = str(tmp_path / "w.bin")
+    generate_file(path, Scenario(fs=wideband.WIDE_FS, fc=wideband.WIDE_FC, seed=2,
+                                 sats=[SatSignal(prn=4, cn0=44)]), 0.05)
+    settings = QtCore.QSettings(str(tmp_path / "test.ini"), QtCore.QSettings.IniFormat)
+    w = MainWindow(settings)
+    w.file.setText(path)
+    w.file_changed()
+    assert w.fs.value() == 20.0 and abs(w.fc.value() - 1568.259) < 1e-6
+    w.close()

@@ -1954,6 +1954,8 @@ class LiveTab(QtWidgets.QWidget):
                                 "Replay: a wideband recording (20 MS/s, 'gnsslab record "
                                 "--wide'). Needs more computing time.")
         head.addWidget(self.wide_on)
+        self._narrow = None                    # sample rate and centre before the checkbox
+        self.wide_on.toggled.connect(self._wide_toggled)
         head.addWidget(_note(
             "Live operation: search, tracking, navigation data and position run continuously. "
             "HackRF gain as in the tab “1 · Recording”; receive only. Without cached "
@@ -2011,6 +2013,24 @@ class LiveTab(QtWidgets.QWidget):
         lay.addWidget(split, 1)
         _sky(self.p_sky, {})
 
+    def _wide_toggled(self, on: bool) -> None:
+        """Wideband mode: show the real sample rate and centre (20 MS/s between L1
+        and B1I) in the common fields; unchecking restores the previous values."""
+        from . import wideband
+        m = self.main
+        if on:
+            if abs(m.fc.value() - wideband.WIDE_FC / 1e6) > 1e-6:
+                self._narrow = (m.fs.value(), m.fc.value())
+            m.fs.setValue(wideband.WIDE_FS / 1e6)
+            m.fc.setValue(wideband.WIDE_FC / 1e6)
+        elif self._narrow is not None:
+            m.fs.setValue(self._narrow[0])
+            m.fc.setValue(self._narrow[1])
+            self._narrow = None
+        elif abs(m.fc.value() - wideband.WIDE_FC / 1e6) < 1e-6:
+            m.fs.setValue(4.0)
+            m.fc.setValue(1575.42)
+
     # ---- start/stop
     def button_pressed(self):
         if self.worker is not None:
@@ -2049,9 +2069,14 @@ class LiveTab(QtWidgets.QWidget):
                 e = m.input()
                 if e is None:
                     return
-                if wide and abs(e["fs"] - 20e6) > 1:
+                fs_file = m.file_fs(e["file"])
+                if wide and fs_file is None:
+                    fs_file = e["fs"]
+                if wide and abs(fs_file - 20e6) > 1:
                     raise ValueError("B1I (wideband) needs a wideband recording at 20 MS/s "
-                                     f"– the chosen one has {e['fs'] / 1e6:g} MS/s")
+                                     f"– the chosen one has {fs_file / 1e6:g} MS/s")
+                if wide:
+                    e = dict(e, fs=fs_file)
                 source = live.FileSource(e["file"], e["fs"], e["format"],
                                          speed=1.0 if kind == 1 else 0.0)
                 cache = None
@@ -2483,6 +2508,17 @@ class MainWindow(QtWidgets.QMainWindow):
         return {"file": os.path.expanduser(path), "format": self.format.currentText(),
                 "fs": fs, "fc": self.fc.value() * 1e6}
 
+    def file_fs(self, path: str):
+        """Sample rate stored beside a recording (.json of a synthetic file or
+        .rec.json of 'gnsslab record'), None if unknown."""
+        for meta in (path + ".json", path + ".rec.json"):
+            try:
+                with open(meta, encoding="utf-8") as fh:
+                    return float(json.load(fh)["fs"])
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        return None
+
     def suggest(self, name):
         path = self.file.text().strip()
         base = Path(path).expanduser().parent if path else Path.home()
@@ -2547,9 +2583,22 @@ class MainWindow(QtWidgets.QMainWindow):
                     with open(meta, encoding="utf-8") as fh:
                         m = json.load(fh)
                     self.fs.setValue(m["fs"] / 1e6)
+                    if m.get("fc"):
+                        self.fc.setValue(m["fc"] / 1e6)
                     self.format.setCurrentText(m["format"])
                     self.log("  synthetic recording – settings taken from .json")
                 except (OSError, ValueError, KeyError):
+                    pass
+            rec = os.path.expanduser(path) + ".rec.json"
+            if os.path.isfile(rec):                # written by 'gnsslab record'
+                try:
+                    with open(rec, encoding="utf-8") as fh:
+                        m = json.load(fh)
+                    self.fs.setValue(m["fs"] / 1e6)
+                    self.fc.setValue(m["fc"] / 1e6)
+                    self.log(f"  sample rate {m['fs'] / 1e6:g} MS/s and centre "
+                             f"{m['fc'] / 1e6:.6f} MHz from .rec.json")
+                except (OSError, ValueError, KeyError, TypeError):
                     pass
 
     def test_signal(self):

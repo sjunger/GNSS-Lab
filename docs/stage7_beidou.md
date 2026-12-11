@@ -446,6 +446,30 @@ shows up as a clock jump (guard: *receiver clock*) and as lost channels
 that the next search picks up again; `gnsslab gaps` repairs a captured
 stream afterwards.
 
+Longer live tests at the antenna (11/12 December 2026, receive only) showed
+three more limits, now handled:
+
+- **Compute load.** The tracking loops run in one Python thread, once per
+  code period and channel. With GPS, Galileo, B1C and B1I (13 channels) the
+  receiver needed 93 % of a core and fell behind real time. The carrier
+  replica now comes from a 1024-step table instead of a complex exponential
+  (four times faster for that step, at most 0.18° off); 12 channels then
+  need about 45 %. The live search uses two FFT threads instead of all
+  cores and runs at lower priority, the wideband queue holds 10 s as int8,
+  and above 80 % load no further channels are taken.
+- **Signal jumps.** About every 6 minutes all channels dropped at once while
+  the level stayed – the sample stream jumped (240 µs plus whole ms, as in
+  the gaps of the recordings), without an overrun report from
+  hackrf_transfer. When at least three channels and half of all are lost
+  within 5 s, the receiver now re-acquires each of them at its known
+  Doppler and keeps its ephemeris (`signal jump: …` in the messages); the
+  time mark returns with the next subframe.
+- **Diagnostics.** Overruns, blocks dropped because the receiver fell
+  behind, and signal that is shorter than the wall clock are reported the
+  moment they happen.
+
+A full 60-minute run with these changes is still to be done.
+
 The B1I search uses the frequency offset of the GPS search scaled to
 1561.098 MHz; D1 is decoded every 2 s from the stored window, subframes
 are collected by absolute code period, the ephemeris is complete after

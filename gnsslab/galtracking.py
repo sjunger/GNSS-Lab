@@ -55,7 +55,8 @@ import numpy as np
 
 from . import galileo as gal
 from .constants import F_CHIP, F_L1
-from .tracking import (FIELDS, MODE_FLL, MODE_PLL, ChannelTracker, DataLost, _cn0_moments)
+from .tracking import (FIELDS, MODE_FLL, MODE_PLL, ChannelTracker, DataLost, _cn0_moments,
+                       carrier_replica)
 
 GAL_FIELDS = FIELDS + ("id", "qd")
 
@@ -178,7 +179,7 @@ class GalileoTracker(ChannelTracker):
             i = k - self.k0
             idx = idx_cache[:blk]
             phase = rem_carrier + (f_carrier / fs) * idx
-            bb = x * np.exp(-2j * np.pi * phase).astype(np.complex64)
+            bb = x * carrier_replica(phase)
             ph = rem_code + step * idx                       # chips
             hp = 2 * ph + margin                             # half chips incl. margin
             ip_ = hp.astype(np.int64)

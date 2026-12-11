@@ -40,3 +40,12 @@ def test_delay_for_is_cached_and_scaled():
     d1 = nq.delay_for(ai, rx, sat, 2448, 300000.0)
     d5 = nq.delay_for(ai, rx, sat, 2448, 300000.0, f_hz=1176.45e6)
     assert d1 > 0 and d5 / d1 == pytest.approx((1575.42 / 1176.45) ** 2)
+
+
+def test_delay_for_absurd_input_gives_zero():
+    """A solution gone astray must not raise (live run ended with OverflowError)."""
+    ai = {"ai0": 130.0, "ai1": -0.26, "ai2": -0.007}
+    sat = (20.0, 10.0, 23.2e6)
+    assert nq.delay_for(ai, (50.0, 7.0, 100.0), sat, 10**9, 0.0) == 0.0
+    assert nq.delay_for(ai, (50.0, 7.0, 100.0), sat, 2400, float("nan")) == 0.0
+    assert nq.delay_for(ai, (50.0, 7.0, 5e7), sat, 2400, 1000.0) == 0.0

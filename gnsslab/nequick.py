@@ -460,6 +460,13 @@ def delay_for(ai: dict, rx_lla: tuple, sat_lla: tuple, week: int, t_gps: float,
     irrelevant for the model). Cached: 0.01° at the receiver, 0.05° for the satellite,
     30 s in time – the model changes far less over that."""
     from datetime import datetime, timedelta, timezone
+    # a solution that went astray (e.g. right after a jump in the sample stream)
+    # can bring an absurd time or receiver height: no ionosphere for those
+    # (live test: OverflowError from datetime ended a run)
+    secs = week * 604800.0 + t_gps
+    if not (np.isfinite(secs) and 0.0 <= secs < 1e10 and np.all(np.isfinite(rx_lla))
+            and np.all(np.isfinite(sat_lla)) and -1e4 < rx_lla[2] < 1e6):
+        return 0.0
     coeff = (float(ai.get("ai0", 0.0)), float(ai.get("ai1", 0.0)), float(ai.get("ai2", 0.0)))
     key = (coeff, round(rx_lla[0], 2), round(rx_lla[1], 2), round(rx_lla[2] / 100.0),
            round(sat_lla[0] / 0.05), round(sat_lla[1] / 0.05), int((week * 604800 + t_gps) // 30))

@@ -60,6 +60,20 @@ MODE_PLL = 1         # phase control, coherent integration within a bit
 MODE_TEXT = {MODE_FLL: "FLL", MODE_PLL: "PLL"}
 
 
+# carrier replica from a table: 1024 phase steps (at most 0.18° off, a loss far
+# below 0.01 dB) instead of a complex exponential – four times faster, and the
+# tracking loops run once per code period for every channel in real time
+CARRIER_STEPS = 1024
+_CARRIER_TABLE = np.exp(-2j * np.pi * np.arange(CARRIER_STEPS) / CARRIER_STEPS) \
+    .astype(np.complex64)
+
+
+def carrier_replica(phase: np.ndarray) -> np.ndarray:
+    """exp(−2πi·phase) for phases in cycles (|phase| < 1000)."""
+    k = ((phase + 1024.0) * CARRIER_STEPS + 0.5).astype(np.int64) & (CARRIER_STEPS - 1)
+    return _CARRIER_TABLE[k]
+
+
 @dataclass
 class TrackParams:
     """Control loop settings (defaults designed for weak signals)."""
@@ -373,7 +387,7 @@ class ChannelTracker:
             idx = idx_cache[:blk]
             # wipe off the carrier
             phase = rem_carrier + (f_carrier / fs) * idx
-            bb = x * np.exp(-2j * np.pi * phase).astype(np.complex64)
+            bb = x * carrier_replica(phase)
             # correlators early / prompt / late
             ph = rem_code + step * idx + margin
             e = complex(bb @ code_ext[(ph + half).astype(np.int64)])

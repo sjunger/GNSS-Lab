@@ -345,6 +345,25 @@ class HackRFSource(Source):
                 self.error = f"hackrf_transfer exited (code {code}): {last}"
 
 
+SEARCH_FFT_WORKERS = 2
+# compute load (share of one core) above which no further channels are taken:
+# the tracking runs in one Python thread; live test with 13 channels in the
+# wideband mode: 93 %, then the receiver fell behind and lost every channel
+MAX_LOAD = 0.8
+# about 5 % of a core per channel at 4 MS/s (live: 4 channels 46 %, 13 channels
+# 93 %, the rest is the fixed load of ring buffers, guard and position)
+LOAD_PER_CHANNEL = 0.05
+
+
+def _lower_priority() -> None:
+    """Search process: a long search must not slow down tracking (live test:
+    the receiver fell 4 s behind real time during a 25 s search)."""
+    try:
+        os.nice(10)
+    except (AttributeError, OSError):          # pragma: no cover - Windows
+        pass
+
+
 def _source_spec(src: Source) -> tuple:
     """Recipe to rebuild a source in another process."""
     if isinstance(src, HackRFSource):
@@ -437,9 +456,12 @@ class WideSource(Source):
     files of `gnsslab split`."""
     name = "Wideband"
 
-    def __init__(self, inner: Source, process: bool = True, **kw):
+    def __init__(self, inner: Source, process: bool = True, buffer_s: float = 10.0, **kw):
         from .wideband import DECIM, Splitter
-        super().__init__(inner.fs / DECIM, "int8", blocking=inner.blocking, **kw)
+        # the bands wait as int8 (2 bytes per sample): 10 s bridge a receiver that
+        # falls behind during a long satellite search (live test: 4 s behind)
+        super().__init__(inner.fs / DECIM, "int8", blocking=inner.blocking,
+                         buffer_s=buffer_s, **kw)
         self.inner = inner
         self.process = process
         self.splitter = Splitter(inner.fs)
@@ -468,6 +490,40 @@ class WideSource(Source):
             with self._side_lock:
                 self.side.pop(self.read - l1.size, None)
 
+    def _store_raw(self, start: int, l1: bytes, b1i: bytes) -> None:
+        """Queue int8 bands as they come from the split process; converted in fetch."""
+        n = len(l1) // 2
+        if n == 0:
+            return
+        if start > self.read:
+            self.dropped += start - self.read
+            self.read = start
+        with self._side_lock:
+            self.side[self.read] = b1i
+            for k in [k for k in self.side if k < self.read - self.q.maxsize * 2 * n]:
+                del self.side[k]
+        start = self.read
+        self.read += n
+        try:
+            if self.blocking:
+                while not self._stop.is_set():
+                    try:
+                        self.q.put((start, l1), timeout=0.1)
+                        return
+                    except queue.Full:
+                        continue
+            else:
+                self.q.put_nowait((start, l1))
+        except queue.Full:
+            self.dropped += n
+            with self._side_lock:
+                self.side.pop(start, None)
+
+    def fetch(self, max_blocks: int = 1) -> list:
+        fmt = get_format("int8")
+        return [(start, raw_to_iq(np.frombuffer(iq, np.int8), fmt) if isinstance(iq, bytes) else iq)
+                for start, iq in super().fetch(max_blocks)]
+
     def _run(self) -> None:
         if self.process:
             self._run_process()
@@ -482,7 +538,6 @@ class WideSource(Source):
         proc = ctx.Process(target=split_worker, args=(_source_spec(self.inner), q, stop),
                            name="gnsslab-split", daemon=True)
         proc.start()
-        fmt = get_format("int8")
         try:
             while True:
                 if self._stop.is_set():
@@ -496,9 +551,7 @@ class WideSource(Source):
                     continue
                 if item[0] == "data":
                     _, end, l1, b1i = item
-                    l1 = raw_to_iq(np.frombuffer(l1, np.int8), fmt)
-                    b1i = raw_to_iq(np.frombuffer(b1i, np.int8), fmt)
-                    self._store(end - l1.size, l1, b1i)
+                    self._store_raw(end - len(l1) // 2, l1, b1i)
                 elif item[0] == "info":
                     z = item[1]
                     self.info = dict(z["info"], filled=z["filled"])
@@ -545,7 +598,10 @@ class WideSource(Source):
 
     def take_band(self, start: int) -> Optional[np.ndarray]:
         with self._side_lock:
-            return self.side.pop(start, None)
+            band = self.side.pop(start, None)
+        if isinstance(band, bytes):
+            band = raw_to_iq(np.frombuffer(band, np.int8), get_format("int8"))
+        return band
 
 
 # ---------------------------------------------------------------------------
@@ -652,7 +708,11 @@ def search_job(iq: np.ndarray, start: int, fs: float, prns: Sequence[int],
     the plausibility check. offset_prior: offset_hz is only a stored start
     value, checked against the detections (see check_plausibility).
     """
+    from . import acquisition
     from .acquisition import AcqParams, acquire
+    # two FFT threads: tracking (one core), split and hackrf_transfer keep theirs
+    # (live test: a search on all cores pushed the tracking behind real time)
+    acquisition.FFT_WORKERS = SEARCH_FFT_WORKERS
     n = samples_per_ms(fs)
     t0 = time.time()
     best = None
@@ -860,8 +920,17 @@ class LiveReceiver:
             self.sbas = sbas.LiveSbas(self.fs, self.par.track, self.par.sbas_test,
                                       window_s=self.par.window_s, report=self.report)
         self._new: List[str] = []
+        self._overruns_seen = 0
+        self._dropped_seen = 0
+        self._recent_losses: List[dict] = []
+        self._reacq: List[dict] = []
+        self._jump_until = -1.0
+        self.jumps = 0
+        self._wall0: Optional[float] = None
+        self._short_seen = 0.0
+        self._full_noted = False
         self.compute_time = 0.0
-        self._last = deque(maxlen=50)       # (signal time, compute time) for the load
+        self._last = deque(maxlen=200)      # (signal time, compute time) for the load (~10 s)
         self.ggto: Optional[dict] = None    # GST − GPS (Galileo word 10)
         self.bgto: Optional[dict] = None    # BDT − GPS (B-CNAV1 subframe 3, page 3)
         self.bdgim: Optional[dict] = None   # BeiDou ionosphere (B-CNAV1 page 1)
@@ -895,7 +964,8 @@ class LiveReceiver:
             if self.par.process_for_search:
                 try:
                     import multiprocessing as mp
-                    self._ex = ProcessPoolExecutor(1, mp_context=mp.get_context("spawn"))
+                    self._ex = ProcessPoolExecutor(1, mp_context=mp.get_context("spawn"),
+                                                   initializer=_lower_priority)
                 except (OSError, ValueError):
                     self._ex = None
             if self._ex is None:
@@ -923,7 +993,10 @@ class LiveReceiver:
                 self.sbas.advance(self.ring.end)
                 self.sbas.feed(self._gps_time_of)
                 self._check_sbas_search()
+            self._overruns()
+            self._behind()
             self._losses()
+            self._reacquire()
             self._guard_step()
             self._check_search()
             self._navigation()
@@ -937,11 +1010,70 @@ class LiveReceiver:
                 self._check_peaks(wait=True)
         return len(blocks)
 
+    def _behind(self) -> None:
+        """Blocks the source dropped because the receiver fell behind real time,
+        and (live) signal that went missing before it reached us: the signal
+        received plus the backlog must keep pace with the wall clock."""
+        if not self.source.blocking and isinstance(self.source, (HackRFSource, WideSource)):
+            now = time.time()
+            got = (self.ring.end + self.source.backlog) / self.fs
+            if self._wall0 is None:
+                self._wall0 = now - got
+            else:
+                short = (now - self._wall0) - got
+                if short > self._short_seen + 0.2:
+                    self.report(f"signal {short - self._short_seen:.2f} s shorter than the time "
+                                f"that passed – samples lost before the receiver "
+                                f"(USB or split process)")
+                    self._short_seen = short
+        d = self.source.dropped
+        if d > self._dropped_seen + 0.05 * self.fs:
+            self.report(f"receiver behind real time: {(d - self._dropped_seen) / self.fs:.1f} s "
+                        f"of signal dropped (compute load {100 * (self.load() or 0):.0f} %) – "
+                        f"channels may be lost")
+            self._dropped_seen = d
+
+    def _room(self) -> Optional[int]:
+        """How many more channels fit below MAX_LOAD (None: no limit known yet)."""
+        src = getattr(self, "source", None)
+        if src is None or src.blocking or not hasattr(self, "_last"):
+            return None                         # replay as fast as possible: no real time
+        load = self.load()
+        sig = sum(a for a, _ in self._last)
+        if load is None or sig < 5.0 or load < 0.75 * MAX_LOAD:
+            return None
+        return max(0, int((MAX_LOAD - load) / LOAD_PER_CHANNEL))
+
+    def _overruns(self) -> None:
+        """hackrf_transfer counts dropped USB transfers ("overruns"). The stream
+        just gets shorter, so every tracked signal jumps by an unknown number
+        of samples: say so at once (instead of a puzzling burst of losses and
+        guard alarms) and search again soon."""
+        n = (self.source.info or {}).get("overflows")
+        if n is None or n == self._overruns_seen:
+            return
+        new = n - self._overruns_seen
+        self._overruns_seen = n
+        longest = self.source.info.get("longest_bytes")
+        self.report(f"hackrf_transfer: {new} overrun{'s' if new > 1 else ''} – samples lost on "
+                    f"USB" + (f" (longest so far {longest} bytes)" if longest else "")
+                    + ", the signal jumps; channels may be lost and are searched again")
+        if self._search is None:
+            self.next_search = min(self.next_search, self.ring.end + int(1.0 * self.fs))
+
     def _losses(self) -> None:
+        lost = []
         for prn, lc in list(self.channels.items()):
             if lc.tracker.active:
                 continue
             del self.channels[prn]
+            v = lc.tracker
+            nn = v.k - v.k0
+            dop = float(v.data["f_carrier"][nn - 1]) if nn > 0 else None
+            if dop is not None and v.bit_boundary is not None:     # was tracking properly
+                lost.append({"t": self.ring.end / self.fs, "sid": prn, "prn": v.prn,
+                             "system": lc.system, "doppler": dop, "eph": lc.eph,
+                             "eph_source": lc.eph_source, "week": lc.week})
             self.lost[prn] = lc.tracker.status
             # diagnosis: C/N0 shortly before the loss and before that
             v = lc.tracker
@@ -965,6 +1097,8 @@ class LiveReceiver:
             # search for lost satellites again soon
             if self._search is None:
                 self.next_search = min(self.next_search, self.ring.end + int(1.0 * self.fs))
+        if lost:
+            self._jump_check(lost)
 
     # ---- guard (stage 6A) --------------------------------------------------
     def _guard_step(self) -> None:
@@ -1046,6 +1180,15 @@ class LiveReceiver:
             self.next_search = self.ring.end + int(self.par.research_every_s * self.fs)
             return
         first = self.searches < len(systems)
+        room = self._room()
+        if room == 0 and len(self.channels) >= self.par.min_sats:
+            if not self._full_noted:
+                self.report(f"compute load {100 * self.load():.0f} % – no further satellites "
+                            f"searched (real-time limit {100 * MAX_LOAD:.0f} %)")
+                self._full_noted = True
+            self.next_search = self.ring.end + int(self.par.research_every_s * self.fs)
+            return
+        self._full_noted = False
         count = self._searches_of.get(system, 0)
         self._searches_of[system] = count + 1
         skipped, why = [], ""
@@ -1250,7 +1393,14 @@ class LiveReceiver:
                     and res.get("offset_hz") is not None:
                 self.gps_offset_hz = float(res["offset_hz"])
         target = max(self.ring.begin, self.ring.end - int(0.2 * self.fs))
-        for f in res["found"]:
+        room = self._room()
+        found = sorted(res["found"], key=lambda f: -f["cn0"])
+        if room is not None and len(self.channels) >= self.par.min_sats and len(found) > room:
+            what = f"only the {room} strongest of" if room else "none of the"
+            self.report(f"compute load {100 * self.load():.0f} %: {what} {len(found)} found "
+                        f"satellites taken (real-time limit)")
+            found = found[:room]
+        for f in found:
             system = f.get("system", "gps")
             sid = po.sat_id(system, f["prn"])
             if sid in self.channels or len(self.channels) >= self.par.max_channels:
@@ -1262,44 +1412,96 @@ class LiveReceiver:
                 f = self._refresh(f)
                 if f is None:
                     continue
-            # advance the start value by whole code periods into the present
-            cls, per_s = SYSTEM_INFO[system][:2]
-            period = self.fs / per_s / (1 + f["doppler"] / CARRIER.get(system, F_L1))
-            m = max(0, int(np.ceil((target - f["code_start"]) / period)))
-            start = ChannelStart(f["prn"], f["doppler"], f["code_start"] + m * period,
-                                 system=system)
-            v = cls(self._ring(system), start, self.par.track,
-                    window_ms=int(self.par.window_s * per_s))
-            v.advance(self.ring.end)
-            lc = LiveChannel(tracker=v, begin=int(start.code_start_sample), sid=sid,
-                             next_nav=self.ring.end + int(self.par.nav_every_s * self.fs))
-            self.channels[sid] = lc
-            self.lost.pop(sid, None)
+            self._start_channel(f, target)
             name = str(f["prn"]) if system == "gps" else po.sat_label(sid)
             new.append(f"{name} ({f['cn0']:.0f} dB-Hz)")
         self.report(f"search done ({res['compute_time']:.1f} s): "
                     + (("new " + ", ".join(new)) if new else "no new satellites"))
 
-    def _refresh(self, f: dict) -> Optional[dict]:
-        """Re-acquire one Galileo or BeiDou satellite in the latest 200 ms
-        (±250 Hz around f)."""
-        from .acquisition import acquire
-        ms = 200
-        iq, start = self.ring.latest(ms * samples_per_ms(self.fs))
-        mod = gal if f.get("system") == "galileo" else bds
-        par = mod.acq_params(self.fs, ms=ms, prns=[f["prn"]], doppler_center=f["doppler"],
-                             doppler_max=250.0,
-                             doppler_step=62.5 if mod is gal else 25.0)
+    def _refresh(self, f: dict, quiet: bool = False) -> Optional[dict]:
+        """Re-acquire one satellite in the latest signal around its known Doppler
+        (±250 Hz): GPS and B1I over 40 ms, Galileo and BeiDou B1C over 200 ms."""
+        from .acquisition import AcqParams, acquire
+        system = f.get("system", "gps")
+        ms = 40 if system in ("gps", "b1i") else 200
+        iq, start = self._ring(system).latest(ms * samples_per_ms(self.fs))
+        kw = dict(ms=ms, prns=[f["prn"]], doppler_center=f["doppler"], doppler_max=250.0)
+        if system == "galileo":
+            par = gal.acq_params(self.fs, doppler_step=62.5, **kw)
+        elif system == "beidou":
+            par = bds.acq_params(self.fs, doppler_step=25.0, **kw)
+        elif system == "b1i":
+            par = b1i_mod.acq_params(self.fs, doppler_step=125.0, **kw)
+        else:
+            par = AcqParams(fs=self.fs, doppler_step=125.0, **kw)
         try:
             k = acquire(iq, par, start_sample=start).channels[0]
         except (ValueError, IndexError):
             return None
         if not k.ok:
-            name = po.sat_label(po.sat_id(f.get("system", "galileo"), f["prn"]))
-            self.report(f"{name}: not confirmed in the current signal – skipped")
+            if not quiet:
+                name = po.sat_label(po.sat_id(system, f["prn"]))
+                self.report(f"{name}: not confirmed in the current signal – skipped")
             return None
         return {**f, "doppler": float(k.doppler), "code_start": float(start + k.code_phase_samples),
                 "cn0": float(k.cn0_dbhz)}
+
+    def _start_channel(self, f: dict, target: int) -> LiveChannel:
+        """Start tracking from an acquisition result f (advanced into the present)."""
+        system = f.get("system", "gps")
+        sid = po.sat_id(system, f["prn"])
+        cls, per_s = SYSTEM_INFO[system][:2]
+        period = self.fs / per_s / (1 + f["doppler"] / CARRIER.get(system, F_L1))
+        m = max(0, int(np.ceil((target - f["code_start"]) / period)))
+        start = ChannelStart(f["prn"], f["doppler"], f["code_start"] + m * period,
+                             system=system)
+        v = cls(self._ring(system), start, self.par.track,
+                window_ms=int(self.par.window_s * per_s))
+        v.advance(self.ring.end)
+        lc = LiveChannel(tracker=v, begin=int(start.code_start_sample), sid=sid,
+                         next_nav=self.ring.end + int(self.par.nav_every_s * self.fs))
+        self.channels[sid] = lc
+        self.lost.pop(sid, None)
+        return lc
+
+    # ---- signal jumps --------------------------------------------------------
+    def _jump_check(self, lost: List[dict]) -> None:
+        """Many channels lost within a few seconds while the level stays: the
+        sample stream jumped (the HackRF drops USB data now and then without a
+        report – live test: about every 6 minutes, 240 µs + whole ms). Every
+        channel then sits on the wrong code phase. Instead of the slow full
+        searches, each lost satellite is re-acquired at its known Doppler; its
+        ephemeris is kept, the time mark comes back with the next subframe."""
+        t = self.ring.end / self.fs
+        self._recent_losses = [x for x in self._recent_losses if t - x["t"] <= 5.0] + lost
+        n_lost = len(self._recent_losses)
+        if self._jump_until < t and n_lost >= 3 and \
+                n_lost >= 0.5 * (n_lost + len(self.channels)):
+            self._jump_until = t + 10.0
+            self.jumps += 1
+            self.report(f"signal jump: {n_lost} channels lost at once (level unchanged) – "
+                        f"samples missing in the stream; re-acquiring at the known Doppler")
+            self._reacq.extend(self._recent_losses)
+        elif self._jump_until >= t:
+            self._reacq.extend(lost)
+
+    def _reacquire(self) -> None:
+        """One satellite per step (an acquisition takes 0.1–0.3 s)."""
+        while self._reacq:
+            x = self._reacq.pop(0)
+            if x["sid"] in self.channels:
+                continue
+            f = self._refresh({"prn": x["prn"], "system": x["system"], "doppler": x["doppler"],
+                               "cn0": 0.0}, quiet=True)
+            name = po.sat_label(x["sid"])
+            if f is None:
+                self.report(f"{name}: not found again after the jump – left to the search")
+                return
+            lc = self._start_channel(f, max(self.ring.begin, self.ring.end - int(0.2 * self.fs)))
+            if x.get("eph") is not None:
+                lc.eph, lc.eph_source, lc.week = x["eph"], x["eph_source"], x["week"]
+            self.report(f"{name}: back after the jump ({f['cn0']:.0f} dB-Hz)")
+            return
 
     # ---- navigation data ---------------------------------------------------
     def _navigation(self) -> None:

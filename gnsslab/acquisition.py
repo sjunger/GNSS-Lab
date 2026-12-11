@@ -49,14 +49,18 @@ import numpy as np
 from .cacode import sampled_code
 from .constants import CODE_LEN, F_CHIP, F_L1, PRNS
 
+# FFT threads of the search: all cores (-1) offline; live operation limits them
+# (live.search_job), because the tracking needs a core of its own in real time
+FFT_WORKERS = -1
+
 try:  # SciPy is optional: multi-core FFT
     import scipy.fft as _sfft
 
     def _fft(a, axis=-1):
-        return _sfft.fft(a, axis=axis, workers=-1)
+        return _sfft.fft(a, axis=axis, workers=FFT_WORKERS)
 
     def _ifft(a, axis=-1):
-        return _sfft.ifft(a, axis=axis, workers=-1)
+        return _sfft.ifft(a, axis=axis, workers=FFT_WORKERS)
 except ImportError:  # pragma: no cover
     def _fft(a, axis=-1):
         return np.fft.fft(a, axis=axis)

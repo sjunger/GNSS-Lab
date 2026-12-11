@@ -228,3 +228,81 @@ def test_cli_synth_acq_track_beidou(tmp_path, capsys):
         p0 = int(round(t.data["sample"][0] / 4e6 / 0.01))
         a = (-1400 - p0) % 1800
         assert min((t.bit_boundary - a) % 1800, (a - t.bit_boundary) % 1800) <= 1
+
+
+# --------------------------------------------------------------------------- step 5: live, GUI
+
+def test_live_receiver_beidou(tmp_path, monkeypatch):
+    """Live replay of a synthetic B1C satellite: search, tracking, frame start,
+    time mark and ephemeris from the first complete frame."""
+    from gnsslab import live
+    from gnsslab.signalgen import generate_file
+    # a frame starts 3 s into the file (BDT 483696 s = GPS 483710 s), it is complete at 21 s
+    s = SatSignal(prn=30, system="beidou", doppler=-2130.0, code_phase=4321.25, cn0=42.0,
+                  carrier_phase=0.7, nav_tow_s=483707.0, nav_week=2448)
+    sz = Scenario(fs=4e6, ppm=0.4, seed=3, sats=[s])
+    path = str(tmp_path / "b1c_live.bin")
+    generate_file(path, sz, 23.0)
+    # search only a few PRNs: the full search of 40 PRNs takes 20 s
+    info = live.SYSTEM_INFO["beidou"]
+    monkeypatch.setitem(live.SYSTEM_INFO, "beidou", info[:2] + ([22, 30, 36],) + info[3:])
+    msgs = []
+    q = live.FileSource(path, sz.fs, speed=0)
+    r = live.LiveReceiver(q, live.LiveParams(fs=sz.fs, systems=("beidou",), wait_for_search=True,
+                                             first_search_ms=(80,), min_sats=1, guard=False),
+                          message=msgs.append)
+    z = r.run()
+    text = "\n".join(msgs)
+    assert "new C30" in text and "C30: time mark from subframe 1 (BDT 483696 s)" in text, text
+    assert "C30: ephemeris received (IODE 22)" in text
+    k = next(c for c in z["channels"] if c["name"] == "C30")
+    assert k["system"] == "beidou" and k["state"] == "ready" and k["subframes"] == 1
+    from gnsslab import position as po
+    lc = r.channels[po.sat_id("beidou", 30)]
+    assert lc.time_mark[1] == pytest.approx(483710.0)
+    assert lc.eph["system"] == "beidou" and lc.week == 2448
+
+
+def test_gui_steps_beidou(tmp_path):
+    """Step tabs with BeiDou alone: search, tracking and the names in the tables."""
+    import os
+    pytest.importorskip("PySide6")
+    pytest.importorskip("pyqtgraph")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    import time
+    from PySide6 import QtCore, QtWidgets
+    from gnsslab.gui import MainWindow
+    from gnsslab.signalgen import generate_file
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    sz, s = _b1c_scenario(cn0=44.0)
+    path = str(tmp_path / "b1c.bin")
+    generate_file(path, sz, 3.0)
+    settings = QtCore.QSettings(str(tmp_path / "test.ini"), QtCore.QSettings.IniFormat)
+    w = MainWindow(settings)
+    w.file.setText(path)
+    w.file_changed()
+    w.acq_tab.system.setCurrentIndex(3)                  # BeiDou
+    w.acq_tab.refine.setValue(0)
+    w.acq_tab.doppler.setValue(4)                        # ±4 kHz: a faster search
+
+    def wait():
+        t = time.time()
+        while w.workers and time.time() - t < 300:
+            app.processEvents()
+            time.sleep(0.01)
+        for _ in range(10):
+            app.processEvents()
+        assert not w.workers
+    w.acq_tab.start()
+    wait()
+    assert [(r.params.system, k.prn) for r in w.acq_tab.results for k in r.found()] == \
+        [("beidou", 30)]
+    w.track_tab.start()
+    wait()
+    assert w.acq_tab.tab.rowCount() == 40 and w.acq_tab.tab.item(0, 0).text() == "C30"
+    tr = w.track_tab.tracks
+    assert [(t.name, t.status) for t in tr] == [("C30", "tracking")]
+    w.track_tab.tab.selectRow(0)
+    app.processEvents()
+    assert "B1C_p" in w.track_tab.p_iq.plotItem.titleLabel.text
+    w.close()

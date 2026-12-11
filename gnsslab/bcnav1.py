@@ -448,6 +448,8 @@ def _assemble(ch: Bcnav1Channel) -> None:
     e["tgd"] = e["tgd_b1cp"]                         # the pseudorange comes from the pilot
     e["mu"] = MU_BDS
     e["system"] = "beidou"
+    # √A at t_oe, as in the GPS and Galileo ephemerides (plausibility checks)
+    e["sqrt_a"] = float(np.sqrt(A_REF.get(e["sat_type"], A_REF[3]) + e["delta_a"]))
     ch.ephemeris = e
     ch.note = "ephemeris complete"
 

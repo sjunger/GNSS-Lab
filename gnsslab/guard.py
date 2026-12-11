@@ -70,6 +70,8 @@ ORBITS = {
     "gps": (("GPS orbit", R_ORBIT_M, 500e3, 0.0, 0.05),),
     "galileo": (("Galileo orbit", R_ORBIT_GAL_M, 500e3, 0.0, 0.05),
                 ("eccentric Galileo orbit (like E14, E18)", 27_977e3, 500e3, 0.10, 0.20)),
+    "beidou": (("BeiDou MEO orbit", 27_906.1e3, 500e3, 0.0, 0.05),
+               ("BeiDou IGSO/GEO orbit", 42_162.2e3, 500e3, 0.0, 0.05)),
 }
 
 # These spoofing checks also trigger when a jammer corrupts the measurements.
@@ -426,7 +428,7 @@ class Guard:
     def ephemeris(self, t: float, prn: int, eph: dict, compare: Optional[dict] = None) -> None:
         """Check a new ephemeris: physically plausible? does it match the stored one?"""
         from . import position as po
-        name = po.sat_label(prn) if po.is_galileo(prn) else f"PRN {prn}"
+        name = f"PRN {prn}" if po.system_of(prn) == "gps" else po.sat_label(prn)
         orbit = orbit_kind(eph)
         if orbit is None:
             a, e = float(eph["sqrt_a"]) ** 2, float(eph["e"])
@@ -435,7 +437,8 @@ class Guard:
             return
         if compare is None:
             if not self.p["ephemeris"].level:
-                extra = "" if orbit in ("GPS orbit", "Galileo orbit") else f", {orbit}"
+                extra = "" if orbit in ("GPS orbit", "Galileo orbit", "BeiDou MEO orbit") \
+                    else f", {orbit}"
                 self._set(t, "ephemeris", 0, f"plausible (last {name}{extra})")
             return
         # compare the satellite position from both data sets at the reference time

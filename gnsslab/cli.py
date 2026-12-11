@@ -1016,7 +1016,7 @@ def _velocity_text(v: dict, indent: str = "") -> str:
 def _live_line(z: dict) -> str:
     from . import sbas
     def _n(k):
-        return k["name"] if k.get("system") == "galileo" else str(k["prn"])
+        return str(k["prn"]) if k.get("system", "gps") == "gps" else k["name"]
     chans = " ".join(f"{_n(k)}{'*' if k['used'] else ''}"
                      f"({k['cn0']:.0f})" if k["cn0"] is not None else f"{_n(k)}(–)"
                      for k in z["channels"])
@@ -1130,7 +1130,8 @@ def cmd_live(args):
                          wait_for_search=bool(args.file) and args.speed <= 0,
                          guard=not args.no_guard,
                          estimator=_estimator_params(args, _centre_offset(args)),
-                         systems=("gps", "galileo") if args.system == "both" else (args.system,),
+                         systems={"both": ("gps", "galileo"), "all": ("gps", "galileo", "beidou")}
+                         .get(args.system, (args.system,)),
                          offset_prior=None if args.no_stored_drift else (_drift_start() or None),
                          osnma=not args.no_osnma, osnma_dir=args.osnma_dir,
                          sbas=args.sbas, sbas_test=args.sbas_test,
@@ -1329,7 +1330,8 @@ def _hackrf_options(p):
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="gnsslab",
-        description="GNSS-Lab – GNSS software receiver for GPS L1 C/A and Galileo E1 (HackRF One, receive only)")
+        description="GNSS-Lab – GNSS software receiver for GPS L1 C/A, Galileo E1 and BeiDou B1C "
+                    "(HackRF One, receive only)")
     ap.add_argument("--version", action="version", version=f"gnsslab {__version__}")
     sub = ap.add_subparsers(dest="command", metavar="COMMAND")
 
@@ -1361,8 +1363,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-iono", action="store_true", help="without ionosphere correction")
     p.add_argument("--no-tropo", action="store_true", help="without troposphere correction")
     p.add_argument("--reference", default="JO31jf", help="locator for the check ('' = none)")
-    p.add_argument("--system", choices=("gps", "galileo", "both"), default="gps",
-                   help="satellite systems (default gps; both = GPS + Galileo, stage 6B)")
+    p.add_argument("--system", choices=("gps", "galileo", "beidou", "both", "all"), default="gps",
+                   help="satellite systems (default gps; both = GPS + Galileo, stage 6B; "
+                        "all = GPS + Galileo + BeiDou, stage 7)")
     p.add_argument("--cache", metavar="JSON",
                    help="ephemeris cache (default: cache folder; off for replay)")
     p.add_argument("--no-cache", action="store_true", help="do not use the cache")

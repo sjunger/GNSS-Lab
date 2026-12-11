@@ -236,12 +236,18 @@ def test_bar_chart_ticks(app):
     ticks, div = gui._bar_ticks(["gps", "galileo"])
     assert [t for _, t in ticks] == ["1", "8", "16", "24", "32",
                                      "E01", "E09", "E18", "E27", "E36"]
-    assert dict(ticks)[37] == "E01" and div == 34.5
-    assert gui._bar_x("galileo", 1, True) == 37 and gui._bar_x("galileo", 1, False) == 1
+    assert dict(ticks)[37] == "E01" and div == [34.5]
+    assert gui._bar_x("galileo", 1, ["gps", "galileo"]) == 37
+    assert gui._bar_x("galileo", 1, ["galileo"]) == 1
     ticks, div = gui._bar_ticks(["galileo"])
-    assert div is None and ticks[0] == (1, "E01") and ticks[-1] == (36, "E36")
+    assert div == [] and ticks[0] == (1, "E01") and ticks[-1] == (36, "E36")
     ticks, _ = gui._bar_ticks(["gps"])
     assert [x for x, _ in ticks][:3] == [1, 3, 5] and ticks[-1] == (32, "32")
+    # all three: BeiDou C19–C58 after Galileo, again 4 free slots
+    ticks, div = gui._bar_ticks(["gps", "galileo", "beidou"])
+    assert dict(ticks)[77] == "C19" and dict(ticks)[116] == "C58" and div == [34.5, 74.5]
+    ticks, div = gui._bar_ticks(["beidou"])
+    assert div == [] and ticks[0] == (1, "C19") and ticks[-1] == (40, "C58")
 
 
 def test_drift_stored_as_start_value(app, tmp_path):

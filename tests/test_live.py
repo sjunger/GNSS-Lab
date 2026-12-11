@@ -231,7 +231,8 @@ def test_coarse_gps_time_before_first_fix():
     rx.fs, rx.solutions = 4e6, []
     tr = SimpleNamespace(SYSTEM="gps", k=1000, k0=100,
                          data={"sample": np.arange(2000) * 4000.0 + 123.0})
-    rx.channels = {5: SimpleNamespace(galileo=False, time_mark=(600, 475800.0), tracker=tr)}
+    rx.channels = {5: SimpleNamespace(gps=True, galileo=False, time_mark=(600, 475800.0),
+                                      tracker=tr)}
     s_mark = tr.data["sample"][500]
     assert abs(rx._gps_time_of(s_mark) - 475800.075) < 1e-9
     assert abs(rx._gps_time_of(s_mark + 4e6) - 475801.075) < 1e-9

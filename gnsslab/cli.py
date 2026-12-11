@@ -171,6 +171,9 @@ def cmd_synth(args):
     if args.galileo:
         from .signalgen import random_galileo
         sz.sats += random_galileo(args.galileo, seed=args.seed)
+    if getattr(args, "beidou", 0):
+        from .signalgen import random_beidou
+        sz.sats += random_beidou(args.beidou, seed=args.seed)
     if not args.locator:
         sz.jammers = args.jammer or []
     for sat in sz.sats:
@@ -191,7 +194,7 @@ def cmd_synth(args):
               f"(week {args.week}, TOW {args.tow:g} s, example ephemerides)")
     print("   PRN   Doppler[Hz]   measured[Hz]   codephase[chips]   C/N0[dB-Hz]")
     for s in sz.sats:
-        name = f"E{s.prn:02d}" if s.system == "galileo" else f"{s.prn:3d}"
+        name = _sys_name(s.system, s.prn)
         print(f"   {name}   {s.doppler:+10.0f}   {sz.measured_doppler(s):+11.0f}   "
               f"{s.code_phase:16.2f}   {s.cn0:11.1f}"
               + (f"   from {s.start_s:g} s (spoofer)" if s.start_s or args.spoofer and s.cn0 ==
@@ -226,21 +229,28 @@ def cmd_acq(args):
 
     _check_file(args.file)
     gal = args.system == "galileo"
-    if args.prn and not gal and max(args.prn) > 32:
+    bds = args.system == "beidou"
+    if args.prn and args.system == "gps" and max(args.prn) > 32:
         sys.exit("GPS PRNs are 1–32")
+    per = {"galileo": 4, "beidou": 10}.get(args.system, 1)
+    name = {"galileo": "Galileo", "beidou": "BeiDou"}.get(args.system, "")
     if args.ms is None:
-        args.ms = 40 if gal else 20
-    if gal and args.ms % 4:
-        sys.exit("Galileo: --ms must be a multiple of 4 (one code period is 4 ms)")
-    if args.refine and gal and args.refine % 4:
-        sys.exit("Galileo: --refine must be a multiple of 4")
+        args.ms = {"galileo": 40, "beidou": 80}.get(args.system, 20)
+    if args.ms % per:
+        sys.exit(f"{name}: --ms must be a multiple of {per} (one code period is {per} ms)")
+    if args.refine and args.refine % per:
+        sys.exit(f"{name}: --refine must be a multiple of {per}")
+    if bds:
+        from .beidou import PRNS as BDS_PRNS
     par = AcqParams(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
-                    doppler_step=args.step or (125.0 if gal else 250.0),
+                    doppler_step=args.step or {"galileo": 125.0, "beidou": 50.0}.get(
+                        args.system, 250.0),
                     doppler_center=args.center + _centre_offset(args),
                     threshold=args.threshold, z_threshold=args.significance,
                     max_sat_doppler=args.max_sat_doppler,
                     max_ppm=args.max_ppm, code_doppler=not args.no_code_doppler,
-                    prns=args.prn or list(range(1, 37 if gal else 33)), system=args.system)
+                    prns=args.prn or (list(BDS_PRNS) if bds else list(range(1, 37 if gal else 33))),
+                    system=args.system)
     n = samples_per_ms(args.fs)
     ms_read = max(args.ms, args.refine or 0)
     start = int(round(args.skip * args.fs / 1000))
@@ -257,6 +267,7 @@ def cmd_acq(args):
 
     n_dop = len(par.dopplers())
     print(f"Searching {'Galileo E1 (data + pilot, 4 ms blocks) ' if gal else ''}"
+          f"{'BeiDou B1C (pilot + data, 10 ms blocks) ' if bds else ''}"
           f"PRN {_prn_text(par.prns)}, Doppler {par.doppler_center:+.0f} Hz ±"
           f"{par.doppler_max/1000:g} kHz in {par.doppler_step:g} Hz steps ({n_dop} bins), "
           f"{par.ms} ms non-coherent …")
@@ -301,7 +312,16 @@ def _prn_text(prns):
 
 
 def _sat_name(res, prn: int) -> str:
-    return f"E{prn:02d}" if res.params.system == "galileo" else f"{prn:3d}"
+    return _sys_name(res.params.system, prn)
+
+
+def _sys_name(system: str, prn: int) -> str:
+    """Satellite name in tables: '  5', 'E11' or 'C30'."""
+    if system == "galileo":
+        return f"E{prn:02d}"
+    if system == "beidou":
+        return f"C{prn:02d}"
+    return f"{prn:3d}"
 
 
 def _table(res):
@@ -332,8 +352,8 @@ def _table(res):
         print(f"  Found means: peak/side peak ≥ {res.params.threshold:g} or "
               f"significance ≥ {res.params.z_threshold:g} σ.")
         print("  * C/N0 from the acquisition: rough estimate (rather 1–2 dB too low"
-              + ("; Galileo 2–3 dB: narrow BOC peak between samples)." if
-                 res.params.system == "galileo" else ")."))
+              + ("; Galileo/BeiDou 2–3 dB: narrow BOC peak between samples)." if
+                 res.params.system in ("galileo", "beidou") else ")."))
     else:
         print("No satellites found above the threshold.")
         print("Tips: antenna with a clear view of the sky, bias tee on (-p 1)?, "
@@ -360,7 +380,7 @@ def _truth_comparison(args, res):
     print("   PRN   C/N0 true   found   ΔDoppler[Hz]   Δcodephase[chips]")
     true_prns = set()
     system = res.params.system
-    code_len = 4092 if system == "galileo" else 1023
+    code_len = {"galileo": 4092, "beidou": 10230}.get(system, 1023)
     for s in sats:
         if s.get("system", "gps") != system:
             continue
@@ -391,13 +411,17 @@ def _acq_for_tracking(args) -> dict:
         from .galileo import acq_params
         par = acq_params(args.fs, ms=max(40, args.ms // 4 * 4), doppler_max=args.doppler,
                          doppler_center=_centre_offset(args))
+    elif getattr(args, "system", "gps") == "beidou":
+        from .beidou import acq_params as bds_acq_params
+        par = bds_acq_params(args.fs, ms=max(80, args.ms // 10 * 10), doppler_max=args.doppler,
+                             doppler_center=_centre_offset(args))
     else:
         par = AcqParams(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
                         doppler_center=_centre_offset(args))
     shared = getattr(args, "_shared", None)
-    # Galileo takes over the offset of the GPS search of the same recording (same
-    # oscillator); otherwise the stored clock drift of the last fix is the start value
-    known = shared if shared and par.system == "galileo" else {}
+    # Galileo and BeiDou take over the offset of the GPS search of the same recording
+    # (same oscillator); otherwise the stored clock drift of the last fix is the start value
+    known = shared if shared and par.system in ("galileo", "beidou") else {}
     if not known and not getattr(args, "no_stored_drift", False):
         from . import drift
         known = drift.start_offset()
@@ -426,7 +450,7 @@ def _track_table(tracks):
           "----------------------  ----------  ------")
     for tr in tracks:
         z = tr.summary()
-        name = f"E{tr.prn:02d}" if tr.system == "galileo" else f"{tr.prn:3d}"
+        name = _sys_name(tr.system, tr.prn)
         if not z.get("code_periods"):
             print(f" {name}  {'–':>7}  {tr.status}")
             continue
@@ -438,19 +462,20 @@ def _track_table(tracks):
               f"{100*z['lock_fraction']:8.1f} %  {z['doppler_start_hz']:+10.0f} → "
               f"{z['doppler_end_hz']:+8.0f}  {rate}  {tr.status}")
     print("\n  bit/sec.: GPS bit boundary (code period mod 20), Galileo secondary code "
-          "alignment (mod 25).")
+          "alignment (mod 25), BeiDou (mod 1800 = 18 s frame).")
     print("  lock fraction: share of time in PLL mode with lock indicator > threshold.")
     print("  The Doppler rate of real satellites is about −1 … +1 Hz/s "
           "(plus drift of the receiver oscillator).")
 
 
 def _compute_tracks(args):
-    if getattr(args, "system", "gps") == "both":
+    if getattr(args, "system", "gps") in ("both", "all"):
         if args.acq:
-            sys.exit("--system both runs its own acquisitions – leave out --acq.")
-        tracks, shared = [], {}       # the GPS search hands its frequency offset to Galileo
-        for system in ("gps", "galileo"):
-            print(f"=== {'GPS' if system == 'gps' else 'Galileo'} ===")
+            sys.exit(f"--system {args.system} runs its own acquisitions – leave out --acq.")
+        tracks, shared = [], {}       # the GPS search hands its frequency offset on
+        systems = ("gps", "galileo") + (("beidou",) if args.system == "all" else ())
+        for system in systems:
+            print(f"=== {SYSTEM_NAMES[system]} ===")
             t, par = _compute_tracks(argparse.Namespace(**{**vars(args), "system": system,
                                                           "_shared": shared}))
             tracks += t
@@ -464,9 +489,9 @@ def _compute_tracks(args):
     par = TrackParams(fs=args.fs, fmt=args.format, duration=args.duration, coh_ms=args.coh_ms,
                       bn_pll=args.bn_pll, bn_dll=args.bn_dll, bn_fll=args.bn_fll,
                       correlator_spacing=args.correlator_spacing)
-    gal = starts[0].system == "galileo"
-    names = ", ".join((f"E{s.prn:02d}" if gal else str(s.prn)) for s in starts)
-    print(f"Tracking {'Galileo ' + names if gal else 'PRN ' + names}"
+    gal = starts[0].system in ("galileo", "beidou")
+    names = ", ".join(_sys_name(s.system, s.prn).strip() for s in starts)
+    print(f"Tracking {SYSTEM_NAMES[starts[0].system] + ' ' + names if gal else 'PRN ' + names}"
           + (f" for {args.duration:g} s" if args.duration else " to the end of the file")
           + (f" (pilot PLL {par.bn_pll:g} Hz, 20 ms coherent, BOC DLL {par.bn_dll:g} Hz, "
              "spacing 0.2 chip) …" if gal else
@@ -474,7 +499,7 @@ def _compute_tracks(args):
     t0 = time.time()
 
     def progress(tr):
-        ms = len(tr) * (4 if tr.system == "galileo" else 1)
+        ms = len(tr) * {"galileo": 4, "beidou": 10}.get(tr.system, 1)
         print(f"  {tr.name:>6}: {ms} ms in {tr.compute_time:.1f} s – {tr.status}")
 
     tracks = track_all(args.file, starts, par, processes=args.processes, progress=progress)
@@ -598,14 +623,63 @@ def _tracks_and_nav(args):
     if args.prn:
         tracks = [tr for tr in tracks if tr.prn in args.prn]
     want = getattr(args, "system", "gps")
-    if args.tracks and want != "both":
+    if args.tracks and want not in ("both", "all"):
         tracks = [tr for tr in tracks if tr.system == want]
     t0 = time.time()
-    from . import inav
-    gps = [tr for tr in tracks if tr.system != "galileo"]
+    from . import bcnav1, inav
+    gps = [tr for tr in tracks if tr.system not in ("galileo", "beidou")]
     gal = [tr for tr in tracks if tr.system == "galileo"]
-    channels = decode(gps, reference_from_file(source)) + inav.decode(gal)
+    bds = [tr for tr in tracks if tr.system == "beidou"]
+    channels = decode(gps, reference_from_file(source)) + inav.decode(gal) + bcnav1.decode(bds)
     return tracks, channels, source, time.time() - t0
+
+
+SYSTEM_NAMES = {"gps": "GPS", "galileo": "Galileo", "beidou": "BeiDou"}
+
+
+def _bcnav1_report(channels, source, args) -> None:
+    """Table of the decoded BeiDou B-CNAV1 frames (stage 7)."""
+    from .bcnav1 import BDT_WEEK_OFFSET
+    from .navigation import gps_time_text
+    print(" Sat  symbols  frames  SF2 ok  SF3 ok  pages        first BDT time"
+          "              status")
+    print(" ---  -------  ------  ------  ------  -----------  "
+          "-------------------------  ------")
+    for k in channels:
+        n = len(k.frames)
+        pages = " ".join(str(f.sf3["page"]) if f.sf3_ok else "*" for f in k.frames[:8])
+        sow = next((f.sow for f in k.frames if f.sow is not None), None)
+        week = None if k.week is None else k.week + BDT_WEEK_OFFSET
+        t = gps_time_text(week, sow).replace(" GPS", " BDT") if sow is not None else "–"
+        print(f" C{k.prn:02d}  {k.symbols:7d}  {n:6d}  {sum(f.sf2_ok for f in k.frames):3d}/{n:<2d}  "
+              f"{sum(f.sf3_ok for f in k.frames):3d}/{n:<2d}  {pages or '–':11s}  {t:25s}  {k.note}")
+    print("\n  One frame = 18 s. SF2: ephemeris and clock; SF3 pages: 1 ionosphere/UTC, "
+          "2 reduced almanac, 3 EOP/BGTO, 4 midi almanac; * = CRC error.")
+    for k in channels:
+        e = k.ephemeris
+        if not e:
+            continue
+        kind = {1: "GEO", 2: "IGSO", 3: "MEO"}.get(e["sat_type"], "?")
+        print(f"\n C{k.prn:02d}: {kind}, IODE {e['iode']}, toe {e['toe']:.0f} s, "
+              f"ΔA {e['delta_a']:+.1f} m, e {e['e']:.5f}, i0 {np.degrees(e['i0']):.2f}°, "
+              f"clock a0 {e['af0'] * 1e6:+.3f} µs, TGD(B1Cp) {e['tgd_b1cp'] * 1e9:+.2f} ns, "
+              f"health {e['health']}")
+    names = {1: "GPS", 2: "Galileo", 3: "GLONASS"}
+    shown = set()
+    for k in channels:
+        for gid, b in k.bgto.items():
+            if gid in shown:
+                continue
+            shown.add(gid)
+            print(f"\nBDT − {names.get(gid, gid)} time offset (BGTO, beyond the "
+                  f"{'14 s' if gid == 1 else 'integer seconds'}): A0 {b['a0'] * 1e9:+.2f} ns, "
+                  f"A1 {b['a1'] * 1e15:+.3f} fs/s")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump({"stage": "navigation", "system": "beidou", "source": source,
+                       "channels": [k.as_dict() for k in channels]}, fh, indent=2,
+                      ensure_ascii=False, default=float)
+        print(f"\nResult saved: {args.json}")
 
 
 def _inav_report(channels, source, args) -> None:
@@ -655,7 +729,14 @@ def cmd_nav(args):
     tracks, channels, source, dt = _tracks_and_nav(args)
     print(f"Navigation message decoded ({dt:.2f} s):\n")
     gal = [k for k in channels if getattr(k, "system", "gps") == "galileo"]
-    channels = [k for k in channels if getattr(k, "system", "gps") != "galileo"]
+    bds = [k for k in channels if getattr(k, "system", "gps") == "beidou"]
+    channels = [k for k in channels if getattr(k, "system", "gps") not in ("galileo", "beidou")]
+    if bds:
+        _bcnav1_report(bds, source, args if not (channels or gal) else
+                       argparse.Namespace(**{**vars(args), "json": None}))
+        if not (channels or gal):
+            return
+        print()
     if gal:
         _inav_report(gal, source, args if not channels else
                      argparse.Namespace(**{**vars(args), "json": None}))
@@ -819,8 +900,10 @@ def cmd_pos(args):
     week = next((k.week for k in navc if k.week is not None
                  and getattr(k, "system", "gps") == "gps"), None)
     if week is None:
+        from .bcnav1 import BDT_WEEK_OFFSET
         from .inav import GST_WEEK_OFFSET
-        week = next((k.week + GST_WEEK_OFFSET for k in navc if k.week is not None), None)
+        week = next((k.week + (BDT_WEEK_OFFSET if k.system == "beidou" else GST_WEEK_OFFSET)
+                     for k in navc if k.week is not None), None)
     leap = iono["dt_ls"] if iono else None
     z = po.summary(sols, args.reference, week, leap, chans)
     _store_drift(z.get("clock_drift_ppm"), args.file, args, z)
@@ -1193,8 +1276,10 @@ def cmd_record(args):
 # --------------------------------------------------------------------------- main
 
 def _tracking_options(p):
-    p.add_argument("--system", choices=("gps", "galileo", "both"), default="gps",
-                   help="gps (C/A), galileo (E1, stage 6B) or both – default gps")
+    p.add_argument("--system", choices=("gps", "galileo", "beidou", "both", "all"),
+                   default="gps",
+                   help="gps (C/A), galileo (E1, stage 6B), beidou (B1C, stage 7), "
+                        "both (GPS + Galileo) or all three – default gps")
     p.add_argument("--acq", metavar="JSON",
                    help="start values from 'gnsslab acq --json'; otherwise a search runs first")
     p.add_argument("--prn", type=_prn_list, default=None,
@@ -1335,6 +1420,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--count", type=int, default=8, help="number of random satellites (default 8)")
     p.add_argument("--galileo", type=int, default=0, metavar="N",
                    help="add N random Galileo E1 satellites (stage 6B; random data symbols)")
+    p.add_argument("--beidou", type=int, default=0, metavar="N",
+                   help="add N random BeiDou-3 B1C satellites (stage 7)")
     p.add_argument("--cn0-min", type=float, default=38.0, help="min. random C/N0 [dB-Hz]")
     p.add_argument("--cn0-max", type=float, default=50.0, help="max. random C/N0 [dB-Hz]")
     p.add_argument("--tow", type=float, default=300628.0,
@@ -1356,8 +1443,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("acq", help="stage 1: satellite search (acquisition)")
     _common_input(p)
-    p.add_argument("--system", choices=("gps", "galileo"), default="gps",
-                   help="gps (C/A) or galileo (E1, stage 6B) – default gps")
+    p.add_argument("--system", choices=("gps", "galileo", "beidou"), default="gps",
+                   help="gps (C/A), galileo (E1, stage 6B) or beidou (B1C, stage 7) – default gps")
     p.add_argument("--ms", type=int, default=None,
                    help="integration [ms], code periods summed non-coherently "
                         "(default 20 for GPS, 40 for Galileo)")

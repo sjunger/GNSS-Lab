@@ -79,10 +79,10 @@ def secondary_alignment(prompts: np.ndarray, k_first: int, group: int = 5) -> np
     return (np.abs(sums) ** 2).sum(axis=1)
 
 
-def _half_chip_replica(prn: int, component: str, margin: int) -> np.ndarray:
+def _half_chip_replica(prn: int, component: str, margin: int, code_fn=gal.e1_code) -> np.ndarray:
     """Code × BOC subcarrier on a half-chip grid, with margin at both ends."""
-    c = gal.e1_code(prn, component)
-    r = np.repeat(c, 2) * np.tile(np.array([1.0, -1.0], dtype=np.float32), gal.CODE_LEN)
+    c = code_fn(prn, component)
+    r = np.repeat(c, 2) * np.tile(np.array([1.0, -1.0], dtype=np.float32), c.size)
     n = r.size
     return r[np.arange(-margin, n + margin) % n].astype(np.float32)
 
@@ -101,20 +101,40 @@ class GalileoTracker(ChannelTracker):
     SYNC_MAX = 750          # give up after this (3 s)
     SYNC_RATIO = 1.5        # best alignment ≥ this × second best
     pull_in_halves = False  # half-period FLL (±250 Hz) during settling – noisy, off
+    PERIOD_S = gal.PERIOD_S
+    PILOT, DATA = "C", "B"  # code components
+    PILOT_SHARE = 0.5       # pilot power / total power (C/N0 of the whole signal)
+
+    def _code(self, prn: int, component: str) -> np.ndarray:
+        return gal.e1_code(prn, component)
+
+    def _secondary(self) -> np.ndarray:
+        return gal.SECONDARY_E1C
+
+    def _sync(self, diffs: np.ndarray, k_first: int):
+        """Secondary code alignment from the pilot prompts, or None (not yet sure)."""
+        score = secondary_alignment(diffs, k_first)
+        order = np.argsort(score)[::-1]
+        if score[order[0]] >= self.SYNC_RATIO * score[order[1]]:
+            return int(order[0])
+        return None
 
     def _loop(self, source):  # noqa: C901
         par, start = self.par, self.start
         fs = par.fs
         end = yield
-        L = gal.CODE_LEN
         margin = 8                                   # half chips
-        rep_c = _half_chip_replica(start.prn, "C", margin)
-        rep_b = _half_chip_replica(start.prn, "B", margin)
+        rep_c = _half_chip_replica(start.prn, self.PILOT, margin, self._code)
+        rep_b = _half_chip_replica(start.prn, self.DATA, margin, self._code)
+        L = rep_c.size // 2 - margin
         d = self.SPACING
         half = d / 2
         dll_gain = (2 - 3 * d) / 6
         out = self.data
-        cs = gal.SECONDARY_E1C
+        cs = self._secondary()
+        n_sec = cs.size
+        T1 = self.PERIOD_S
+        per_ms = int(round(T1 * 1000))
 
         f_carrier = start.doppler
         vel = start.doppler
@@ -123,7 +143,7 @@ class GalileoTracker(ChannelTracker):
         rem_code = (pos - start.code_start_sample) * f_code / fs
         rem_carrier = 0.0
         carrier_acc = 0.0
-        idx_cache = np.arange(int(fs * gal.PERIOD_S * 1.1) + 10, dtype=np.float64)
+        idx_cache = np.arange(int(fs * T1 * 1.1) + 10, dtype=np.float64)
         a2 = np.sqrt(2.0)
         w0p = par.bn_pll / 0.53
 
@@ -140,7 +160,6 @@ class GalileoTracker(ChannelTracker):
         t_start = start.code_start_sample / fs
         weak_ms = 0
         k = 0
-        T1 = gal.PERIOD_S
 
         while True:
             step = f_code / fs
@@ -178,7 +197,7 @@ class GalileoTracker(ChannelTracker):
             # remove the secondary code once its position is known
             sgn = 1.0
             if align is not None:
-                sgn = float(cs[(k - align) % 25])
+                sgn = float(cs[(k - align) % n_sec])
             t_ms = out["sample"][i] = pos - rem_code / step
             t_run = t_ms / fs - t_start
             out["ie"][i], out["qe"][i] = sgn * e.real, sgn * e.imag
@@ -221,12 +240,10 @@ class GalileoTracker(ChannelTracker):
                         k_diff0 = k
                     diffs.append(p)
                 if len(diffs) >= self.SYNC_MIN and len(diffs) % 25 == 0:
-                    score = secondary_alignment(np.array(diffs), k_diff0)
-                    order = np.argsort(score)[::-1]
-                    best, second = score[order[0]], score[order[1]]
-                    if best >= self.SYNC_RATIO * second:
-                        align = int(order[0])
-                        self.bit_boundary = align % 25
+                    a_ = self._sync(np.array(diffs), k_diff0)
+                    if a_ is not None:
+                        align = a_
+                        self.bit_boundary = align % n_sec
                         mode = MODE_PLL
                         self.pll_from = t_run
                         acc_e = acc_p = acc_l = acc_f = 0j
@@ -262,7 +279,7 @@ class GalileoTracker(ChannelTracker):
                     n_acc = 0
 
             # lock indicator over coherent pilot sums, C/N0 from the pilot (+3 dB)
-            lw = max(coh, par.lock_window_ms // 4 // coh * coh)
+            lw = max(coh, par.lock_window_ms // per_ms // coh * coh)
             if (k + 1) % lw == 0 and mode == MODE_PLL and i + 1 >= lw \
                     and out["mode"][i + 1 - lw] == MODE_PLL:
                 seg_i = out["ip"][i + 1 - lw:i + 1].reshape(-1, coh).sum(axis=1)
@@ -272,13 +289,13 @@ class GalileoTracker(ChannelTracker):
             cw = max(25, par.cn0_window_ms // 2)          # 100 periods = 400 ms at 200 ms
             if (k + 1) % cw == 0 and i + 1 >= cw:
                 seg = out["ip"][i + 1 - cw:i + 1] + 1j * out["qp"][i + 1 - cw:i + 1]
-                cn0 = _cn0_moments(seg, T1) + 10 * np.log10(2)
+                cn0 = _cn0_moments(seg, T1) - 10 * np.log10(self.PILOT_SHARE)
                 out["cn0"][i + 1 - cw:i + 1] = cn0
                 lock_now = out["lock"][i]
                 weak = (not np.isfinite(cn0) or cn0 < par.loss_cn0 or
                         (mode == MODE_PLL and np.isfinite(lock_now)
                          and lock_now < par.loss_lock))
-                ms = cw * 4
+                ms = cw * per_ms
                 weak_ms = weak_ms + ms if weak else max(0, weak_ms - 2 * ms)
                 if weak_ms >= par.loss_duration * 1000 and t_run > par.settle_time:
                     self.status = f"lost after {t_run:.1f} s"

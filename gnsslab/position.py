@@ -151,6 +151,9 @@ def satellite_position(eph: dict, t: float) -> np.ndarray:
     if eph.get("system") == "sbas":                   # GEO: state vector of type 9
         from .sbas import geo_state
         return geo_state(eph, t)[0]
+    if eph.get("system") == "beidou":                 # B-CNAV1 (stage 7), BDT = GPS − 14 s
+        from . import bcnav1
+        return bcnav1.satellite_position(eph, t - bcnav1.BDT_GPS_S)
     a = eph["sqrt_a"] ** 2
     tk = nav._time_diff(t, eph["toe"])
     e = eph["e"]
@@ -205,14 +208,17 @@ def troposphere(el: float, height: float = 0.0) -> float:
 # ---------------------------------------------------------------------------
 GAL_ID = 100          # satellite id of Galileo En = GAL_ID + n (GPS: id = PRN)
 SBAS_ID = 200         # satellite id of SBAS PRN n = SBAS_ID + n (S121 → 321)
+BDS_ID = 400          # satellite id of BeiDou Cn = BDS_ID + n (stage 7)
 
 
 def sat_id(system: str, prn: int) -> int:
-    return GAL_ID + prn if system == "galileo" else SBAS_ID + prn if system == "sbas" else prn
+    return {"galileo": GAL_ID, "sbas": SBAS_ID, "beidou": BDS_ID}.get(system, 0) + prn
 
 
 def sat_label(i: int) -> str:
-    """Readable name of a satellite id: 'E11', 'G05' or 'S121'."""
+    """Readable name of a satellite id: 'E11', 'G05', 'S121' or 'C30'."""
+    if i > BDS_ID:
+        return f"C{i - BDS_ID:02d}"
     if i > SBAS_ID:
         return f"S{i - SBAS_ID}"
     return f"E{i - GAL_ID:02d}" if i > GAL_ID else f"G{i:02d}"
@@ -223,7 +229,24 @@ def is_galileo(i: int) -> bool:
 
 
 def is_sbas(i: int) -> bool:
-    return i > SBAS_ID
+    return SBAS_ID < i < BDS_ID
+
+
+def is_beidou(i: int) -> bool:
+    return i > BDS_ID
+
+
+def system_of(i: int) -> str:
+    return ("beidou" if is_beidou(i) else "sbas" if is_sbas(i) else
+            "galileo" if is_galileo(i) else "gps")
+
+
+def bgto_s(bgto: Optional[dict], tow: float) -> float:
+    """BDT − GPS time [s] beyond the 14 s, from the broadcast BGTO; 0 if unknown."""
+    if not bgto:
+        return 0.0
+    dt = nav._time_diff(tow, bgto["t0"])
+    return bgto["a0"] + bgto["a1"] * dt + bgto["a2"] * dt * dt
 
 
 def ggto_s(ggto: Optional[dict], tow: float) -> float:
@@ -249,7 +272,7 @@ class Channel:
 
     @property
     def system(self) -> str:
-        return "galileo" if is_galileo(self.prn) else "gps"
+        return system_of(self.prn)
 
     def cn0_at(self, s: float) -> Optional[float]:
         """C/N0 [dB-Hz] at sample s (None if unknown)."""
@@ -309,6 +332,7 @@ def channels_from(tracks: Sequence, nav_channels: Sequence,
     out, notes = [], []
     nk = {(getattr(k, "system", "gps"), k.prn): k for k in nav_channels}
     ggto = next((k.ggto for k in nav_channels if getattr(k, "ggto", None)), None)
+    bgto = next((k.bgto[1] for k in nav_channels if 1 in (getattr(k, "bgto", None) or {})), None)
     if any(getattr(k, "system", "gps") == "galileo" for k in nav_channels) and ggto is None:
         notes.append("no GPS–Galileo time offset received (word 10) – GGTO set to 0")
     for tr in tracks:
@@ -336,6 +360,9 @@ def channels_from(tracks: Sequence, nav_channels: Sequence,
         if system == "galileo":
             tow -= ggto_s(ggto, tow)
             period_s = 0.004
+        elif system == "beidou":                     # time mark already + 14 s
+            tow -= bgto_s(bgto, tow)
+            period_s = 0.010
         eph = k.ephemeris if "prn" in k.ephemeris else dict(k.ephemeris, prn=k.prn)
         out.append(Channel(sid, eph, smp, ok, tm["period"], tow,
                            d.get("f_carrier"), d.get("carrier_phase"), d.get("cn0"), period_s))

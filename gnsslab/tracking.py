@@ -116,6 +116,8 @@ class Track:
 
     @property
     def name(self) -> str:
+        if self.system == "beidou":
+            return f"C{self.prn:02d}"
         return f"E{self.prn:02d}" if self.system == "galileo" else f"PRN {self.prn}"
 
     def __len__(self):
@@ -505,6 +507,9 @@ def track_channel(path: str, start: ChannelStart, par: TrackParams) -> Track:
     if start.system == "galileo":
         from .galtracking import GalileoTracker
         v = GalileoTracker(reader, start, par, capacity=n_max // 4 + 5)
+    elif start.system == "beidou":
+        from .bdstracking import BeidouTracker
+        v = BeidouTracker(reader, start, par, capacity=n_max // 10 + 5)
     elif start.system == "sbas":
         from .sbas import SbasTracker
         v = SbasTracker(reader, start, par, capacity=n_max)
@@ -579,6 +584,8 @@ def save(path: str, tracks: Sequence[Track], par: TrackParams, source: str) -> N
 
 
 def _key(system: str, prn: int) -> str:
+    if system == "beidou":
+        return f"bds{prn}"
     return f"gal{prn}" if system == "galileo" else f"prn{prn}"
 
 

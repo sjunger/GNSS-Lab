@@ -79,27 +79,36 @@ class AcqParams:
     max_ppm: float = 5.0            # plausibility limit crystal offset [ppm] (TCXO ±0.5…2 ppm)
     code_doppler: bool = True       # code Doppler correction across blocks
     prns: Sequence[int] = PRNS
-    system: str = "gps"             # "gps" (C/A, 1 ms) or "galileo" (E1-B/C, 4 ms, BOC)
+    system: str = "gps"             # "gps" (C/A, 1 ms), "galileo" (E1-B/C, 4 ms, BOC)
+                                    # or "beidou" (B1C, 10 ms, BOC)
+
+    def _module(self):
+        if self.system == "galileo":
+            from . import galileo
+            return galileo
+        if self.system == "beidou":
+            from . import beidou
+            return beidou
+        if self.system != "gps":
+            raise ValueError(f"unknown system {self.system!r} (gps, galileo, beidou)")
+        return None
 
     @property
     def period_ms(self) -> int:
         """Length of one coherent block = one code period [ms]."""
-        return 4 if self.system == "galileo" else 1
+        m = self._module()
+        return m.PERIOD_MS if m is not None else 1
 
     @property
     def code_len(self) -> int:
-        if self.system == "galileo":
-            from . import galileo
-            return galileo.CODE_LEN
-        return CODE_LEN
+        m = self._module()
+        return m.CODE_LEN if m is not None else CODE_LEN
 
     def replicas(self):
         """Function (prn, fs, n) -> replicas [K, n] for the correlation."""
-        if self.system == "galileo":
-            from . import galileo
-            return galileo.replicas
-        if self.system != "gps":
-            raise ValueError(f"unknown system {self.system!r} (gps, galileo)")
+        m = self._module()
+        if m is not None:
+            return m.replicas
         return lambda prn, fs, n: sampled_code(prn, fs, n)[None, :]
 
     def dopplers(self) -> np.ndarray:

@@ -61,7 +61,10 @@ class SatSignal:
     system: str = "gps"            # "gps" (C/A) or "galileo" (E1-B/C, BOC(1,1), stage 6B);
                                    # Galileo: code_phase in chips of the 4092-chip code,
                                    # E1-B symbols (250/s): I/NAV from nav_tow_s (second
-                                   # of week, GST) or random; pilot with secondary code
+                                   # of week, GST) or random; pilot with secondary code;
+                                   # "beidou" (B1C, stage 7): code_phase in chips of the
+                                   # 10230-chip code, B-CNAV1 from nav_tow_s (GPS second of
+                                   # week, frame start) or random symbols (100/s)
 
 
 @dataclass
@@ -118,7 +121,30 @@ class Generator:
         duration = n_total * self.dt
         n_bits = int(np.ceil(duration * BITRATE * 1.01)) + 3
         self.bits = []
+        self.frame_lead = []      # BeiDou: code periods since the last frame start at sample 0
         for s in sz.sats:
+            lead = 0
+            if s.system == "beidou":
+                from . import bcnav1
+                r = np.random.default_rng(s.seed if s.seed is not None else
+                                          (None if sz.seed is None else sz.seed * 100 + s.prn))
+                n_sym = int(np.ceil(duration * 100 * 1.01)) + 3
+                if s.nav_bits is not None:
+                    b = np.asarray(s.nav_bits, dtype=np.float32)
+                elif s.nav_tow_s is not None:
+                    from .navigation import toe_for
+                    sow = (s.nav_tow_s - bcnav1.BDT_GPS_S) % 604800.0
+                    frame = np.floor(sow / 18.0) * 18.0      # frames start at multiples of 18 s
+                    lead = int(round((sow - frame) * 100))
+                    wk = s.nav_week - bcnav1.BDT_WEEK_OFFSET
+                    eph = bcnav1.example_ephemeris(s.prn, toe_for(frame), wk)
+                    b = bcnav1.encode_symbols(eph, s.prn, frame, n_sym + lead)[lead:]
+                else:
+                    b = r.choice(np.array([-1.0, 1.0], dtype=np.float32), n_sym)
+                self.bits.append(b)
+                self.frame_lead.append(lead)
+                continue
+            self.frame_lead.append(0)
             if s.system == "galileo":
                 from .galileo import SYMBOL_RATE
                 r = np.random.default_rng(s.seed if s.seed is not None else
@@ -152,10 +178,14 @@ class Generator:
             if s.system == "galileo":
                 from .galileo import e1_code
                 self.codes.append((e1_code(s.prn, "B"), e1_code(s.prn, "C")))
+            elif s.system == "beidou":
+                from .beidou import b1c_code
+                self.codes.append((b1c_code(s.prn, "data"), b1c_code(s.prn, "pilot"),
+                                   b1c_code(s.prn, "secondary")))
             elif s.system == "gps":
                 self.codes.append(ca_code(s.prn))
             else:
-                raise ValueError(f"unknown system {s.system!r} (gps, galileo)")
+                raise ValueError(f"unknown system {s.system!r} (gps, galileo, beidou)")
         # jammers: own random generator so that the base noise stays unchanged
         self.rng_jam = np.random.default_rng(None if sz.seed is None else sz.seed + 7919)
 
@@ -200,6 +230,18 @@ class Generator:
             # code: chip rate including code Doppler
             chips = self._chips(i, tau)
             code_idx = np.floor(chips).astype(np.int64)
+            if s.system == "beidou":
+                from . import beidou as bds
+                period = np.floor_divide(code_idx, bds.CODE_LEN)
+                ci = code_idx % bds.CODE_LEN
+                d_ = code[0][ci] * bits[period % len(bits)]
+                p_ = code[1][ci] * code[2][(period + self.frame_lead[i]) % bds.SEC_LEN]
+                env = (np.sqrt(bds.P_DATA) * d_ + 1j * np.sqrt(bds.P_PILOT_A) * p_) \
+                    * bds.subcarrier(chips) / np.sqrt(bds.P_DATA + bds.P_PILOT_A)
+                cycles = np.mod(self._carrier_cycles(i, tau), 1.0)
+                part = a * env * np.exp(1j * (2 * np.pi * cycles + s.carrier_phase))
+                sig += part * _window(tau, s.start_s, s.end_s)
+                continue
             if s.system == "galileo":
                 from . import galileo as gal
                 period = np.floor_divide(code_idx, gal.CODE_LEN)
@@ -318,6 +360,19 @@ def random_scenario(count: int = 8, fs: float = 4e6, ppm: float = 0.0,
                       nav_tow_s=nav_tow_s, nav_week=nav_week)
             for p in prns]
     return Scenario(fs=fs, ppm=ppm, level_dbfs=level_dbfs, seed=seed, sats=sats)
+
+
+def random_beidou(count: int, cn0_range=(36.0, 44.0), seed: Optional[int] = None) -> list:
+    """Random BeiDou-3 B1C satellites (stage 7) to add to a scenario."""
+    from .beidou import CODE_LEN as BDS_LEN, PRNS as BDS_PRNS
+    rng = np.random.default_rng(None if seed is None else seed + 7013)
+    prns = sorted(rng.choice(np.array(BDS_PRNS), count, replace=False).tolist())
+    return [SatSignal(prn=int(p), system="beidou",
+                      doppler=float(rng.uniform(-4000, 4000)),
+                      code_phase=float(rng.uniform(0, BDS_LEN)),
+                      cn0=float(rng.uniform(*cn0_range)),
+                      carrier_phase=float(rng.uniform(0, 2 * np.pi)))
+            for p in prns]
 
 
 def random_galileo(count: int, cn0_range=(36.0, 46.0), seed: Optional[int] = None) -> list:

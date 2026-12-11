@@ -444,6 +444,10 @@ def clock_correction(eph: dict, t: float, with_tgd: bool = True) -> float:
     if eph.get("system") == "sbas":                   # GEO: af0 + af1·dt (type 9)
         from .sbas import geo_state
         return geo_state(eph, t)[1]
+    if eph.get("system") == "beidou":                 # B-CNAV1, BDT = GPS time − 14 s
+        from . import bcnav1
+        d = bcnav1.clock_correction(eph, t - bcnav1.BDT_GPS_S)
+        return d if with_tgd else d + eph["tgd_b1cp"]
     dt = _time_diff(t, eph["toc"])
     d = eph["af0"] + eph["af1"] * dt + eph["af2"] * dt * dt
     d += F_REL * eph["e"] * eph["sqrt_a"] * math.sin(eccentric_anomaly(eph, t))

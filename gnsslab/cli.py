@@ -714,6 +714,14 @@ def cmd_sbas(args):
                   f"{sbas.NAMES.get(m.mt, '')}")
     print("\n" + state.summary())
     t_end = max((m.sample / fs for c in chans for m in c.messages), default=0.0)
+    for sid, src in sorted(state.src.items()):
+        z = src.time12
+        if z is not None:
+            print(f"S{sid} SBAS time (type 12): SNT − UTC = ΔtLS {z['dt_ls']} s + "
+                  f"{z['a0'] * 1e9:+.1f} ns (A1 {z['a1']:.1e} s/s, tot {z['tot']:.0f} s, week "
+                  f"{z['wnt']}); message at GPS week {z['wn']} TOW {z['tow']:.0f} s; "
+                  f"UTC standard {z['utc_standard']}"
+                  + ("; GLONASS offset sent" if z["glonass"] else ""))
     for sid, msgs in state.service_regions(t_end).items():
         for m in msgs:
             regs = "; ".join(f"{r['shape']} {r['lat1']}°…{r['lat2']}° N, {r['lon1']}°…{r['lon2']}° E"

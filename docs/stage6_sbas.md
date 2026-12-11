@@ -59,16 +59,31 @@ fast correction from a satellite that is not in test mode is used.
 | 10 | degradation parameters | ε_ltc, ε_er, ε_iono and the RSS flags in the error budget |
 | 9 | GEO position, velocity, acceleration, clock, URA | SBAS satellite as ranging source (`--sbas-ranging`) |
 | 27 | service message: regions, priority, δUDRE inside/outside | σ_UDRE × δUDRE at the user position |
+| 12 | SBAS network time − UTC, GPS time of the message | SNT − GPS in the GEO clock (ranging); shown by `gnsslab sbas` |
 | others | time, almanac | counted |
 
-Not done:
-- ε_rrc: no range-rate correction is applied, so its degradation term is
-  left out as well. In the recording of 11 December 2026 EGNOS sends
-  B_rrc = 0. Its fast corrections change in steps of 0.125 m, and only in
-  about 5 % of the 4-s updates. A rate taken from two messages would be
-  mostly quantisation noise (0 or ±3 cm/s).
-- The covariance term of type 28 (EGNOS does not send type 28).
-- The offset between SBAS network time and GPS time (type 12).
+Range-rate correction (RRC): not applied. In the recording of 11 December
+2026 EGNOS sends B_rrc = 0. Its fast corrections change in steps of
+0.125 m, and only in about 5 % of the 4-s updates. A rate taken from two
+messages would be mostly quantisation noise (0 or ±3 cm/s). Its degradation
+term ε_rrc (DO-229 A.4.5.1.2) is in the error budget all the same:
+- ε_rrc is 0 when the IODFs of the last two fast corrections follow each
+  other (mod 3), that is, when no correction was missed.
+- Otherwise ε_rrc = (a·I_fc/4 + B_rrc/Δt)·(t − t_of).
+- With IODF 3 (alarm) the rule around I_fc/2 applies.
+- For EGNOS it is 0 almost always.
+
+The fast correction time-out is 3·I_fc and the ε_er threshold 2·I_fc. I_fc
+comes from type 7 (DO-229 table A-8; EGNOS AI 15 → I_fc 6 s, so 18 s and
+12 s as before).
+
+Type 12: SNT − GPS = (A0 + A1·Δt) of type 12 minus that of the GPS UTC
+parameters. It goes into the GEO clock when SBAS satellites are used as
+ranging sources, and only below 1 µs. The message also carries the GPS week
+and time of week. In the recording they match the reception time exactly,
+which confirms the field layout (see [sbas_message_types.md](sbas_message_types.md)).
+
+Not done: the covariance term of type 28 (EGNOS does not send type 28).
 
 ## Service regions (type 27, δUDRE)
 
@@ -85,9 +100,13 @@ bit (quadrangle or triangle), and per message a priority code and two
   the messages with the highest priority.
 - σ_UDRE is multiplied by δUDRE before the degradation terms are added.
 - A quadrangle has the corners (lat1, lon1), (lat1, lon2), (lat2, lon1),
-  (lat2, lon2). For a triangle the program assumes the half of this
-  rectangle with the corners (lat1, lon1), (lat1, lon2), (lat2, lon1); the
-  exact rule could not be checked. EGNOS sends quadrangles only (see below).
+  (lat2, lon2).
+- Triangle: coordinates 1 and 2 are two of its corners. The third is
+  (lat1, lon2) or (lat2, lon1); no freely available source says which.
+  Points on the diagonal are inside either way. Elsewhere in the rectangle
+  the program uses the larger of the two possible δUDRE values, which is
+  conservative. EGNOS sends quadrangles only (see below), so this does not
+  matter here.
 
 Received on 11 December 2026 from S121 and S136: one message (1 of 1,
 IODS 0, priority 0) with one quadrangle 20°…72° N, 40° W…40° E; δUDRE
@@ -138,7 +157,7 @@ Error budget per satellite (σ², added):
 
 | Term | Model |
 |------|-------|
-| UDRE | σ²_flt = (σ_UDRE + ε_fc + ε_ltc + ε_er)², or the sum of the squares if type 10 sets RSS_UDRE. σ_UDRE per UDREI (UDREI 5 → 0.91 m); ε_fc = a·(t − t_u + t_lat)²/2 with a from type 7 (without type 7 the largest, 0.0058 m/s²); ε_ltc from the age of the long-term correction (type 10: C_ltc, I_ltc; for GEO C_geo, I_geo); ε_er = C_er beyond the precision-approach time-outs (fast 12 s, long-term 240 s) |
+| UDRE | σ²_flt = (σ_UDRE·δUDRE + ε_fc + ε_rrc + ε_ltc + ε_er)², or the sum of the squares if type 10 sets RSS_UDRE. σ_UDRE per UDREI (UDREI 5 → 0.91 m); ε_fc = a·(t − t_u + t_lat)²/2 with a from type 7 (without type 7 the largest, 0.0058 m/s²); ε_ltc from the age of the long-term correction (type 10: C_ltc, I_ltc; for GEO C_geo, I_geo); ε_er = C_er beyond the precision-approach time-outs (fast 2·I_fc, long-term 240 s); ε_rrc (see Corrections) |
 | ionosphere | EGNOS grid: F_pp²·σ²_UIVE, per grid point (σ_GIVE + ε_iono)² or σ²_GIVE + ε²_iono (RSS_iono), ε_iono = C_iono_step·⌊Δt/I_iono⌋ + C_iono_ramp·Δt. Where the grid does not cover the pierce point: Klobuchar, max((T/5)², (F_pp · τ_vert)²), τ_vert = 4.5 m at 20–55° latitude |
 | troposphere | (0.12 m · mapping function)² |
 | receiver | DLL noise of this receiver (spacing 1 chip, 0.5 Hz, from C/N0) plus the DO-229 multipath model 0.13 + 0.53·e^(−el/10°) m |
@@ -232,7 +251,9 @@ gnsslab live --system both --sbas            # or tab 6, check box "EGNOS"
   in 200 ms within ±1.5 kHz of the offset, as a background job like the
   satellite search. Without a known offset it searches ±6 kHz after 60 s.
   Up to three SBAS satellites are tracked; the others are searched again
-  every 2 minutes.
+  every 2 minutes. A search without any result is repeated after 20 s, with
+  ±6 kHz until the first fix (the offset from the GPS search can be 2–3 kHz
+  off), and again right after the first fix.
 - Every 2 s each SBAS channel decodes the newest 2000 symbols (4 s). Every
   message lies whole in one of these windows; messages already taken are
   recognised by their time stamp. The symbol pairing is kept in absolute
@@ -240,7 +261,10 @@ gnsslab live --system both --sbas            # or tab 6, check box "EGNOS"
   start moved by an odd number of symbols: in the first replay only one
   message per satellite was decoded.
 - The messages get their GPS time from the position fix. Before the first
-  fix the newest 60 messages wait.
+  fix they take it coarsely from the time mark of a GPS satellite plus 75 ms
+  travel time (a few 10 ms off, enough for the ages of the corrections).
+  The corrections and the ionospheric grid thus build up before the fix.
+  Without any time mark the newest 600 messages wait.
 - Display: a line "EGNOS: …" with the state of each SBAS satellite, and in the
   channel table "EGNOS" for every GPS satellite whose correction applies
   now (column OSNMA/EGNOS).
@@ -341,3 +365,15 @@ so there was no position fix and no GPS time. The EGNOS messages were
 received (S121, S136, S148 found 60 s after the start) but held back; the
 summary now says "not used yet: GPS time unknown" instead of "no SBAS
 messages".
+
+Fourth recording (11 December 2026, 6 min, 4 GPS satellites, PDOP 8–10):
+- The first SBAS search at 10 s used the offset of the GPS search (+2085 Hz;
+  the true offset was −544 Hz) and found nothing. Before, the next search
+  came only at 130 s. With the retry at ±6 kHz, S121, S136 and S148 were found
+  at 35 s, before the first fix at 51 s.
+- Protection levels then in 296 of 309 epochs (before: 187).
+- Until the grid was complete (about 240 s) the status line said
+  "ionosphere: no EGNOS grid yet, Klobuchar", with HPL about 400 m. After
+  that HPL was 120 m and VPL 40 m.
+- Type 12: SNT − UTC = 18 s + 21.4 ns; GPS week 400 and the TOW in the
+  message match the reception time.

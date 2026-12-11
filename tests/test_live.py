@@ -220,3 +220,22 @@ def test_cache_of_former_name_taken_over(tmp_path, monkeypatch):
     assert "GNSS-Lab" in path or "gnsslab" in path
     assert open(path).read() == '{"ephemerides": {}}'
     assert sys.platform != "darwin" or path.startswith(str(tmp_path))
+
+
+def test_coarse_gps_time_before_first_fix():
+    """Before the first fix the GPS time comes from a time mark: transmit
+    time of the marked code period + 75 ms travel time."""
+    from types import SimpleNamespace
+    from gnsslab import live
+    rx = live.LiveReceiver.__new__(live.LiveReceiver)
+    rx.fs, rx.solutions = 4e6, []
+    tr = SimpleNamespace(SYSTEM="gps", k=1000, k0=100,
+                         data={"sample": np.arange(2000) * 4000.0 + 123.0})
+    rx.channels = {5: SimpleNamespace(galileo=False, time_mark=(600, 475800.0), tracker=tr)}
+    s_mark = tr.data["sample"][500]
+    assert abs(rx._gps_time_of(s_mark) - 475800.075) < 1e-9
+    assert abs(rx._gps_time_of(s_mark + 4e6) - 475801.075) < 1e-9
+    rx.channels[5].time_mark = (1500, 475800.0)                 # beyond the stored periods
+    assert abs(rx._gps_time_of(tr.data["sample"][899] + 501 * 4000.0) - 475800.075) < 1e-9
+    rx.channels = {}
+    assert rx._gps_time_of(0.0) is None

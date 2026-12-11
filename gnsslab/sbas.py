@@ -369,6 +369,9 @@ IONO_TIMEOUT_S = 600.0
 # fast correction degradation factor a per AI 0–15 (type 7) [m/s²]
 FC_DEGRADATION = (0.0, 0.00005, 0.00009, 0.00012, 0.00015, 0.0002, 0.0003, 0.00045,
                   0.0006, 0.0009, 0.0015, 0.0021, 0.0027, 0.0033, 0.0046, 0.0058)
+# maximum fast correction update interval I_fc per AI 0–15 [s] (DO-229 table A-8);
+# the user time-outs are 3·I_fc (en route to NPA) and 2·I_fc (precision approach)
+FC_INTERVAL = (60, 60, 51, 45, 45, 39, 33, 27, 21, 15, 15, 9, 9, 9, 6, 6)
 
 
 def igp_position(band: int, bit: int) -> Optional[Tuple[int, int]]:
@@ -435,6 +438,29 @@ def geo_navigation(data: np.ndarray, t: float) -> dict:
             "t_rx": t}
 
 
+def sbas_time(data: np.ndarray) -> dict:
+    """Type 12: SBAS network time (SNT) to UTC in the format of the GPS UTC
+    parameters (first 104 bits), then the UTC standard, GPS time of week and
+    week number of the message, and the GLONASS indicator (DO-229 A.4.4.15)."""
+    v = lambda a, b: _value(data[a:b])
+    return {"a1": _signed(data[0:24]) * 2.0 ** -50, "a0": _signed(data[24:56]) * 2.0 ** -30,
+            "tot": v(56, 64) * 4096.0, "wnt": v(64, 72), "dt_ls": _signed(data[72:80]),
+            "wn_lsf": v(80, 88), "dn": v(88, 96), "dt_lsf": _signed(data[96:104]),
+            "utc_standard": v(104, 107), "tow": float(v(107, 127)), "wn": v(127, 137),
+            "glonass": bool(data[137])}
+
+
+def snt_minus_gps(t12: dict, gps_utc: Optional[dict], t: float) -> float:
+    """SNT − GPS time [s] at GPS second of week t: both scales differ from UTC
+    by ΔtLS + A0 + A1·(t − tot); ΔtLS cancels. Without the GPS UTC
+    parameters their A0/A1 (a few ns) are taken as 0."""
+    def poly(p: dict) -> float:
+        dt = t - p["tot"]
+        dt -= 604800.0 * round(dt / 604800.0)
+        return p["a0"] + p["a1"] * dt
+    return poly(t12) - (poly(gps_utc) if gps_utc and "a0" in gps_utc else 0.0)
+
+
 def degradation_parameters(data: np.ndarray) -> dict:
     """Type 10: degradation parameters (DO-229 A.4.4.6, table A-17)."""
     v = lambda a, b: _value(data[a:b])
@@ -471,18 +497,21 @@ def service_message(data: np.ndarray) -> dict:
     return out
 
 
-def in_region(reg: dict, lat: float, lon: float) -> bool:
-    """Is (lat, lon) [°] inside a type 27 region or on its border? A triangle
-    is taken as the half of the quadrangle with the corners (lat1, lon1),
-    (lat1, lon2), (lat2, lon1) (assumption, see docs/stage6_sbas.md)."""
+def in_region(reg: dict, lat: float, lon: float) -> Optional[bool]:
+    """Is (lat, lon) [°] inside a type 27 region or on its border? A
+    quadrangle has the corners (lat1, lon1), (lat1, lon2), (lat2, lon1),
+    (lat2, lon2). For a triangle, coordinates 1 and 2 are two of its corners
+    and the third is (lat1, lon2) or (lat2, lon1) – which one could not be
+    checked against the standard. Inside the rectangle but off the diagonal
+    the answer then depends on that choice: None (undecided)."""
     la1, lo1, la2, lo2 = reg["lat1"], reg["lon1"], reg["lat2"], reg["lon2"]
     if not (min(la1, la2) <= lat <= max(la1, la2) and min(lo1, lo2) <= lon <= max(lo1, lo2)):
         return False
     if reg["shape"] == "quadrangle" or la1 == la2 or lo1 == lo2:
         return True
-    # the triangle: from corner (lat1, lon1) along both edges, the share used
-    # of each edge adds up to at most 1
-    return (lat - la1) / (la2 - la1) + (lon - lo1) / (lo2 - lo1) <= 1.0 + 1e-9
+    # on the diagonal from coordinate 1 to coordinate 2: inside either triangle
+    u, v = (lat - la1) / (la2 - la1), (lon - lo1) / (lo2 - lo1)
+    return True if abs(u - v) < 1e-9 else None
 
 
 def pierce_point(lat: float, lon: float, az: float, el: float) -> Tuple[float, float, float]:
@@ -581,6 +610,26 @@ def grid_interpolate(grid: Dict[Tuple[int, int], Tuple[float, float]], lat: floa
     return (sum(w[k] * have[k][0] for k in w), sum(w[k] * have[k][1] for k in w))
 
 
+def eps_range_rate(f: dict, t: float, a: float, i_fc: float, b_rrc: float) -> float:
+    """ε_rrc [m] (DO-229 A.4.5.1.2): degradation of the range-rate
+    correction from the last two fast corrections of a satellite. Zero when
+    their IODFs follow each other (no correction missed). No previous
+    correction: 0 (no range rate can be formed)."""
+    if "prev_t" not in f:
+        return 0.0
+    dt = f["t"] - f["prev_t"]
+    if dt <= 0:
+        return 0.0
+    age = max(t - f["t"], 0.0)
+    if f["iodf"] != 3 and f["prev_iodf"] != 3:
+        if (f["iodf"] - f["prev_iodf"]) % 3 == 1:
+            return 0.0
+        return (a * i_fc / 4.0 + b_rrc / dt) * age
+    if abs(dt - i_fc / 2.0) == 0.0:
+        return 0.0
+    return (a * abs(dt - i_fc / 2.0) / 2.0 + b_rrc / dt) * age
+
+
 # ---------------------------------------------------------------------------
 # collected corrections
 # ---------------------------------------------------------------------------
@@ -600,6 +649,7 @@ class _Source:
         self.deg10: Optional[dict] = None               # degradation parameters (type 10)
         self.geo: List[dict] = []                       # own navigation (type 9), newest last
         self.service: Dict[int, dict] = {}              # message number → type 27 (one IODS)
+        self.time12: Optional[dict] = None              # SNT/UTC (type 12)
 
     def add(self, mt: int, d: np.ndarray, t: float) -> None:
         if mt == 0:
@@ -617,6 +667,8 @@ class _Source:
                 self.geo = (self.geo + [nav])[-8:]
         elif mt == 10:
             self.deg10 = dict(degradation_parameters(d), t=t)
+        elif mt == 12:
+            self.time12 = dict(sbas_time(d), t=t)
         elif mt == 27:
             m = service_message(d)
             if any(o["iods"] != m["iods"] for o in self.service.values()):
@@ -651,8 +703,14 @@ class _Source:
                 if n >= len(prns):
                     break
                 if f["udrei"][j] < 14:                  # 14: not monitored, 15: do not use
-                    self.fast[prns[n]] = {"prc": f["prc"][j], "udrei": f["udrei"][j], "t": t,
-                                          "iodp": f["iodp"]}
+                    old = self.fast.get(prns[n])
+                    new = {"prc": f["prc"][j], "udrei": f["udrei"][j], "t": t,
+                           "iodp": f["iodp"], "iodf": f["iodf"]}
+                    if old is not None and old["t"] < t:
+                        new.update(prev_t=old["t"], prev_iodf=old["iodf"])
+                    elif old is not None and "prev_t" in old:   # same message again
+                        new.update(prev_t=old["prev_t"], prev_iodf=old["prev_iodf"])
+                    self.fast[prns[n]] = new
                 else:
                     self.fast.pop(prns[n], None)
         elif mt in (24, 25):
@@ -685,11 +743,21 @@ class _Source:
         msgs = self.service_set(t)
         if msgs is None:
             return None
-        inside = [(-m["priority"], m["inside"]) for m in msgs
-                  for r in m["regions"] if in_region(r, lat, lon)]
-        if inside:
-            return min(inside)[1]
-        return min((-m["priority"], m["outside"]) for m in msgs)[1]
+
+        def pick(inside: list) -> float:
+            if inside:
+                return min(inside)[1]
+            return min((-m["priority"], m["outside"]) for m in msgs)[1]
+        sure, open_ = [], []
+        for m in msgs:
+            for r in m["regions"]:
+                k = in_region(r, lat, lon)
+                if k:
+                    sure.append((-m["priority"], m["inside"]))
+                elif k is None:
+                    open_.append((-m["priority"], m["inside"]))
+        # an undecided triangle: the larger of both answers (conservative)
+        return max(pick(sure), pick(sure + open_)) if open_ else pick(sure)
 
     def iono(self, lat: float, lon: float, az: float, el: float, t: float
              ) -> Optional[Tuple[float, float]]:
@@ -724,6 +792,7 @@ class Corrections:
 
     def __init__(self, use_test: bool = False):
         self.use_test = use_test
+        self.gps_utc: Optional[dict] = None             # GPS UTC parameters (A0, A1, tot)
         self.src: Dict[int, _Source] = {}
         self.counts: Dict[int, int] = {}
 
@@ -768,7 +837,9 @@ class Corrections:
             if not s.mask or (s.test_mode(t) and not self.use_test):
                 continue
             f = s.fast.get(prn)
-            if f is None or abs(t - f["t"]) > FAST_TIMEOUT_S:
+            ai = s.degradation.get(prn)
+            limit = 3.0 * FC_INTERVAL[ai] if ai is not None else FAST_TIMEOUT_S
+            if f is None or abs(t - f["t"]) > limit:
                 continue
             if best is None or f["t"] > best[1]["t"]:
                 best = (s, f, sid)
@@ -790,9 +861,9 @@ class Corrections:
                            lt["dz"] + lt["dvz"] * dt)
             out["dclock"] = lt["daf0"] + lt["daf1"] * dt
             out["long_term"] = True
-        # type 10: ε_ltc, ε_er and the combination rule (DO-229 A.4.5.1);
-        # ε_rrc is not used because no range-rate correction is applied
-        eps_ltc = eps_er = 0.0
+        # type 10: ε_rrc, ε_ltc, ε_er and the combination rule (DO-229 A.4.5.1)
+        eps_ltc = eps_er = eps_rrc = 0.0
+        i_fc = FC_INTERVAL[ai] if ai is not None else FC_INTERVAL[-1]
         d10 = s.deg10
         if d10 is not None:
             geo = prn >= 120
@@ -806,20 +877,22 @@ class Corrections:
                 else:                                   # velocity code 0
                     i_v0 = max(d10["i_ltc_v0"], 1.0)
                     eps_ltc = d10["c_ltc_v0"] * math.floor(max(t - lt["t"], 0.0) / i_v0)
-            # beyond the precision approach time-outs (12 s fast, 240 s long-term)
-            if t - f["t"] > 12.0 or (out["long_term"] and t - lt["t"] > 240.0):
+            # beyond the precision approach time-outs (2·I_fc fast, 240 s long-term)
+            if t - f["t"] > 2.0 * i_fc or (out["long_term"] and t - lt["t"] > 240.0):
                 eps_er = d10["c_er"]
+            eps_rrc = eps_range_rate(f, t, a, i_fc, d10["b_rrc"])
         s_udre = math.sqrt(SIGMA2_UDRE[f["udrei"]]) if f["udrei"] < len(SIGMA2_UDRE) else 1e3
         dudre = s.delta_udre(user[0], user[1], t) if user is not None else None
         if dudre is not None:
             s_udre *= dudre
         out["delta_udre"] = dudre
-        terms = (out["eps_fc"], eps_ltc, eps_er)
+        terms = (out["eps_fc"], eps_rrc, eps_ltc, eps_er)
         if d10 is not None and d10["rss_udre"]:
             out["sigma2_flt"] = s_udre ** 2 + sum(e * e for e in terms)
         else:
             out["sigma2_flt"] = (s_udre + sum(terms)) ** 2
-        out.update(eps_ltc=eps_ltc, eps_er=eps_er, degradation_10=d10 is not None)
+        out.update(eps_ltc=eps_ltc, eps_er=eps_er, eps_rrc=eps_rrc,
+                   degradation_10=d10 is not None)
         return out
 
     def geo_ephemeris(self, prn: int, t: float) -> Optional[dict]:
@@ -833,8 +906,14 @@ class Corrections:
         if not navs:
             return None
         n = navs[-1]
+        # SNT − GPS time from type 12 (SNT follows GPS time within 50 ns; larger
+        # values would be a decoding error and are not used)
+        snt = 0.0
+        if s.time12 is not None and abs(t - s.time12["t"]) <= 86400.0:
+            off = snt_minus_gps(s.time12, self.gps_utc, t)
+            snt = off if abs(off) < 1e-6 else 0.0
         return {"system": "sbas", "prn": prn, "navs": navs, "iode": n["iodn"], "health": 0,
-                "ura": n["ura"]}
+                "ura": n["ura"], "snt_minus_gps": snt}
 
     def iono(self, lat: float, lon: float, az: float, el: float, t: float
              ) -> Optional[Tuple[float, float]]:
@@ -1059,8 +1138,9 @@ class LiveSbas:
         if not self.waiting:
             return
         if gps_time_of_sample(self.waiting[0].sample) is None:
-            # no time yet: keep the newest messages only (corrections time out anyway)
-            self.waiting = self.waiting[-60:]
+            # no time yet: keep the newest messages (corrections time out anyway;
+            # 10 minutes so that grid masks and the slow messages survive)
+            self.waiting = self.waiting[-600:]
             return
         for m in sorted(self.waiting, key=lambda m: m.sample):
             self.corr.add(m, gps_time_of_sample(m.sample))
@@ -1241,7 +1321,8 @@ def geo_state(eph: dict, t: float) -> Tuple[np.ndarray, float]:
     af0 + af1·dt."""
     n = min(eph["navs"], key=lambda n: abs(t - n["t0"]))
     dt = t - n["t0"]
-    return n["pos"] + n["vel"] * dt + 0.5 * n["acc"] * dt * dt, n["af0"] + n["af1"] * dt
+    clock = n["af0"] + n["af1"] * dt + eph.get("snt_minus_gps", 0.0)
+    return n["pos"] + n["vel"] * dt + 0.5 * n["acc"] * dt * dt, clock
 
 
 GEO_TRAVEL_S = 0.125                    # typical travel time from a GEO satellite [s]

@@ -25,8 +25,8 @@ def mask_msg(prns, iodp=1):
     return message(1, d)
 
 
-def fast_msg(prcs, iodp=1, mt=2):
-    d = bits_of(0, 2) + bits_of(iodp, 2)
+def fast_msg(prcs, iodp=1, mt=2, iodf=0):
+    d = bits_of(iodf, 2) + bits_of(iodp, 2)
     for v in prcs + [0] * (13 - len(prcs)):
         d += bits_of(int(round(v / 0.125)) & 0xFFF, 12)
     d += bits_of(5, 4) * len(prcs) + bits_of(15, 4) * (13 - len(prcs))
@@ -427,7 +427,11 @@ def test_service_message_type_27():
     quad, tri = m["regions"]
     assert sbas.in_region(quad, 51.2, 6.8) and sbas.in_region(quad, 30, 40)
     assert not sbas.in_region(quad, 29.9, 6.8)
-    assert sbas.in_region(tri, -9, -29) and not sbas.in_region(tri, 9, 9)
+    # triangle (-10, -30)…(10, 10): on its diagonal inside, elsewhere in the
+    # rectangle undecided, outside the rectangle outside
+    assert sbas.in_region(tri, 0, -10) is True
+    assert sbas.in_region(tri, 5, -25) is None and sbas.in_region(tri, -5, 5) is None
+    assert sbas.in_region(tri, 11, 0) is False
 
     c = sbas.Corrections()
     for t, m in enumerate([mask_msg([2, 5, 7]), fast_msg([1.5, -2.25, 0.5])]):
@@ -462,3 +466,78 @@ def test_grid_note():
     assert sbas.grid_note({"sats": [1, 2, 3], "grid": []}) == "ionosphere: no EGNOS grid yet, Klobuchar"
     assert "2 of 3" in sbas.grid_note({"sats": [1, 2, 3], "grid": [1, 2]})
     assert sbas.grid_note({"sats": [1, 2], "grid": [1, 2]}) == ""
+
+
+def test_service_triangle_conservative():
+    """Inside the rectangle of an undecided triangle the larger δUDRE counts."""
+    c = sbas.Corrections()
+    for t, m in enumerate([mask_msg([2, 5, 7]), fast_msg([1.5, -2.25, 0.5])]):
+        c.add(sbas.Message(prn=136, symbol=0, sample=0.0, bits=m, mt=sbas._value(m[8:14]),
+                           crc_ok=True), 100.0 + t)
+    # inside factor 50 (index 14), outside 1 (index 0): a region that raises UDRE
+    c.add(_msg(27, service_msg(1, 1, 1, 0, 14, 0, [(40, 0, 60, 20, False)]), prn=136), 101.2)
+    assert c.for_sat(2, 102.0, None, (45.0, 15.0))["delta_udre"] == 50.0   # undecided
+    assert c.for_sat(2, 102.0, None, (50.0, 10.0))["delta_udre"] == 50.0   # on the diagonal
+    assert c.for_sat(2, 102.0, None, (30.0, 10.0))["delta_udre"] == 1.0    # outside
+    # inside factor 1, outside 100: undecided points get 100
+    c.add(_msg(27, service_msg(2, 1, 1, 0, 0, 15, [(40, 0, 60, 20, False)]), prn=136), 101.3)
+    assert c.for_sat(2, 102.0, None, (45.0, 15.0))["delta_udre"] == 100.0
+    assert c.for_sat(2, 102.0, None, (50.0, 10.0))["delta_udre"] == 1.0
+
+
+def test_range_rate_degradation():
+    """ε_rrc: zero while the IODFs follow each other, else (a·I_fc/4 +
+    B_rrc/Δt)·age; with IODF 3 the rule around I_fc/2."""
+    f = {"t": 104.0, "iodf": 2, "prev_t": 100.0, "prev_iodf": 1}
+    assert sbas.eps_range_rate(f, 106.0, 0.0058, 6, 0.5) == 0.0
+    f = dict(f, iodf=0)                                       # one IODF skipped
+    assert abs(sbas.eps_range_rate(f, 106.0, 0.0058, 6, 0.5)
+               - (0.0058 * 6 / 4 + 0.5 / 4.0) * 2.0) < 1e-12
+    f3 = dict(f, iodf=3)
+    assert sbas.eps_range_rate(dict(f3, prev_t=101.0), 106.0, 0.0058, 6, 0.5) == 0.0   # Δt = I_fc/2
+    assert abs(sbas.eps_range_rate(f3, 106.0, 0.0058, 6, 0.5)
+               - (0.0058 * 1.0 / 2 + 0.5 / 4.0) * 2.0) < 1e-12
+    assert sbas.eps_range_rate({"t": 104.0, "iodf": 0}, 106.0, 0.0058, 6, 0.5) == 0.0
+
+    # through the corrections: IODF 0 → 1 consecutive, then 1 → 0 (skipped)
+    c = sbas.Corrections()
+    c.add(sbas.Message(prn=136, symbol=0, sample=0.0, bits=mask_msg([2, 5, 7]), mt=1,
+                       crc_ok=True), 100.0)
+    for t, iodf in ((101.0, 0), (105.0, 1)):
+        c.add(sbas.Message(prn=136, symbol=0, sample=0.0, bits=fast_msg([1.5], iodf=iodf), mt=2,
+                           crc_ok=True), t)
+    d10 = bits_of(250, 10) + [0] * 77 + bits_of(0, 6) + [0] * 38   # B_rrc 0.5 m
+    c.add(_msg(10, d10, prn=136), 105.5)
+    assert c.for_sat(2, 107.0, None)["eps_rrc"] == 0.0
+    c.add(sbas.Message(prn=136, symbol=0, sample=0.0, bits=fast_msg([1.5], iodf=0), mt=2,
+                       crc_ok=True), 109.0)
+    k = c.for_sat(2, 111.0, None)
+    a, i_fc = sbas.FC_DEGRADATION[-1], sbas.FC_INTERVAL[-1]
+    assert abs(k["eps_rrc"] - (a * i_fc / 4 + 0.5 / 4.0) * 2.0) < 1e-12
+
+
+def test_sbas_time_type_12():
+    """Type 12: UTC parameters, GPS time of the message; SNT − GPS into the
+    GEO clock."""
+    d = (bits_of(-3 & 0xFFFFFF, 24) + bits_of(20, 32) + bits_of(147, 8) + bits_of(30, 8)
+         + bits_of(18, 8) + bits_of(137, 8) + bits_of(7, 8) + bits_of(18, 8)
+         + bits_of(2, 3) + bits_of(475800, 20) + bits_of(370, 10) + [1])
+    z = sbas.sbas_time(np.array(d + [0] * (212 - len(d)), dtype=np.uint8))
+    assert z["dt_ls"] == 18 and z["dt_lsf"] == 18 and z["wn_lsf"] == 137 and z["dn"] == 7
+    assert z["tow"] == 475800 and z["wn"] == 370 and z["utc_standard"] == 2 and z["glonass"]
+    assert abs(z["a0"] - 20 * 2 ** -30) < 1e-18 and abs(z["a1"] + 3 * 2 ** -50) < 1e-25
+    assert z["tot"] == 147 * 4096.0
+    gps = {"a0": 5 * 2 ** -30, "a1": 0.0, "tot": 0.0}
+    off = sbas.snt_minus_gps(z, gps, z["tot"])
+    assert abs(off - 15 * 2 ** -30) < 1e-18                     # A0 difference at tot
+    assert abs(sbas.snt_minus_gps(z, None, z["tot"]) - 20 * 2 ** -30) < 1e-18
+    # into the GEO ephemeris
+    c = sbas.Corrections()
+    c.gps_utc = gps
+    c.add(_msg(12, d, prn=121), 600000.0)
+    nav = {"iodn": 1, "t0": 600000.0, "ura": 15, "pos": np.zeros(3), "vel": np.zeros(3),
+           "acc": np.zeros(3), "af0": 1e-8, "af1": 0.0, "t_rx": 600000.0}
+    c.src[121].geo = [nav]
+    eph = c.geo_ephemeris(121, 600001.0)
+    assert abs(sbas.geo_state(eph, 600001.0)[1] - (1e-8 + eph["snt_minus_gps"])) < 1e-18
+    assert abs(eph["snt_minus_gps"]) < 2e-8

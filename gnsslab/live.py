@@ -580,6 +580,7 @@ class LiveReceiver:
         self.sbas: Optional[sbas.LiveSbas] = None
         self._sbas_search = None
         self.next_sbas_search = int(10.0 * self.fs)
+        self._sbas_retry_after_fix = False
         if self.par.sbas:
             self.sbas = sbas.LiveSbas(self.fs, self.par.track, self.par.sbas_test,
                                       window_s=self.par.window_s, report=self.report)
@@ -628,6 +629,7 @@ class LiveReceiver:
                 lc.tracker.advance(self.ring.end)
             if self.sbas is not None:
                 self.sbas.advance(self.ring.end)
+                self.sbas.feed(self._gps_time_of)
                 self._check_sbas_search()
             self._losses()
             self._guard_step()
@@ -781,7 +783,8 @@ class LiveReceiver:
         """SBAS satellites are geostationary: their Doppler is essentially the
         receiver's frequency offset. The search waits for a known offset
         (position fix, GPS search, stored drift) and then covers ±1.5 kHz;
-        without one, after 60 s it covers ±6 kHz."""
+        without one, after 60 s it covers ±6 kHz. A search without result is
+        repeated after 20 s (±6 kHz until the first fix) and right after the fix."""
         if self._sbas_search is not None:
             if not self._sbas_search.done():
                 return
@@ -792,6 +795,15 @@ class LiveReceiver:
             self._sbas_search = None
             if res is not None:
                 self.sbas.adopt(res, self.ring, self.ring.end)
+            if not self.sbas.channels:
+                # nothing found (often a wrong frequency offset before the first
+                # fix): try again soon, and right after the fix
+                self.next_sbas_search = min(self.next_sbas_search,
+                                            self.ring.end + int(20 * self.fs))
+                self._sbas_retry_after_fix = not self.solutions
+        if self._sbas_retry_after_fix and self.solutions:
+            self._sbas_retry_after_fix = False
+            self.next_sbas_search = self.ring.end
         if self.ring.end < self.next_sbas_search or self._search is not None:
             return
         free = self.sbas.free_prns()
@@ -802,7 +814,10 @@ class LiveReceiver:
         if offset is None and self.ring.end < 60 * self.fs:
             self.next_sbas_search = self.ring.end + int(5 * self.fs)
             return
-        span = 1500.0 if offset is not None else 6000.0
+        # after a search without result and before a fix the offset (from the
+        # GPS search) may be wrong: search wide
+        wide = offset is None or (self._sbas_retry_after_fix and not self.solutions)
+        span = 6000.0 if wide else 1500.0
         n = 200 * samples_per_ms(self.fs)
         if self.ring.end - int(0.1 * self.fs) < n:
             return
@@ -825,10 +840,30 @@ class LiveReceiver:
         return "EGNOS" if self.sbas.corr.for_sat(lc.prn, t, iode) is not None else ""
 
     def _gps_time_of(self, sample: float) -> Optional[float]:
-        if not self.solutions:
-            return None
-        last = self.solutions[-1]
-        return last.t_gps + (sample - last.sample) / self.fs
+        """GPS time of a sample: from the last position fix; before the first
+        fix coarsely (a few 10 ms) from the time mark of a GPS satellite plus a
+        typical travel time – enough for the SBAS messages, whose corrections
+        and grid can then build up before the fix."""
+        if self.solutions:
+            last = self.solutions[-1]
+            return last.t_gps + (sample - last.sample) / self.fs
+        return self._coarse_gps_time_of(sample)
+
+    TRAVEL_S = 0.075                    # typical GPS signal travel time [s]
+
+    def _coarse_gps_time_of(self, sample: float) -> Optional[float]:
+        for lc in self.channels.values():
+            if lc.galileo or lc.time_mark is None:
+                continue
+            tr = lc.tracker
+            n = tr.k - tr.k0
+            if n <= 0:
+                continue
+            idx = lc.time_mark[0] - tr.k0
+            j = min(max(idx, 0), n - 1)
+            s_mark = tr.data["sample"][j] + (idx - j) * 0.001 * self.fs
+            return lc.time_mark[1] + self.TRAVEL_S + (sample - s_mark) / self.fs
+        return None
 
     def _search_offset(self, system: str) -> tuple:
         """Known receiver frequency offset for the next search:

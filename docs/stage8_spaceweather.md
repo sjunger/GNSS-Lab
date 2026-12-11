@@ -12,7 +12,7 @@ not by how many TECU above the receiver.
 | 1 | Space weather files: reading, scales, history, `gnsslab spaceweather` | done |
 | 2 | Context: recordings, position result, live line, guard | done |
 | 3 | Weighting: ionosphere uncertainty in the Kalman filter from Kp | done |
-| 4 | Own measurements: TEC change from code minus carrier (ROTI), amplitude scintillation (S4) | open |
+| 4 | Own measurements: amplitude scintillation (S4), TEC change from code minus carrier (ROTI), B1C/B1I carrier pair | done |
 
 ## Data
 
@@ -100,6 +100,62 @@ The guard (stage 6A) gets the conditions as context:
 Space weather never lowers a level: a real jammer can come in a storm
 too. It only names the more likely cause.
 
+## Own measurements (step 4)
+
+`gnsslab iono` derives three quantities from the tracking data
+(gnsslab/ionomon.py). They need no extra hardware and give relative values,
+not absolute TEC:
+
+**S4 – amplitude scintillation.** The intensity of the prompt correlator,
+averaged over 20 ms (50 values per second), is divided by its 10-s running
+mean. The running mean removes elevation, antenna pattern and slow
+multipath. S4² = variance / mean² over 60 s. Thermal noise makes a floor of
+its own; it is computed from the C/N0 and subtracted:
+S4N0² = (2/ρ + 1/ρ²)/M with ρ = C/N0 · T for one code period of T seconds and
+M code periods per 20-ms value. At 42 dB-Hz and 1 ms the floor is 0.08.
+Synthetic check: a scintillation of S4 = 0.31 is measured as 0.27, and no
+scintillation as 0.00 (tests/test_ionomon.py).
+
+**ΔTEC and ROTI from code minus carrier.** The ionosphere delays the code
+and advances the carrier by the same amount I. Code minus carrier (in
+GNSS-Lab, where the NCO phase counts the Doppler: P + λΦ) is 2·I plus a
+constant, multipath and code noise; geometry and receiver clock cancel.
+ΔTEC = Δ(P + λΦ)/2 / 0.162 m on L1. The code is averaged over 10 s.
+ROT is the change per minute over 30-s steps. ROTI is the standard deviation
+of ROT over 5 min, or over the whole span for recordings of 2–5 min
+(Pi et al. 1997).
+
+The HackRF's synthesiser makes the carrier run off by a constant number of
+Hz that the code does not see. This adds the same linear trend to every
+satellite. Its median over the satellites is removed and reported as the
+local-oscillator error. Synthetic check: a TEC wave of ±3 TECU comes out as
+±2.99 TECU, a ramp of 5 TECU as 4.98 TECU, a quiet satellite as 0.00.
+
+**B1C/B1I – one BeiDou-3 satellite on two frequencies.** In a wideband
+recording each BeiDou-3 satellite is tracked on B1C and on B1I. The
+difference of the carrier phases in metres, λ₁Φ₁ − λ₂Φ₂, keeps only the
+difference of the ionospheric advances, I₁ − I₂ = −I₁ · ((f₁/f₂)² − 1): 3.0 mm
+per TECU, because the two frequencies are only 14.3 MHz apart. The LO error
+adds the trend (λ₁ − λ₂) · Δf; it is removed. The result is averaged over
+10 s.
+
+**Real wideband recording** (11 December 2026, 17:21 UTC, clean section of
+118 s, window antenna; space weather quiet: Kp 2+, solar wind 432 km/s, X-ray
+B5.0):
+
+| Quantity | Result |
+|---|---|
+| S4 | all 13 signals at the noise floor (measured 0.09–0.27, floor 0.09–0.22; corrected 0.00–0.15) – as expected without scintillation |
+| ΔTEC from code minus carrier | swings of ±10 … ±45 TECU (1.6 … 7 m) with periods of about a minute, largest for G28 at 8° elevation: multipath of the window, not the ionosphere. Scatter around a 60-s mean 2–20 TECU. ROTI needs at least 2 minutes of clean data and is not given here |
+| local-oscillator error | −10.3 Hz from the common trend (stage 6C had measured about 11 Hz with the Kalman filter) |
+| B1C/B1I (C29, C36, C39) | scatter 0.7 TECU at 1 s (≈ 2 mm of phase); range of the 10-s means 2.7–2.8 TECU in 2 minutes, almost the same for all three; trend +18.0 mm/s for all three = (λ_B1I − λ_B1C) · 10.3 Hz – both bands see the same LO error, as the split promises. Correlation with the code-minus-carrier ΔTEC of B1C only +0.2 … +0.4 (the code side is dominated by multipath) |
+
+What the single frequency can measure through a window are strong
+disturbances: S4 above about 0.2 and TEC changes of tens of TECU. The B1C/B1I
+pair reaches about one TECU. Whether its slow changes of a few TECU are
+ionosphere or a differential drift of the two bands cannot be decided from
+one quiet recording. A recording during a storm would tell.
+
 ## Commands
 
 ```bash
@@ -110,6 +166,8 @@ gnsslab spaceweather --recording rec.bin        # at the start of a recording
 gnsslab spaceweather status                     # what the files cover
 gnsslab spaceweather import Kp_ap_since_1932.txt
 gnsslab pos rec.bin --no-spaceweather           # without context and weighting
+gnsslab iono rec.bin --system all               # S4, ΔTEC, ROTI per satellite
+gnsslab iono rec_l1.bin --system all --b1i rec_b1i.bin --plot   # with the B1C/B1I pair
 ```
 
 ## Tests
@@ -121,9 +179,10 @@ trip, GPS time → UTC, guard texts and levels, slant weighting.
 
 ## Open
 
-* Step 4: own measurements – the change of the ionosphere from code minus
-  carrier per satellite (ROTI) and the amplitude scintillation S4 from the
-  prompt correlator – compared with Kp over many recordings.
-* B1C and B1I of the same BeiDou satellite as a dual-frequency pair: 1 TECU
-  makes only 3 mm of phase difference (frequencies 14 MHz apart); whether
-  TEC changes can be measured with it is an experiment.
+* Comparison with Kp over many recordings, among them one during a
+  geomagnetic storm (G2 or more) – only then do S4, ROTI and the B1C/B1I pair
+  show whether they see the ionosphere.
+* Phase scintillation (σφ) is not measured: it needs a far more stable
+  oscillator than the HackRF's TCXO.
+* Multipath at the window dominates code minus carrier; an antenna with a
+  clear view of the sky would lower the floor of ΔTEC and ROTI.

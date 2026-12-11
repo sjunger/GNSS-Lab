@@ -363,3 +363,25 @@ def guard(g, path: Optional[str] = None, show: bool = True):
                  "vertical lines: events (red = alarm, orange = suspicious)")
     fig.tight_layout()
     _output(plt, fig, path, show)
+
+
+def ionosphere(cmc: dict, s4: dict, path: Optional[str] = None, show: bool = True):
+    """Stage 8: ΔTEC from code minus carrier and S4 per satellite over time."""
+    from .position import sat_label
+    plt = _plt(show)
+    fig, ax = plt.subplots(2, 1, figsize=(12, 8), sharex=True)
+    for sid, r in sorted(cmc.items()):
+        ax[0].plot(r.t, r.dtec, lw=1, label=sat_label(sid))
+    ax[0].set_ylabel("ΔTEC [TECU]")
+    ax[0].set_title("TEC change from code minus carrier (common trend removed)")
+    ax[0].grid(alpha=0.3)
+    if cmc:
+        ax[0].legend(ncol=6, fontsize=8)
+    for sid, r in sorted(s4.items()):
+        if len(r.t):
+            ax[1].plot(r.t, r.s4_corr, "o-", ms=3, lw=1, label=sat_label(sid))
+    ax[1].set_ylabel("S4 (noise-corrected)")
+    ax[1].set_xlabel("time in the recording [s]")
+    ax[1].grid(alpha=0.3)
+    fig.tight_layout()
+    _output(plt, fig, path, show)

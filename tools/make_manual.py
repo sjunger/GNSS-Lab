@@ -149,7 +149,8 @@ Source code: <a href="https://github.com/sjunger/GNSS-Lab">https://github.com/sj
         ["6D", "EGNOS (SBAS) corrections, also live", c("sbas") + ", " + c("--sbas")],
         ["7", "BeiDou B1C with the B-CNAV1 message, also live; BeiDou B1I from a "
               "wideband recording", c("--system beidou|all") + ", " + c("--b1i")],
-        ["8", "Space weather as context and for weighting", c("spaceweather")],
+        ["8", "Space weather as context and for weighting; own ionosphere measurements",
+              c("spaceweather") + ", " + c("iono")],
     ], [10, 60, 30]))
 
     # ---------------------------------------------------------------- 2
@@ -281,6 +282,8 @@ gnsslab live --system both                      # live with the HackRF"""))
          "--overwrite"),
         ("spaceweather [fetch|status|import]", "stage 8: space weather (Kp, solar wind, X-rays)",
          "--time UTC, --recording FILE, --dir, --json"),
+        ("iono FILE", "stage 8: measure the ionosphere: S4, ΔTEC/ROTI, B1C/B1I pair",
+         "--system, --b1i FILE, --skip, --duration, --plot, --json"),
         ("split FILE", "wideband recording (--wide) → L1 and B1I band files at 4 MS/s",
          "--overwrite"),
         ("info FILE", "level, clipping, DC and spectrum", "--plot, --save PNG, --section"),

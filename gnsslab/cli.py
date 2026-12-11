@@ -1554,6 +1554,92 @@ def cmd_spaceweather(args):
         print(f"\nResult saved: {args.json}")
 
 
+# --------------------------------------------------------------------------- iono
+
+PERIOD_S = {"galileo": 0.004, "beidou": 0.010}
+
+
+def cmd_iono(args):
+    """Stage 8: own ionosphere measurements – S4, ΔTEC/ROTI, B1C/B1I pair."""
+    from . import ionomon as im
+    from . import position as po
+    tracks, navc, source, _dt = _tracks_and_nav(args)
+    fs = tracks[0].fs
+    chans, notes = po.channels_from(tracks, navc)
+    # elevations from a coarse position (least squares every 10 s)
+    el = {}
+    week = next((k.week for k in navc if k.week is not None
+                 and getattr(k, "system", "gps") == "gps"), None)
+    leap, _src = po.leap_seconds_from(navc)
+    sols = po.positions(chans, fs, 10.0, po.Corrections()) if len(chans) >= 4 else []
+    if sols:
+        mid = sols[len(sols) // 2]
+        el = {p: v[1] for p, v in mid.az_el.items()}
+    sw = _space_weather(args, week, chans[0].tow_mark if chans else 0.0, leap)
+    dur = max((t.summary().get("duration_s") or 0.0) for t in tracks)
+    print(f"Ionosphere from the tracking data ({len(tracks)} channels, {dur:.0f} s)"
+          + (f" – space weather: {sw.summary()}" if sw is not None else ""))
+    print("\n  sat    elev  C/N0   S4 meas.  noise  S4 corr.   ΔTEC range  scatter   ROTI")
+    print("               dB-Hz                                [TECU]      [TECU]  [TECU/min]")
+    offset = _centre_offset(args)
+    cmc = im.cmc_all(chans, fs, carrier_offset_hz=offset)
+    out = {"source": source, "space_weather": None if sw is None else sw.as_dict(),
+           "satellites": {}, "dual_frequency": {}}
+    s4 = {}
+    for tr in sorted(tracks, key=lambda t: po.sat_id(t.system, t.prn)):
+        sid = po.sat_id(tr.system, tr.prn)
+        s4[sid] = res = im.s4_from_track(tr, PERIOD_S.get(tr.system, 0.001))
+        r = res.summary()
+        c = cmc[sid].summary() if sid in cmc else {}
+        e = el.get(sid)
+        cn = float(np.median(res.cn0)) if len(res.cn0) else None
+
+        def fmt(v, f):
+            return (f % v) if v is not None else "–"
+        print(f"  {po.sat_label(sid):5s} {fmt(e, '%4.0f°'):>5s}  {fmt(cn, '%4.1f'):>4s}"
+              f"   {fmt(r.get('s4_raw_median'), '%6.3f'):>6s}  {fmt(r.get('noise_median'), '%5.3f'):>5s}"
+              f"  {fmt(r.get('s4_median'), '%6.3f'):>6s}     {fmt(c.get('dtec_range_tecu'), '%7.2f'):>7s}"
+              f"   {fmt(c.get('noise_tecu'), '%6.2f'):>6s}  {fmt(c.get('roti_median'), '%6.2f'):>6s}")
+        out["satellites"][po.sat_label(sid)] = {"elevation": e, "s4": r, "cmc": c}
+    if cmc:
+        k = next(iter(cmc.values()))
+        print(f"\n  common trend of code minus carrier removed: {k.trend_tecu_min:+.1f} TECU/min "
+              f"(local-oscillator error of the HackRF: {k.trend_tecu_min / 60 * im.metres_per_tecu() * 2 / (po.C / im.F_L1):+.2f} Hz)")
+    # B1C and B1I of the same satellite
+    by = {(po.system_of(c.prn), c.prn % 100): c for c in chans}
+    pairs = [(by[("beidou", p)], by[("b1i", p)]) for (s_, p) in by if s_ == "beidou"
+             and ("b1i", p) in by]
+    if pairs:
+        print("\n  B1C/B1I carrier combination (λ₁Φ₁ − λ₂Φ₂, 3.0 mm per TECU):")
+        print("  sat    ΔTEC range  scatter  trend        correlation with B1C code−carrier")
+        print("         (10-s mean)  (1 s)")
+        for c1, c2 in pairs:
+            d = im.dual_frequency(c1, c2, fs, offsets_hz=(offset, 0.0))
+            if d is None:
+                continue
+            ref = cmc.get(c1.prn)
+            if ref is not None:
+                d.cmc_dtec = np.interp(d.t, ref.t, ref.dtec)
+            z = d.summary()
+            corr = z.get("correlation_with_cmc")
+            print(f"  C{c1.prn % 100:02d}   {z['dtec_range_tecu']:9.2f}   {z['noise_tecu']:7.2f}  "
+                  f"{z['trend_mm_s']:+6.2f} mm/s  " + ("–" if corr is None else f"{corr:+.2f}"))
+            out["dual_frequency"][f"C{c1.prn % 100:02d}"] = z
+    print("\n  S4: amplitude scintillation (noise floor from the C/N0 subtracted); ΔTEC from code "
+          "minus carrier (relative, common trend removed), scatter = noise around a 60-s mean; "
+          "ROTI over 5 min (shorter recordings: their whole span). Through a window "
+          "multipath enters ΔTEC and ROTI.")
+    for h in notes:
+        print("  note: " + h)
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(out, fh, indent=2, ensure_ascii=False, default=float)
+        print(f"\nResult saved: {args.json}")
+    if args.plot or args.save:
+        from . import plots
+        plots.ionosphere(cmc, s4, args.save, args.plot)
+
+
 # --------------------------------------------------------------------------- split
 
 def cmd_split(args):
@@ -1902,6 +1988,17 @@ def build_parser() -> argparse.ArgumentParser:
     _estimator_options(p)
     _spaceweather_options(p)
     p.set_defaults(func=cmd_pos)
+
+    p = sub.add_parser("iono", help="stage 8: measure the ionosphere – S4, ΔTEC/ROTI, B1C/B1I")
+    _common_input(p)
+    p.add_argument("--tracks", metavar="NPZ",
+                   help="saved tracks from 'gnsslab track --npz' (otherwise tracking runs)")
+    _tracking_options(p)
+    p.add_argument("--json", metavar="FILE", help="save the result as JSON")
+    p.add_argument("--plot", action="store_true", help="show ΔTEC and S4 over time")
+    p.add_argument("--save", metavar="PNG", help="save the plot to a file")
+    _spaceweather_options(p)
+    p.set_defaults(func=cmd_iono)
 
     p = sub.add_parser("sbas", help="stage 6D: decode EGNOS/SBAS messages of a recording")
     _common_input(p)

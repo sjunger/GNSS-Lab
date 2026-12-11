@@ -419,10 +419,43 @@ Galileo E34 is at the detection threshold in this recording: the search at
 grid and frequency offset differ slightly); `--system all` now continues
 without a system that has no satellite.
 
+## B1I in live operation
+
+`gnsslab live --wide` (GUI: *B1I (wideband)* next to the system selector)
+runs the HackRF at 20 MS/s on 1568.259 MHz with the 20 MHz filter, or
+replays a wideband recording with `--file`. A `WideSource` splits every
+block as it arrives (`wideband.Splitter`, the streaming form of `split`:
+the mixer phase follows the absolute input sample, the filter keeps its
+last 120 samples), delivers the L1 band to the usual pipeline and keeps
+the B1I band beside it. The split runs in its own process and hands both
+bands back as int8, like the band files: the first live test split in a
+thread, which competed with the tracking loops for Python's interpreter
+lock – the receiver fell behind real time and lost all channels twice in
+90 s. In its own process the split takes about a third of a core (FFT
+convolution, `scipy.signal.oaconvolve`), and the same test ran without a
+dropped block: GPS, Galileo, B1C and B1I together, 10 satellites in the
+solution, residuals 1.9 m RMS, PDOP 2.7. Both bands share one sample axis, so the B1I
+channels track in a second ring buffer and their pseudoranges join the
+same epoch. Input samples the HackRF dropped are filled with zeros before
+the filter (counted in `filled`), which keeps the time axis continuous –
+the gap repair of `gnsslab gaps` happens on the fly as far as the dropped
+count is known. That is the case for a source that knows its sample
+count; hackrf_transfer only reports how many overruns happened and the
+longest one, so a live HackRF stream silently gets shorter. Such a gap
+shows up as a clock jump (guard: *receiver clock*) and as lost channels
+that the next search picks up again; `gnsslab gaps` repairs a captured
+stream afterwards.
+
+The B1I search uses the frequency offset of the GPS search scaled to
+1561.098 MHz; D1 is decoded every 2 s from the stored window, subframes
+are collected by absolute code period, the ephemeris is complete after
+subframes 1–3 of one frame (at most 30 s). The BeiDou Klobuchar of D1 is
+used if no BDGIM came from B1C. The streaming split agrees bit for bit
+with the file split in a thread; through the process the bands are int8
+like the band files (tests `tests/test_live_wide.py`).
+
 ## Open
 
 - D2 (GEO satellites on B1I, 500 bit/s) is not decoded: from Central Europe
   only C05 stands a little above the horizon.
-- B1I in live operation and in the user interface (live needs the 20 MS/s stream and the split in real
-  time); so far B1I works on files.
 - The comparison with a final (rapid) IONEX map instead of the predicted one.

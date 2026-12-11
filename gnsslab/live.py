@@ -62,6 +62,9 @@ from .bdstracking import BeidouTracker
 from . import bcnav1
 from . import beidou as bds
 from . import galileo as gal
+from . import b1i as b1i_mod
+from . import d1nav
+from .b1itracking import B1ITracker
 
 C = po.C
 EPH_VALID_S = 7200.0                 # use an ephemeris ±2 h around t_oe
@@ -71,7 +74,9 @@ SYSTEM_INFO = {
     "gps": (ChannelTracker, 1000, PRNS, "GPS", 1),
     "galileo": (GalileoTracker, 250, gal.PRNS, "Galileo", 40),
     "beidou": (BeidouTracker, 100, bds.PRNS, "BeiDou", 80),
+    "b1i": (B1ITracker, 1000, b1i_mod.PRNS, "BeiDou B1I", 20),   # needs a WideSource
 }
+CARRIER = {"b1i": b1i_mod.F_CARRIER}          # other systems: F_L1
 
 
 def search_ms(system: str, ms: int) -> int:
@@ -91,8 +96,8 @@ def _health_text(eph: dict) -> str:
 
 
 def sat_text(i: int) -> str:
-    """Satellite name in messages: 'PRN 5' for GPS, 'E11' for Galileo, 'C30' for BeiDou."""
-    return po.sat_label(i) if po.system_of(i) in ("galileo", "beidou") else f"PRN {i}"
+    """Satellite name in messages: 'PRN 5' for GPS, 'E11' for Galileo, 'C30'/'C30i' for BeiDou."""
+    return po.sat_label(i) if po.system_of(i) in ("galileo", "beidou", "b1i") else f"PRN {i}"
 
 
 # ---------------------------------------------------------------------------
@@ -292,6 +297,7 @@ class HackRFSource(Source):
         if prog is None:
             raise FileNotFoundError(hackrf.INSTALL_HINT)
         par = hackrf.RecordParams(**{**par.__dict__, "duration": None})
+        self.par, self.program = par, prog
         self.command = hackrf.command("-", par, prog)      # checks: receive only
         self.capture = capture
         self.messages: deque = deque(maxlen=20)
@@ -337,6 +343,209 @@ class HackRFSource(Source):
             if code not in (0, None) and not self._stop.is_set():
                 last = " | ".join(list(self.messages)[-3:])
                 self.error = f"hackrf_transfer exited (code {code}): {last}"
+
+
+def _source_spec(src: Source) -> tuple:
+    """Recipe to rebuild a source in another process."""
+    if isinstance(src, HackRFSource):
+        return ("hackrf", src.par, src.capture, src.program)
+    if isinstance(src, FileSource):
+        return ("file", src.path, src.fs, src.fmt.name, src.speed, src.duration,
+                src.reference_time)
+    raise TypeError(f"no process recipe for {type(src).__name__}")
+
+
+def _build_source(spec: tuple) -> Source:
+    if spec[0] == "hackrf":
+        return HackRFSource(spec[1], capture=spec[2], program=spec[3])
+    _, path, fs, fmt, speed, duration, ref = spec
+    return FileSource(path, fs, fmt, speed=speed, duration=duration, reference_time=ref)
+
+
+def _quantize(y: np.ndarray) -> bytes:
+    """Band samples as interleaved int8 IQ (like the band files of `gnsslab split`)."""
+    out = np.empty(2 * y.size, dtype=np.float32)
+    out[0::2] = y.real
+    out[1::2] = y.imag
+    return np.clip(np.round(out), -128, 127).astype(np.int8).tobytes()
+
+
+def split_worker(spec: tuple, out, stop) -> None:
+    """Runs in its own process: reads the 20-MS/s source and splits it into the
+    L1 and the B1I band. Sends ("data", start, l1, b1i), ("info", dict) and at
+    the end ("end", error)."""
+    from .wideband import Splitter
+    error = None
+    src = None
+    try:
+        src = _build_source(spec)
+        sp = Splitter(src.fs)
+        src.start()
+        split_time, next_info, n_out = 0.0, 0.0, 0
+        while not stop.is_set():
+            blocks = src.fetch(4)
+            if not blocks:
+                if src.finished or src.error:
+                    break
+                time.sleep(0.003)
+                continue
+            for start, iq in blocks:
+                t = time.time()
+                bands = sp.feed(start, iq)
+                n_out += bands["l1"].size                 # band sample after this block
+                msg = ("data", n_out, _quantize(bands["l1"]), _quantize(bands["b1i"]))
+                split_time += time.time() - t
+                while not stop.is_set():
+                    try:
+                        out.put(msg, timeout=0.2)
+                        break
+                    except queue.Full:
+                        continue
+            if time.time() >= next_info:
+                next_info = time.time() + 1.0
+                out.put(("info", {"info": dict(src.info), "split_time": split_time,
+                                  "filled": sp.filled, "inner_dropped": src.dropped,
+                                  "reference_time": src.reference_time,
+                                  "time_reliable": src.time_reliable,
+                                  "messages": list(getattr(src, "messages", []))[-5:]}))
+        error = src.error
+        out.put(("info", {"info": dict(src.info), "split_time": split_time,
+                          "filled": sp.filled, "inner_dropped": src.dropped,
+                          "reference_time": src.reference_time,
+                          "time_reliable": src.time_reliable,
+                          "messages": list(getattr(src, "messages", []))[-5:]}))
+    except Exception as e:                     # pragma: no cover - reported to the parent
+        error = f"{type(e).__name__}: {e}"
+    finally:
+        if src is not None:
+            src.stop()
+            src.wait()
+        out.put(("end", error))
+
+
+class WideSource(Source):
+    """Wideband operation (stage 7 step 7 live): an inner source at 20 MS/s centred
+    between L1 and B1I (HackRF with 20-MHz filter, or a wideband recording) is
+    split block by block into the L1 band (delivered as usual, 4 MS/s) and the
+    B1I band (take_band). Both bands share one sample clock: sample n of one is
+    sample n of the other. Samples the inner source dropped are filled with
+    zeros before splitting, so the time axis stays continuous.
+
+    The split runs in its own process (process=True): in a thread it competes
+    with the tracking loops for Python's global interpreter lock, and the live
+    test fell behind real time. Both bands come back as int8 like the band
+    files of `gnsslab split`."""
+    name = "Wideband"
+
+    def __init__(self, inner: Source, process: bool = True, **kw):
+        from .wideband import DECIM, Splitter
+        super().__init__(inner.fs / DECIM, "int8", blocking=inner.blocking, **kw)
+        self.inner = inner
+        self.process = process
+        self.splitter = Splitter(inner.fs)
+        self.side: Dict[int, np.ndarray] = {}
+        self._side_lock = threading.Lock()
+        self.split_time = 0.0
+        self.filled = 0
+        self.command = getattr(inner, "command", None)
+        self.messages = getattr(inner, "messages", deque())
+        self.reference_time = inner.reference_time
+        self.time_reliable = inner.time_reliable
+
+    def _store(self, start: int, l1: np.ndarray, b1i: np.ndarray) -> None:
+        if l1.size == 0:
+            return
+        if start > self.read:                  # keep the absolute sample axis
+            self.dropped += start - self.read
+            self.read = start
+        with self._side_lock:
+            self.side[self.read] = b1i
+            for k in [k for k in self.side if k < self.read - 50 * l1.size]:
+                del self.side[k]
+        before = self.dropped
+        self._deliver(l1)
+        if self.dropped != before:
+            with self._side_lock:
+                self.side.pop(self.read - l1.size, None)
+
+    def _run(self) -> None:
+        if self.process:
+            self._run_process()
+        else:
+            self._run_thread()
+
+    def _run_process(self) -> None:
+        import multiprocessing as mp
+        ctx = mp.get_context("spawn")
+        q = ctx.Queue(maxsize=40)
+        stop = ctx.Event()
+        proc = ctx.Process(target=split_worker, args=(_source_spec(self.inner), q, stop),
+                           name="gnsslab-split", daemon=True)
+        proc.start()
+        fmt = get_format("int8")
+        try:
+            while True:
+                if self._stop.is_set():
+                    stop.set()
+                try:
+                    item = q.get(timeout=0.2)
+                except queue.Empty:
+                    if not proc.is_alive():
+                        self.error = self.error or "split process ended unexpectedly"
+                        break
+                    continue
+                if item[0] == "data":
+                    _, end, l1, b1i = item
+                    l1 = raw_to_iq(np.frombuffer(l1, np.int8), fmt)
+                    b1i = raw_to_iq(np.frombuffer(b1i, np.int8), fmt)
+                    self._store(end - l1.size, l1, b1i)
+                elif item[0] == "info":
+                    z = item[1]
+                    self.info = dict(z["info"], filled=z["filled"])
+                    self.split_time, self.filled = z["split_time"], z["filled"]
+                    if z["time_reliable"] and not self.time_reliable:
+                        self.reference_time, self.time_reliable = z["reference_time"], True
+                    for m in z["messages"]:
+                        if m not in self.messages:
+                            self.messages.append(m)
+                else:                                     # "end"
+                    self.error = self.error or item[1]
+                    break
+        finally:
+            stop.set()
+            proc.join(5)
+            if proc.is_alive():
+                proc.terminate()
+            self.splitter.filled = self.filled
+
+    def _run_thread(self) -> None:
+        self.inner.start()
+        try:
+            while not self._stop.is_set():
+                blocks = self.inner.fetch(4)
+                if not blocks:
+                    if self.inner.finished or self.inner.error:
+                        break
+                    time.sleep(0.005)
+                    continue
+                for start, iq in blocks:
+                    if not self.time_reliable and self.inner.time_reliable:
+                        self.reference_time = self.inner.reference_time
+                        self.time_reliable = True
+                    t = time.time()
+                    bands = self.splitter.feed(start, iq)
+                    self.split_time += time.time() - t
+                    self._store(self.read, bands["l1"], bands["b1i"])
+        finally:
+            self.inner.stop()
+            self.inner.wait()
+            self.error = self.error or self.inner.error
+            self.filled = self.splitter.filled
+            self.info = dict(self.inner.info, filled=self.filled)
+
+    def take_band(self, start: int) -> Optional[np.ndarray]:
+        with self._side_lock:
+            return self.side.pop(start, None)
 
 
 # ---------------------------------------------------------------------------
@@ -456,6 +665,8 @@ def search_job(iq: np.ndarray, start: int, fs: float, prns: Sequence[int],
             par = gal.acq_params(fs, ms=ms, prns=list(prns))
         elif system == "beidou":
             par = bds.acq_params(fs, ms=ms, prns=list(prns))
+        elif system == "b1i":
+            par = b1i_mod.acq_params(fs, ms=ms, prns=list(prns))
         else:
             par = AcqParams(fs=fs, ms=ms, prns=list(prns))
         res = acquire(iq, par, start_sample=start, offset_hz=offset_hz,
@@ -537,6 +748,7 @@ class LiveChannel:
     pages: Dict[int, inav.Page] = field(default_factory=dict)   # Galileo: by absolute period
     subframes: Dict[int, nv.Subframe] = field(default_factory=dict)   # by TOW count
     frames: Dict[int, bcnav1.Frame] = field(default_factory=dict)   # BeiDou: by absolute period
+    d1: Dict[int, "d1nav.D1Subframe"] = field(default_factory=dict)  # B1I: by absolute period
     time_mark: Optional[tuple] = None              # (absolute code period, transmit time)
     eph: Optional[dict] = None
     eph_source: str = ""
@@ -566,6 +778,10 @@ class LiveChannel:
         return self.system == "beidou"
 
     @property
+    def b1i(self) -> bool:
+        return self.system == "b1i"
+
+    @property
     def periods_per_s(self) -> int:
         return SYSTEM_INFO[self.system][1]
 
@@ -585,6 +801,16 @@ class LiveReceiver:
         self.par.track.fs = self.par.fs = source.fs
         self.fs = source.fs
         self.ring = RingBuffer(self.fs, self.par.buffer_s)
+        # B1I band of a WideSource: its own ring on the same sample axis
+        self.ring_b1i: Optional[RingBuffer] = None
+        self._b1i_note = ""
+        if "b1i" in self.par.systems:
+            if hasattr(source, "take_band"):
+                self.ring_b1i = RingBuffer(self.fs, self.par.buffer_s)
+            else:
+                self.par.systems = tuple(x for x in self.par.systems if x != "b1i")
+                self._b1i_note = ("BeiDou B1I needs the wideband mode (20 MS/s, --wide) – "
+                                  "left out")
         self.channels: Dict[int, LiveChannel] = {}
         self.lost: Dict[int, str] = {}
         self.cache = EphemerisCache(self.par.cache)
@@ -640,12 +866,15 @@ class LiveReceiver:
         self.bgto: Optional[dict] = None    # BDT − GPS (B-CNAV1 subframe 3, page 3)
         self.bdgim: Optional[dict] = None   # BeiDou ionosphere (B-CNAV1 page 1)
         self.nequick: Optional[dict] = None  # Galileo ai0–ai2 for NeQuick G (I/NAV word 5)
+        self.b1i_iono: Optional[dict] = None  # BeiDou Klobuchar of D1 (if no BDGIM)
         self.leap_other: Optional[int] = None   # GPS − UTC from Galileo or BeiDou
         self.almanac = alm_mod.AlmanacStore(self.cache.almanacs if self.par.cache else None)
         self._almanac_new = 0
         self._searches_of: Dict[str, int] = {}      # searches per system (full search cycle)
         self._next_system = 0               # searches alternate between the systems
         self.gps_offset_hz: Optional[float] = None  # from the last reliable GPS search
+        if self._b1i_note:
+            self.report(self._b1i_note)
         if self.cached:
             self.report(f"ephemerides from the cache: "
                         f"{', '.join(po.sat_label(i) for i in sorted(self.cached))}")
@@ -657,6 +886,9 @@ class LiveReceiver:
         self._new.append(line)
         if self._message:
             self._message(line)
+
+    def _ring(self, system: str) -> RingBuffer:
+        return self.ring_b1i if system == "b1i" and self.ring_b1i is not None else self.ring
 
     def _executor(self):
         if self._ex is None:
@@ -681,6 +913,10 @@ class LiveReceiver:
         for start, iq in blocks:
             t = time.time()
             self.ring.write(start, iq)
+            if self.ring_b1i is not None:
+                band = self.source.take_band(start)
+                self.ring_b1i.write(start, band if band is not None
+                                    else np.zeros(iq.size, np.complex64))
             for lc in self.channels.values():
                 lc.tracker.advance(self.ring.end)
             if self.sbas is not None:
@@ -828,7 +1064,7 @@ class LiveReceiver:
             self._next_system += 1
             self.next_search = self.ring.end + int(self.par.research_every_s * self.fs)
             return
-        iq, start = self.ring.latest(n)
+        iq, start = self._ring(system).latest(n)
         # satellites of the other system count too: stop the staged search earlier
         others = sum(1 for lc in self.channels.values() if lc.system != system)
         min_sats = max(2, self.par.min_sats - others) if others else self.par.min_sats
@@ -988,14 +1224,17 @@ class LiveReceiver:
         BeiDou take over the offset of the GPS search (same oscillator); otherwise the stored
         drift of an earlier fix is a start value, checked against the detections."""
         last = self.solutions[-1] if self.solutions else None
+        scale = CARRIER.get(system, F_L1) / F_L1
         if last is not None and last.drift_mps is not None \
                 and self.ring.end - last.sample <= 10.0 * self.fs:
-            return -last.drift_mps / C * F_L1, "the clock drift of the position fix", False
-        if system in ("galileo", "beidou") and self.gps_offset_hz is not None:
-            return self.gps_offset_hz, "the GPS search", False
+            return -last.drift_mps / C * F_L1 * scale, "the clock drift of the position fix", \
+                False
+        if system in ("galileo", "beidou", "b1i") and self.gps_offset_hz is not None:
+            return self.gps_offset_hz * scale, "the GPS search", False
         prior = self.par.offset_prior
         if prior and prior.get("offset_hz") is not None:
-            return float(prior["offset_hz"]), prior.get("offset_source", "a stored value"), True
+            return float(prior["offset_hz"]) * scale, prior.get("offset_source", "a stored value"), \
+                True
         return None, "", False
 
     def _adopt(self, res: dict) -> None:
@@ -1025,11 +1264,11 @@ class LiveReceiver:
                     continue
             # advance the start value by whole code periods into the present
             cls, per_s = SYSTEM_INFO[system][:2]
-            period = self.fs / per_s / (1 + f["doppler"] / F_L1)
+            period = self.fs / per_s / (1 + f["doppler"] / CARRIER.get(system, F_L1))
             m = max(0, int(np.ceil((target - f["code_start"]) / period)))
             start = ChannelStart(f["prn"], f["doppler"], f["code_start"] + m * period,
                                  system=system)
-            v = cls(self.ring, start, self.par.track,
+            v = cls(self._ring(system), start, self.par.track,
                     window_ms=int(self.par.window_s * per_s))
             v.advance(self.ring.end)
             lc = LiveChannel(tracker=v, begin=int(start.code_start_sample), sid=sid,
@@ -1073,6 +1312,9 @@ class LiveReceiver:
                 continue
             if lc.beidou:
                 self._navigation_beidou(lc)
+                continue
+            if lc.b1i:
+                self._navigation_b1i(lc)
                 continue
             tr = lc.tracker.track(copy=False)
             nk = nv.decode_channel(tr, self.source.reference_time)
@@ -1200,6 +1442,39 @@ class LiveReceiver:
             if abs(nv._time_diff(lc.time_mark[1], e["toe"])) <= EPH_VALID_S:
                 lc.eph, lc.eph_source = e, "cache"
                 self.report(f"{po.sat_label(lc.prn)}: ephemeris from the cache")
+
+    def _navigation_b1i(self, lc: LiveChannel) -> None:
+        """D1: decode the stored window, collect subframes (6 s), assemble the
+        ephemeris (subframes 1–3 of one frame)."""
+        tr = lc.tracker.track(copy=False)
+        ch = d1nav.decode_track(tr)
+        for sf in ch.subframes:
+            k = sf.period + tr.k0
+            if k not in lc.d1:
+                lc.d1[k] = d1nav.D1Subframe(sf.bit, k, sf.sample, sf.inverted, sf.fra_id,
+                                            sf.sow, sf.fixed, sf.fields)
+        for key in sorted(lc.d1)[:-25]:                       # 150 s
+            del lc.d1[key]
+        acc = d1nav.D1Channel(prn=lc.tracker.prn,
+                              subframes=[lc.d1[k] for k in sorted(lc.d1)])
+        d1nav._assemble(acc)
+        if acc.iono and self.b1i_iono is None:
+            self.b1i_iono = acc.iono
+        if acc.utc and acc.utc.get("dt_ls") is not None and self.leap_other is None:
+            self.leap_other = int(acc.utc["dt_ls"]) + po.BDT_GPS_LEAP_S
+        tm = acc.time_mark()
+        if tm is not None:
+            if lc.time_mark is None:
+                self.report(f"{po.sat_label(lc.prn)}: time mark from subframe "
+                            f"(BDT {tm['tow_s'] - d1nav.BDT_GPS_S:.0f} s)")
+            lc.time_mark = (tm["period"], tm["tow_s"])          # BDT + 14 s
+        eph = acc.ephemeris
+        if eph is not None:
+            lc.week = eph["week"]
+            if lc.eph is None or lc.eph.get("iode") != eph.get("iode") or \
+                    lc.eph.get("toe") != eph.get("toe"):
+                lc.eph, lc.eph_source = eph, "received"
+                self.report(f"{po.sat_label(lc.prn)}: ephemeris received (AODE {eph['iode']})")
 
     def _take_almanacs(self, system: str, almanacs: Dict[int, dict], week: Optional[int],
                        tow: Optional[float]) -> None:
@@ -1341,7 +1616,7 @@ class LiveReceiver:
             tow, period_s = lc.time_mark[1], 1.0 / lc.periods_per_s
             if lc.galileo:
                 tow -= po.ggto_s(self.ggto, tow)                 # GST -> GPS time
-            elif lc.beidou:
+            elif lc.beidou or lc.b1i:
                 tow -= po.bgto_s(self.bgto, tow)                 # BDT + 14 s -> GPS time
             eph = lc.eph
             if self.sbas is not None and lc.gps and "prn" not in eph:
@@ -1370,7 +1645,8 @@ class LiveReceiver:
             self.t0 = max(t for _, t in meas) + 0.070 - s / self.fs
         corr = po.Corrections(ionosphere=self.par.ionosphere,
                               troposphere=self.par.troposphere, iono_params=self.iono,
-                              isb=self.par.isb, bdgim=self.bdgim, nequick=self.nequick)
+                              isb=self.par.isb, bdgim=self.bdgim, nequick=self.nequick,
+                              b1i_iono=None if self.bdgim else self.b1i_iono)
         if self.sbas is not None:
             self.sbas.feed(self._gps_time_of)
             corr.sbas = self.sbas.corr
@@ -1415,6 +1691,10 @@ class LiveReceiver:
             state = "unhealthy – not used"
         elif lc.eph is not None and lc.time_mark is not None:
             state = "ready"
+        elif lc.b1i:
+            have = sorted({sf.fra_id for sf in lc.d1.values()})
+            state = (f"ephemeris (subframes {have})" if have else
+                     "PLL, searching preamble (D1)")
         elif lc.beidou:
             ok = [f for f in lc.frames.values() if f.sf2_ok]
             state = "ephemeris (subframe 2 without valid CRC)" if lc.frames and not ok \
@@ -1439,7 +1719,7 @@ class LiveReceiver:
             "doppler": float(d["f_carrier"][n - 1]) if n else None,
             "lock": float(lock[-1]) if lock.size else None,
             "subframes": len(lc.pages) if lc.galileo else
-            (len(lc.frames) if lc.beidou else len(lc.subframes)),
+            (len(lc.frames) if lc.beidou else len(lc.d1) if lc.b1i else len(lc.subframes)),
             "ephemeris": lc.eph_source if lc.eph is not None else "",
             "az": az_el[0] if az_el else None, "el": az_el[1] if az_el else None,
             "used": bool(last and lc.prn in last.sats),

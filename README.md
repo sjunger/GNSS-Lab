@@ -49,7 +49,7 @@ channels:
 | 6C | Accuracy: Doppler velocity, carrier smoothing, Kalman filter | done | `gnsslab pos`/`live --solver` → [docs](docs/stage6_accuracy.md) |
 | 6B | Galileo E1: codes, acquisition, tracking, I/NAV, common GPS + Galileo position, OSNMA, NeQuick G | done | `gnsslab pos --system both` → [docs](docs/stage6_galileo.md) |
 | 6D | EGNOS/SBAS: corrections, ionospheric grid, protection levels (HPL/VPL) | done | `gnsslab sbas`, `pos --sbas`, `live --sbas` → [docs](docs/stage6_sbas.md), [message types](docs/sbas_message_types.md) |
-| 7 | BeiDou B1C: Weil codes, acquisition, tracking, B-CNAV1 (BCH, LDPC), common GPS + Galileo + BeiDou position, live operation; BDGIM ionosphere, GPS–BeiDou bias, almanacs of all systems and a search prediction; BeiDou B1I (1561.098 MHz) from a 20 MS/s wideband recording, D1 message | done | `gnsslab pos`/`live --system all`, `record --wide`, `split`, `pos --b1i` → [docs](docs/stage7_beidou.md) |
+| 7 | BeiDou B1C: Weil codes, acquisition, tracking, B-CNAV1 (BCH, LDPC), common GPS + Galileo + BeiDou position, live operation; BDGIM ionosphere, GPS–BeiDou bias, almanacs of all systems and a search prediction; BeiDou B1I (1561.098 MHz) from a 20 MS/s wideband recording, D1 message, also live (`--wide`) | done | `gnsslab pos`/`live --system all`, `record --wide`, `split`, `pos --b1i`, `live --wide` → [docs](docs/stage7_beidou.md) |
 | 8 | Space weather: Kp, solar wind, X-ray flares and F10.7 as context of recordings, positions, live operation and the guard; ionosphere weighting in the Kalman filter; own measurements: S4, ΔTEC/ROTI from code minus carrier, B1C/B1I carrier pair | done | `gnsslab spaceweather`, `iono`, `pos`/`live` → [docs](docs/stage8_spaceweather.md) |
 
 > **Renamed.** Until December 2026 the project was called *GPS-Lab*. The
@@ -223,7 +223,7 @@ gnsslab/
   b1i.py           stage 7: BeiDou B1I Gold codes, Neumann-Hoffman code
   b1itracking.py   stage 7: B1I tracking (GPS channel, bit start from the NH pattern)
   d1nav.py         stage 7: BeiDou D1 (BCH(15,11), subframes, ephemeris, almanac, UTC)
-  wideband.py      stage 7: split a 20 MS/s wideband recording into the L1 and B1I bands
+  wideband.py      stage 7: split a 20 MS/s wideband recording (file or live stream) into L1 and B1I
   spaceweather.py  stage 8: space weather files (NOAA SWPC, GFZ), scales, conditions
   ionomon.py       stage 8: S4, ΔTEC/ROTI from code minus carrier, B1C/B1I carrier pair
   nequick.py       Galileo ionosphere model NeQuick G (port of the EU JRC reference, EUPL v1.2)

@@ -1947,6 +1947,13 @@ class LiveTab(QtWidgets.QWidget):
         head.addWidget(self.cache)
         head.addWidget(self.guard_on)
         head.addWidget(self.sbas_on)
+        self.wide_on = QtWidgets.QCheckBox("B1I (wideband)")
+        self.wide_on.setChecked(settings.value("live/wide", "false") in ("true", True))
+        self.wide_on.setToolTip("adds BeiDou B1I (1561.098 MHz): the HackRF runs at 20 MS/s "
+                                "between L1 and B1I, the signal is split live into both bands. "
+                                "Replay: a wideband recording (20 MS/s, 'gnsslab record "
+                                "--wide'). Needs more computing time.")
+        head.addWidget(self.wide_on)
         head.addWidget(_note(
             "Live operation: search, tracking, navigation data and position run continuously. "
             "HackRF gain as in the tab “1 · Recording”; receive only. Without cached "
@@ -2019,10 +2026,18 @@ class LiveTab(QtWidgets.QWidget):
         m.settings.setValue("live/guard", self.guard_on.isChecked())
         m.settings.setValue("live/sbas", self.sbas_on.isChecked())
         m.settings.setValue("live/systems", self.systems.currentIndex())
+        wide = self.wide_on.isChecked()
+        m.settings.setValue("live/wide", wide)
         cache = live.default_cache_path() if self.cache.isChecked() else None
+        e = None
         try:
             if kind == 0:
                 par = m.record_tab.record_params()
+                if wide:
+                    from . import wideband
+                    par = hackrf.RecordParams(**{**par.__dict__, "fs": wideband.WIDE_FS,
+                                                 "fc": wideband.WIDE_FC,
+                                                 "bandwidth": wideband.WIDE_BW})
                 cap = None
                 if self.capture.isChecked():
                     cap = str(m.suggest(time.strftime("gps_live_%Y%m%d_%H%M%S.bin")))
@@ -2034,6 +2049,9 @@ class LiveTab(QtWidgets.QWidget):
                 e = m.input()
                 if e is None:
                     return
+                if wide and abs(e["fs"] - 20e6) > 1:
+                    raise ValueError("B1I (wideband) needs a wideband recording at 20 MS/s "
+                                     f"– the chosen one has {e['fs'] / 1e6:g} MS/s")
                 source = live.FileSource(e["file"], e["fs"], e["format"],
                                          speed=1.0 if kind == 1 else 0.0)
                 cache = None
@@ -2041,6 +2059,11 @@ class LiveTab(QtWidgets.QWidget):
         except (FileNotFoundError, ValueError) as ex:
             QtWidgets.QMessageBox.warning(self, "GNSS-Lab", str(ex))
             return
+        systems = tuple(self.SYSTEMS[self.systems.currentIndex()][1])
+        if wide:
+            source = live.WideSource(source)
+            systems += ("b1i",)
+            m.log("  wideband: split live into L1 and B1I")
         lp = live.LiveParams(fs=source.fs, cache=cache,
                              reference=m.pos_tab.reference.text().strip() or None,
                              mask_deg=m.pos_tab.mask.value(),
@@ -2049,10 +2072,10 @@ class LiveTab(QtWidgets.QWidget):
                              wait_for_search=kind == 2,
                              guard=self.guard_on.isChecked(),
                              sbas=self.sbas_on.isChecked(),
-                             systems=self.SYSTEMS[self.systems.currentIndex()][1],
+                             systems=systems,
                              offset_prior=stored_offset() or None,
                              estimator=m.pos_tab.estimator_params(
-                                 F_L1 - e["fc"] if kind and e else 0.0))
+                                 F_L1 - e["fc"] if kind and e and not wide else 0.0))
         self._drift_origin = "live" if kind == 0 else e["file"]
         self.worker = LiveWorker(live.LiveReceiver(source, lp), self)
         self.worker.state.connect(self.show_state)
@@ -2061,6 +2084,7 @@ class LiveTab(QtWidgets.QWidget):
         self.source.setEnabled(False)
         self.systems.setEnabled(False)
         self.sbas_on.setEnabled(False)
+        self.wide_on.setEnabled(False)
         self.text.setText("Running – satellite search …")
         self.worker.start()
 
@@ -2076,6 +2100,7 @@ class LiveTab(QtWidgets.QWidget):
         self.source.setEnabled(True)
         self.systems.setEnabled(True)
         self.sbas_on.setEnabled(True)
+        self.wide_on.setEnabled(True)
 
     # ---- display
     def show_state(self, z: dict):

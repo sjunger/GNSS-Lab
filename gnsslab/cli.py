@@ -1276,17 +1276,23 @@ def cmd_live(args):
     from . import hackrf, live
     from . import position as po
     cache = None if args.no_cache else (args.cache or live.default_cache_path())
+    if args.wide:
+        from . import wideband
+        if args.fs != 4e6 or args.fc != F_L1:
+            sys.exit("--wide sets the sample rate and centre itself (20 MS/s at 1568.259 MHz)")
     if args.file:
         _check_file(args.file)
-        source = live.FileSource(args.file, args.fs, args.format, speed=args.speed)
+        source = live.FileSource(args.file, wideband.WIDE_FS if args.wide else args.fs,
+                                 args.format, speed=args.speed)
         if not args.cache:
             cache = None             # replay: cold start, cache untouched
         print(f"Replaying {args.file} "
               f"({'as fast as possible' if args.speed <= 0 else f'{args.speed:g}× real time'})")
     else:
-        par = hackrf.RecordParams(duration=None, fs=args.fs, fc=args.fc, lna=args.lna,
-                                  vga=args.vga, amp=args.amp,
-                                  antenna_power=not args.no_antenna_power)
+        wide = dict(fs=wideband.WIDE_FS, fc=wideband.WIDE_FC, bandwidth=wideband.WIDE_BW) \
+            if args.wide else dict(fs=args.fs, fc=args.fc)
+        par = hackrf.RecordParams(duration=None, lna=args.lna, vga=args.vga, amp=args.amp,
+                                  antenna_power=not args.no_antenna_power, **wide)
         try:
             source = live.HackRFSource(par, capture=args.capture)
         except (FileNotFoundError, ValueError) as e:
@@ -1294,7 +1300,14 @@ def cmd_live(args):
         print("HackRF live (receive only): " + " ".join(source.command))
         if args.capture:
             print(f"Raw data is captured to: {args.capture}")
-    lp = live.LiveParams(fs=args.fs, interval=args.interval, mask_deg=args.mask,
+    systems = {"both": ("gps", "galileo"), "all": ("gps", "galileo", "beidou")} \
+        .get(args.system, (args.system,))
+    if args.wide:
+        source = live.WideSource(source)
+        systems = tuple(systems) + ("b1i",)
+        print("Wideband: split live into L1 (GPS, Galileo, B1C, SBAS) and B1I (1561.098 MHz)")
+    lp = live.LiveParams(fs=4e6 if args.wide else args.fs, interval=args.interval,
+                         mask_deg=args.mask,
                          ionosphere=not args.no_iono, troposphere=not args.no_tropo,
                          reference=args.reference or None, cache=cache,
                          wait_for_search=bool(args.file) and args.speed <= 0,
@@ -1302,8 +1315,7 @@ def cmd_live(args):
                          spaceweather=not args.no_spaceweather,
                          spaceweather_dir=args.spaceweather_dir,
                          estimator=_estimator_params(args, _centre_offset(args)),
-                         systems={"both": ("gps", "galileo"), "all": ("gps", "galileo", "beidou")}
-                         .get(args.system, (args.system,)),
+                         systems=systems,
                          offset_prior=None if args.no_stored_drift else (_drift_start() or None),
                          osnma=not args.no_osnma, osnma_dir=args.osnma_dir,
                          predict=not args.no_predict,
@@ -1326,6 +1338,16 @@ def cmd_live(args):
     print(f"\nRun time {z['runtime_s']:.1f} s, compute load "
           f"{100 * rx.compute_time / max(z['runtime_s'], 1e-9):.0f} % of one core, "
           f"dropped {z['dropped_s']:.1f} s")
+    over = (getattr(source, "info", None) or {}).get("overflows")
+    if over:
+        longest = source.info.get("longest_bytes")
+        print(f"hackrf_transfer: {over} overruns (samples lost on USB"
+              + (f", longest {longest} bytes" if longest else "")
+              + ") – every one is a jump in the signal")
+    if hasattr(source, "split_time"):
+        print(f"Wideband split: {100 * source.split_time / max(z['runtime_s'], 1e-9):.0f} % "
+              f"of one core (own process), {source.splitter.filled} dropped input samples "
+              f"filled with zeros")
     if z.get("osnma"):
         print(f"OSNMA: {z['osnma']['summary']}")
     if z.get("sbas") and rx.solutions:
@@ -1945,6 +1967,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--system", choices=("gps", "galileo", "beidou", "both", "all"), default="gps",
                    help="satellite systems (default gps; both = GPS + Galileo, stage 6B; "
                         "all = GPS + Galileo + BeiDou, stage 7)")
+    p.add_argument("--wide", action="store_true",
+                   help="wideband mode: 20 MS/s at 1568.259 MHz (HackRF or a wideband "
+                        "recording with --file), split live into L1 and B1I – adds BeiDou B1I")
     p.add_argument("--cache", metavar="JSON",
                    help="ephemeris cache (default: cache folder; off for replay)")
     p.add_argument("--no-cache", action="store_true", help="do not use the cache")

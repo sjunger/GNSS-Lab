@@ -512,7 +512,7 @@ def test_range_rate_degradation():
     c.add(sbas.Message(prn=136, symbol=0, sample=0.0, bits=fast_msg([1.5], iodf=0), mt=2,
                        crc_ok=True), 109.0)
     k = c.for_sat(2, 111.0, None)
-    a, i_fc = sbas.FC_DEGRADATION[-1], sbas.FC_INTERVAL[-1]
+    a, i_fc = sbas.FC_DEGRADATION[-1], sbas.FC_TIMEOUT_PA[-1]
     assert abs(k["eps_rrc"] - (a * i_fc / 4 + 0.5 / 4.0) * 2.0) < 1e-12
 
 

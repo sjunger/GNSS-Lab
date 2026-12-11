@@ -369,9 +369,11 @@ IONO_TIMEOUT_S = 600.0
 # fast correction degradation factor a per AI 0–15 (type 7) [m/s²]
 FC_DEGRADATION = (0.0, 0.00005, 0.00009, 0.00012, 0.00015, 0.0002, 0.0003, 0.00045,
                   0.0006, 0.0009, 0.0015, 0.0021, 0.0027, 0.0033, 0.0046, 0.0058)
-# maximum fast correction update interval I_fc per AI 0–15 [s] (DO-229 table A-8);
-# the user time-outs are 3·I_fc (en route to NPA) and 2·I_fc (precision approach)
-FC_INTERVAL = (60, 60, 51, 45, 45, 39, 33, 27, 21, 15, 15, 9, 9, 9, 6, 6)
+# I_fc per AI 0–15 [s]: the precision approach user time-out of the fast
+# corrections (ICAO Annex 10 App. B, table B-95; DO-229 table A-8). The
+# en route to NPA time-out is 1.5·I_fc, the maximum broadcast interval I_fc/2.
+# End points 120 s and 12 s confirmed by free sources, the rows between not.
+FC_TIMEOUT_PA = (120, 120, 102, 90, 90, 78, 66, 54, 42, 30, 30, 18, 18, 18, 12, 12)
 
 
 def igp_position(band: int, bit: int) -> Optional[Tuple[int, int]]:
@@ -838,7 +840,7 @@ class Corrections:
                 continue
             f = s.fast.get(prn)
             ai = s.degradation.get(prn)
-            limit = 3.0 * FC_INTERVAL[ai] if ai is not None else FAST_TIMEOUT_S
+            limit = 1.5 * FC_TIMEOUT_PA[ai] if ai is not None else FAST_TIMEOUT_S
             if f is None or abs(t - f["t"]) > limit:
                 continue
             if best is None or f["t"] > best[1]["t"]:
@@ -863,7 +865,7 @@ class Corrections:
             out["long_term"] = True
         # type 10: ε_rrc, ε_ltc, ε_er and the combination rule (DO-229 A.4.5.1)
         eps_ltc = eps_er = eps_rrc = 0.0
-        i_fc = FC_INTERVAL[ai] if ai is not None else FC_INTERVAL[-1]
+        i_fc = FC_TIMEOUT_PA[ai] if ai is not None else FC_TIMEOUT_PA[-1]
         d10 = s.deg10
         if d10 is not None:
             geo = prn >= 120
@@ -877,8 +879,8 @@ class Corrections:
                 else:                                   # velocity code 0
                     i_v0 = max(d10["i_ltc_v0"], 1.0)
                     eps_ltc = d10["c_ltc_v0"] * math.floor(max(t - lt["t"], 0.0) / i_v0)
-            # beyond the precision approach time-outs (2·I_fc fast, 240 s long-term)
-            if t - f["t"] > 2.0 * i_fc or (out["long_term"] and t - lt["t"] > 240.0):
+            # beyond the precision approach time-outs (I_fc fast, 240 s long-term)
+            if t - f["t"] > i_fc or (out["long_term"] and t - lt["t"] > 240.0):
                 eps_er = d10["c_er"]
             eps_rrc = eps_range_rate(f, t, a, i_fc, d10["b_rrc"])
         s_udre = math.sqrt(SIGMA2_UDRE[f["udrei"]]) if f["udrei"] < len(SIGMA2_UDRE) else 1e3

@@ -70,8 +70,8 @@ and S136.
 Type 2 covers mask positions 1–13, type 3 14–26, and so on. UDREI 14 = not
 monitored, 15 = do not use; otherwise σ²_UDRE from a table (0.052 … 2078 m²).
 
-- **Use:** PRC is added to the pseudorange. The time-out is 3·I_fc (I_fc from
-  type 7, 18 s for EGNOS; without type 7: 18 s).
+- **Use:** PRC is added to the pseudorange. The time-out is 1.5·I_fc (I_fc
+  from type 7, 18 s for EGNOS; without type 7: 18 s).
 - **Seen:** corrections between −1.9 and +1.8 m. They change only in steps of
   0.125 m and in about 5 % of the 4-s updates.
 - **Range-rate correction:** not applied, since a rate from two quantised
@@ -87,20 +87,25 @@ monitored, 15 = do not use; otherwise σ²_UDRE from a table (0.052 … 2078 m²
 | 6–7 | spare | |
 | 8–211 | 51 × AI, 4 bits | index into the tables |
 
-AI gives the degradation factor a (0 … 5.8 mm/s²) and the update interval
-I_fc (60 … 6 s; DO-229 table A-8, the user time-outs are 3·I_fc and 2·I_fc).
+AI gives the degradation factor a (0 … 5.8 mm/s²) and I_fc, the precision
+approach time-out of the fast corrections (120 … 12 s; ICAO Annex 10 App. B
+table B-95, DO-229 table A-8). The en route to NPA time-out is 1.5·I_fc; the
+fast corrections are broadcast at least every I_fc/2.
 
 Checks against independent sources:
 - **a column:** the factors a 0 … 5.80 mm/s² are the same as in the Wireshark
   SBAS dissector, which cites ICAO Annex 10, table B-72.
+- **Meaning of I_fc:** the draft ICAO SBAS authentication SARPs (table B-92,
+  note 4) define I_fc as the precision approach time-out of table B-95, with
+  a maximum broadcast interval of I_fc/2.
 - **I_fc column:** only the end points are confirmed. The gAGE/UPC SBAS slides
   give the precision approach time-outs from type 7 as "between 12 to 120
-  sec", which is 2·I_fc for I_fc 6 … 60 s.
+  sec".
 - **Rows in between:** not checked against a source. For EGNOS (AI 15) only
   the last row counts.
 ε_fc = a·(t − t_fc + t_lat)²/2.
 
-- **Seen:** t_lat = 3 s; AI = 15 for every satellite (a = 5.8 mm/s², I_fc = 6 s).
+- **Seen:** t_lat = 3 s; AI = 15 for every satellite (a = 5.8 mm/s², I_fc = 12 s).
   That is also the default used without type 7.
 
 ## Type 9 – GEO navigation

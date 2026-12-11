@@ -76,11 +76,16 @@ term ε_rrc (DO-229 A.4.5.1.2) is in the error budget all the same:
 - With IODF 3 (alarm) the rule around I_fc/2 applies.
 - For EGNOS it is 0 almost always.
 
-The fast correction time-out is 3·I_fc and the ε_er threshold 2·I_fc. I_fc
-comes from type 7 (DO-229 table A-8; the end points 12 and 120 s of the
-precision approach time-out are confirmed by the gAGE/UPC slides, see
-[sbas_message_types.md](sbas_message_types.md); EGNOS AI 15 → I_fc 6 s, so 18 s and
-12 s as before).
+I_fc is the precision approach time-out of the fast corrections, from type
+7 (ICAO Annex 10 App. B, table B-95). The draft ICAO SBAS authentication
+SARPs say so in a note to the broadcast interval table, and set the maximum
+broadcast interval of fast corrections to I_fc/2. Up to 11 December 2026
+GNSS-Lab took I_fc as that broadcast interval (6 s for EGNOS). The time-outs
+were the same either way, but ε_rrc was too small by a factor of 2 in the
+a·I_fc/4 term, and the IODF 3 rule tested Δt against 3 s instead of 6 s.
+Now: fast correction time-out 1.5·I_fc, ε_er threshold I_fc; EGNOS AI 15 →
+I_fc 12 s, so 18 s and 12 s as before. See
+[sbas_message_types.md](sbas_message_types.md) for which rows are confirmed.
 
 Type 12: SNT − GPS = (A0 + A1·Δt) of type 12 minus that of the GPS UTC
 parameters. It goes into the GEO clock when SBAS satellites are used as
@@ -162,7 +167,7 @@ Error budget per satellite (σ², added):
 
 | Term | Model |
 |------|-------|
-| UDRE | σ²_flt = (σ_UDRE·δUDRE + ε_fc + ε_rrc + ε_ltc + ε_er)², or the sum of the squares if type 10 sets RSS_UDRE. σ_UDRE per UDREI (UDREI 5 → 0.91 m); ε_fc = a·(t − t_u + t_lat)²/2 with a from type 7 (without type 7 the largest, 0.0058 m/s²); ε_ltc from the age of the long-term correction (type 10: C_ltc, I_ltc; for GEO C_geo, I_geo); ε_er = C_er beyond the precision-approach time-outs (fast 2·I_fc, long-term 240 s); ε_rrc (see Corrections) |
+| UDRE | σ²_flt = (σ_UDRE·δUDRE + ε_fc + ε_rrc + ε_ltc + ε_er)², or the sum of the squares if type 10 sets RSS_UDRE. σ_UDRE per UDREI (UDREI 5 → 0.91 m); ε_fc = a·(t − t_u + t_lat)²/2 with a from type 7 (without type 7 the largest, 0.0058 m/s²); ε_ltc from the age of the long-term correction (type 10: C_ltc, I_ltc; for GEO C_geo, I_geo); ε_er = C_er beyond the precision-approach time-outs (fast I_fc, long-term 240 s); ε_rrc (see Corrections) |
 | ionosphere | EGNOS grid: F_pp²·σ²_UIVE, per grid point (σ_GIVE + ε_iono)² or σ²_GIVE + ε²_iono (RSS_iono), ε_iono = C_iono_step·⌊Δt/I_iono⌋ + C_iono_ramp·Δt. Where the grid does not cover the pierce point: Klobuchar, max((T/5)², (F_pp · τ_vert)²), τ_vert = 4.5 m at 20–55° latitude |
 | troposphere | (0.12 m · mapping function)² |
 | receiver | DLL noise of this receiver (spacing 1 chip, 0.5 Hz, from C/N0) plus the DO-229 multipath model 0.13 + 0.53·e^(−el/10°) m |

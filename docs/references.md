@@ -23,7 +23,7 @@ added here when they are used.
 | Navipedia (ESA), [The EGNOS SBAS Message Format Explained](https://gssc.esa.int/navipedia/index.php/The_EGNOS_SBAS_Message_Format_Explained) | Purpose of the SBAS message types, type 12 structure (UTC parameters in GPS format, then GPS time), type 27 rules (IODS, priority, time-out 86 400 s) |
 | NovAtel OEM7 documentation, [SBAS27 log](https://docs.novatel.com/OEM7/Content/Logs/SBAS27.htm) | Type 27 fields per region (two coordinates, shape 0 = triangle, 1 = square) |
 | J. Sanz, J. M. Juan (gAGE/UPC), lecture slides *Augmentation Systems*, [PDF](https://server.gage.upc.edu/TEACHING_MATERIAL/GMB2022/SLIDES/L12.Augmentation_Systems.pdf) | Check of the degradation model: σ_flt, ε_fc, ε_rrc, ε_ltc, ε_er; message time-outs; fast correction time-outs from type 7 between 12 and 120 s |
-| ICAO, [SBAS Authentication SARPs (draft)](https://www.icao.int/sites/default/files/airnavigation/CNS/Draft-SARPs.pdf) | Consulted for types 12 and 27; no field details for them |
+| ICAO, [SBAS Authentication SARPs (draft)](https://www.icao.int/sites/default/files/airnavigation/CNS/Draft-SARPs.pdf) | Official ICAO draft amendment of Annex 10 App. B. Meaning of I_fc (table B-92 note 4: precision approach time-out, broadcast interval I_fc/2); data time-outs (table B-94). No field details for types 12 and 27, no type 27 region geometry, no rows of table B-95 |
 | R. Hatch, *The synergism of GPS code and carrier measurements*, 3rd International Geodetic Symposium on Satellite Doppler Positioning, 1982 | Carrier smoothing of the pseudoranges (Hatch filter), [stage 6C](stage6_accuracy.md) |
 | Maidenhead locator system (IARU) | Locator from position and back, plausibility check |
 

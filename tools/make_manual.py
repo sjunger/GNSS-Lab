@@ -152,12 +152,11 @@ Source code: <a href="https://github.com/sjunger/GNSS-Lab">https://github.com/sj
     # ---------------------------------------------------------------- 2
     a(PAGE + "<h2>2 Requirements</h2>")
     a(table(["Item", "Notes"], [
-        ["HackRF One", "with current firmware; a PortaPack must be in HackRF mode. "
-                       "A TCXO (e.g. of the PortaPack, ±0.5…2 ppm) keeps the frequency "
-                       "offset small."],
-        ["GNSS antenna", "active L1 antenna, supplied with 3.3 V by the HackRF (bias tee, "
-                         "on by default). Give it the clearest possible view of the sky – "
-                         "a window sill often sees only 3–5 satellites."],
+        ["HackRF One", "current firmware, <b>TCXO required</b> (e.g. PortaPack H2, "
+                       "±0.5…2 ppm); a PortaPack must be in HackRF mode."],
+        ["GNSS antenna", "active L1 antenna, 3.3 V from the HackRF bias tee (on by default), "
+                         "e.g. Maswell active GNSS antenna or u-blox ANN-MB1-00. Clear view "
+                         "of the sky – a window sill often sees only 3–6 satellites."],
         ["Computer", "macOS or Linux (Windows works but is less tested); "
                      "one CPU core per satellite channel helps."],
         ["Python", "3.9 or newer"],
@@ -409,6 +408,7 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
         ["18/26 ionospheric grid", "slant delay at the pierce point instead of the "
                                    "broadcast model, for GPS and Galileo"],
         ["7/10 degradation", "in the error budget of the protection levels"],
+        ["27 service regions", "δUDRE: σ<sub>UDRE</sub> is scaled at the user position"],
         ["9 GEO navigation", "SBAS satellite as an additional ranging source ("
                              + c("--sbas-ranging") + "), unless URA 15"],
     ], [32, 68]))

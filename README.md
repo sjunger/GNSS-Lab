@@ -56,6 +56,26 @@ channels:
 > automatically (shortcuts: run `./install.sh` or
 > `python -m gnsslab.desktop` once).
 
+## Hardware
+
+Setup used for development and for the recordings in the docs:
+
+| Part | Used here | Notes |
+|---|---|---|
+| SDR | HackRF One with PortaPack H2 (in HackRF mode) | **A HackRF One with TCXO is required** (e.g. PortaPack H2 or a TCXO module). The free-running crystal (±20 ppm) drifts with temperature; tracking and the search ranges are tuned for a TCXO (±0.5…2 ppm). |
+| Antenna | Maswell active GNSS antenna | 1561–1602 MHz (GPS L1, Galileo E1, GLONASS G1, BeiDou B1), RHCP, 5 dBic at zenith; LNA 28 ± 2 dB, noise figure ≤ 1.5 dB, 3–5 V, < 20 mA; 55 × 55 × 26.5 mm, IP67 |
+| Cable | 3 m RG174 (fixed to the antenna), SMA male | about 3 dB loss at L1, made up for by the antenna's LNA |
+| Antenna power | bias tee of the HackRF, 3.3 V | on by default (`--no-antenna-power` switches it off) |
+| Computer | MacBook Air M5 | |
+
+Recommended alternative antenna: **u-blox ANN-MB1-00** (active, SMA).
+
+The test location is a window with a clear view to the south-west, west and
+north-west. That is enough for first results but sees only part of the sky:
+often only 4–6 GPS satellites, PDOP 5 or worse. The EGNOS satellites stand
+in the south at about 30° elevation (S136: azimuth 182°). An antenna outside with
+a clear sky gives clearly better positions.
+
 ## Installation
 
 You need **Python 3.9 or newer**. The install script does the rest: it
@@ -121,9 +141,11 @@ The equivalent command by hand:
 hackrf_transfer -r gps_l1.bin -f 1575420000 -s 4000000 -a 0 -l 32 -g 30 -p 1 -n 240000000
 ```
 
-Give the antenna as clear a view of the sky as possible. A PortaPack TCXO
-(±0.5…2 ppm) keeps the frequency offset small – hence the default Doppler
-search range is ±10 kHz; without TCXO (±20 ppm) use `--doppler 40000`.
+Give the antenna as clear a view of the sky as possible. A TCXO (see
+[Hardware](#hardware), ±0.5…2 ppm) keeps the frequency offset small – hence the
+default Doppler search range is ±10 kHz. Without a TCXO (±20 ppm) the search can be
+widened with `--doppler 40000`, but this is not supported: the free-running crystal
+drifts with temperature.
 
 ## Quick start
 

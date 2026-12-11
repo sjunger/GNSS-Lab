@@ -493,11 +493,16 @@ def _compute_tracks(args):
             sys.exit(f"--system {args.system} runs its own acquisitions – leave out --acq.")
         tracks, shared = [], {}       # the GPS search hands its frequency offset on
         systems = ("gps", "galileo") + (("beidou",) if args.system == "all" else ())
+        par = None
         for system in systems:
             print(f"=== {SYSTEM_NAMES[system]} ===")
-            t, par = _compute_tracks(argparse.Namespace(**{**vars(args), "system": system,
-                                                          "_shared": shared, "b1i": None}))
+            t, p = _compute_tracks(argparse.Namespace(**{**vars(args), "system": system,
+                                                        "_shared": shared, "b1i": None,
+                                                        "_optional": system != "gps"}))
             tracks += t
+            par = par or p
+        if not tracks:
+            sys.exit("No satellites to track (acquisition found nothing).")
         if getattr(args, "b1i", None):
             tracks += _b1i_tracks(args, shared)
         return tracks, par
@@ -510,6 +515,9 @@ def _compute_tracks(args):
     acq = _acq_for_tracking(args)
     starts = starts_from_acq(acq, args.prn)
     if not starts:
+        if getattr(args, "_optional", False):
+            print("  none found – continuing without this system")
+            return [], None
         sys.exit("No satellites to track (acquisition found nothing).")
     par = TrackParams(fs=args.fs, fmt=args.format, duration=args.duration, coh_ms=args.coh_ms,
                       bn_pll=args.bn_pll, bn_dll=args.bn_dll, bn_fll=args.bn_fll,
@@ -956,6 +964,25 @@ def _integrity_report(sols) -> None:
 
 # --------------------------------------------------------------------------- pos
 
+def _nequick_coeff(navc, args, notes) -> Optional[dict]:
+    """Galileo ai0–ai2 for NeQuick G, if received and the model files are there."""
+    if getattr(args, "klobuchar", False):
+        return None
+    ai = next((k.iono for k in navc if getattr(k, "system", "") == "galileo"
+               and getattr(k, "iono", None)), None)
+    if ai is None:
+        return None
+    from . import nequick
+    if not nequick.available():
+        notes.append("Galileo: ai0–ai2 received, but the NeQuick G files (MODIP, CCIR) are "
+                     "missing – Klobuchar used")
+        return None
+    notes.append(f"Galileo: ionosphere from NeQuick G (ai0 {ai['ai0']:.2f}, ai1 {ai['ai1']:.4f}, "
+                 f"ai2 {ai['ai2']:.5f})")
+    return {k: ai[k] for k in ("ai0", "ai1", "ai2")}
+
+
+
 def cmd_pos(args):
     from . import position as po
     tracks, navc, source, _dt = _tracks_and_nav(args)
@@ -975,8 +1002,10 @@ def cmd_pos(args):
         notes.append("BeiDou B1I: ionosphere from the D1 Klobuchar parameters")
     else:
         b1i_iono = None
+    neq = _nequick_coeff(navc, args, notes)
     corr = po.Corrections(ionosphere=not args.no_iono, troposphere=not args.no_tropo,
-                          iono_params=iono, isb=args.isb, bdgim=bdgim, b1i_iono=b1i_iono)
+                          iono_params=iono, isb=args.isb, bdgim=bdgim, b1i_iono=b1i_iono,
+                          nequick=neq)
     if getattr(args, "sbas", False):
         corr, extra, more = _sbas_corrections(args, corr, tracks, chans)
         chans, notes = chans + extra, notes + more
@@ -1423,26 +1452,44 @@ def cmd_record(args):
           + f", {par.bytes/1e6:.0f} MB → {args.output}")
     import datetime as dt
     start = dt.datetime.now(dt.timezone.utc)
+    overruns = []                      # dropped transfers that hackrf_transfer reported
+    state = {"mb": 0.0, "count": 0}
+
+    def output(line):
+        print(line)
+        w = hackrf.parse_status_line(line)
+        state["mb"] += w.get("mb", 0.0)
+        c = w.get("overflows")
+        if c is not None and c > state["count"]:
+            overruns.append({"t_s": round(state["mb"] * 1e6 / 2 / par.fs, 1),
+                             "count": c - state["count"],
+                             "longest_bytes": w.get("longest_bytes")})
+            state["count"] = c
     try:
-        rc = hackrf.record(args.output, par)
+        rc = hackrf.record(args.output, par, output=output)
     except (FileNotFoundError, ValueError) as e:
         sys.exit(str(e))
     if rc != 0:
         sys.exit(f"hackrf_transfer ended with error {rc} (HackRF connected? PortaPack in "
                  f"HackRF mode?)")
     n = os.path.getsize(args.output) // 2
-    _write_rec_meta(args, par, start, n)
+    _write_rec_meta(args, par, start, n, overruns)
+    if overruns:
+        print(f"\nWarning: hackrf_transfer dropped samples {sum(o['count'] for o in overruns)}"
+              f" time(s) (overruns, around " + ", ".join(f"{o['t_s']:.0f} s" for o in overruns[:8])
+              + "). " + ("'gnsslab split' finds and fills the gaps." if args.wide else
+                         f"Find and fill them: gnsslab gaps {args.output} --repair FIXED.bin"))
     print(f"\nDone: {n} samples = {n / args.fs:.2f} s. Next step: "
           + (f"gnsslab split {args.output}" if args.wide else f"gnsslab info {args.output}"))
 
 
-def _write_rec_meta(args, par, start, n: int) -> None:
+def _write_rec_meta(args, par, start, n: int, overruns=None) -> None:
     """NAME.rec.json: start time and settings of the recording, and the space weather
     at its start if the local files cover it (stage 8)."""
     meta = {"start_utc": start.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3], "samples": n,
             "fs": args.fs, "fc": args.fc, "bandwidth": par.bandwidth, "lna": par.lna,
             "vga": par.vga, "amp": par.amp, "antenna_power": par.antenna_power,
-            "format": "int8"}
+            "format": "int8", "overruns": overruns or []}
     try:
         from . import spaceweather as sw
         c = sw.conditions_at(start)
@@ -1646,6 +1693,8 @@ def cmd_split(args):
     from . import wideband
     _check_file(args.file)
     out = wideband.output_paths(args.file)
+    if args.output_dir:
+        out = {b: os.path.join(args.output_dir, os.path.basename(o)) for b, o in out.items()}
     for o in out.values():
         if os.path.exists(o) and not args.overwrite:
             sys.exit(f"{o} already exists (--overwrite to replace it).")
@@ -1661,11 +1710,97 @@ def cmd_split(args):
     except ValueError as e:
         sys.exit(str(e))
     print(f"\n  done in {time.time() - t0:.0f} s")
+    if not args.no_gap_check:
+        res = _split_gap_check(args, out, res, progress)
     for b, o in out.items():
         print(f"  {b:4s}: {o}")
     print(f"\nNext steps:\n  gnsslab pos {out['l1']} --system all --b1i {out['b1i']}\n"
           f"  gnsslab acq {out['b1i']} --system b1i")
     return res
+
+
+def _split_gap_check(args, out, res, progress):
+    """Searches the L1 band for dropped samples; if there are any, splits again with
+    zeros in their place and checks once more."""
+    from . import gaps as gp, wideband
+    fs = args.fs / wideband.DECIM
+    print("Checking the L1 band for dropped samples (code phase jumps of all satellites) …")
+    rep = gp.find_gaps(out["l1"], "int8", fs, report=print)
+    if rep.notes:
+        for h in rep.notes:
+            print("  note: " + h)
+    meta = _rec_meta(args.file)
+    if meta.get("overruns"):
+        print(f"  hackrf_transfer reported {sum(o['count'] for o in meta['overruns'])} "
+              f"overrun(s) at " + ", ".join(f"{o['t_s']:.0f} s" for o in meta["overruns"]))
+    if not rep.gaps:
+        print("  no gaps found")
+        return res
+    if any(g.whole_ms is None for g in rep.gaps):
+        print("  note: for at least one gap the whole milliseconds could not be read from the "
+              "data bits; 0 assumed (time stamps after it may be off by whole ms)")
+    fill = [(int(round(g.sample * wideband.DECIM)), int(round(g.missing * wideband.DECIM)))
+            for g in rep.gaps]
+    info = [dict(g.as_dict(), input_sample=p, missing_input=m) for g, (p, m) in
+            zip(rep.gaps, fill)]
+    print(f"Splitting again with {len(fill)} gap(s) filled with zeros …")
+    t0 = time.time()
+    res = wideband.split(args.file, args.format, args.fs, args.fc, out, progress=progress,
+                         gaps=fill, gap_info=info)
+    print(f"\n  done in {time.time() - t0:.0f} s – checking again …")
+    again = gp.find_gaps(out["l1"], "int8", fs, report=print)
+    print("  no gaps left" if not again.gaps else
+          f"  {len(again.gaps)} gap(s) left – sections: see 'gnsslab gaps {out['l1']}'")
+    return res
+
+
+def _rec_meta(path: str) -> dict:
+    try:
+        with open(path + ".rec.json", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def cmd_gaps(args):
+    """Dropped samples (hackrf_transfer overruns) in a recording: find, optionally fill."""
+    from . import gaps as gp
+    from .iq import write_iq
+    _check_file(args.file)
+    print(f"Searching {args.file} for dropped samples …")
+    rep = gp.find_gaps(args.file, args.format, args.fs, report=print)
+    for h in rep.notes:
+        print("  note: " + h)
+    meta = _rec_meta(args.file)
+    if meta.get("overruns"):
+        print(f"  hackrf_transfer reported {sum(o['count'] for o in meta['overruns'])} "
+              f"overrun(s) at " + ", ".join(f"{o['t_s']:.0f} s" for o in meta["overruns"]))
+    print(f"  satellites used: " + ", ".join(f"G{p:02d}" for p in rep.prns)
+          + f"; {rep.probes} probes over {rep.duration_s:.0f} s")
+    if not rep.gaps:
+        print("  no gaps found")
+    else:
+        edges = [0.0] + [g.time_s for g in rep.gaps] + [rep.duration_s]
+        longest = max(range(len(edges) - 1), key=lambda i: edges[i + 1] - edges[i])
+        print(f"  clean sections: " + ", ".join(f"{a:.1f}–{b:.1f} s" for a, b in
+                                                zip(edges[:-1], edges[1:]))
+              + f"; longest: --skip {edges[longest] * 1000 + 500:.0f} --duration "
+              f"{edges[longest + 1] - edges[longest] - 1:.0f}")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(rep.as_dict(), fh, indent=1)
+        print(f"Result saved: {args.json}")
+    if args.repair and rep.gaps:
+        from .wideband import GapFiller
+        if os.path.exists(args.repair) and not args.overwrite:
+            sys.exit(f"{args.repair} already exists (--overwrite to replace it).")
+        src = GapFiller(args.file, args.format, [(g.sample, int(round(g.missing)))
+                                                 for g in rep.gaps])
+        pos, block = 0, 1 << 22
+        while pos < src.total:
+            write_iq(args.repair, src.read(pos, block), args.format, append=pos > 0)
+            pos += block
+        print(f"Repaired copy (zeros in the gaps): {args.repair}")
 
 
 # --------------------------------------------------------------------------- main
@@ -1788,6 +1923,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="centre frequency [Hz] (default 1568.259M)")
     p.add_argument("--format", default="int8", help="sample format (default int8)")
     p.add_argument("--overwrite", action="store_true", help="replace existing band files")
+    p.add_argument("--output-dir", metavar="DIR",
+                   help="write the band files there (default: next to the recording)")
+    p.add_argument("--no-gap-check", action="store_true",
+                   help="do not search for dropped samples (and do not fill them)")
     p.set_defaults(func=cmd_split)
 
     p = sub.add_parser("live", help="stage 5: live operation with the HackRF (or replay)")
@@ -1963,7 +2102,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "satellites of the system and one measurement more than unknowns, "
                         "estimate = always, fixed = 0 (only GGTO/BGTO)")
     p.add_argument("--klobuchar", action="store_true",
-                   help="BeiDou with the GPS ionosphere model instead of BDGIM")
+                   help="BeiDou and Galileo with the GPS ionosphere model (Klobuchar) "
+                        "instead of BDGIM and NeQuick G")
     _common_input(p)
     p.add_argument("--tracks", metavar="NPZ",
                    help="saved tracks from 'gnsslab track --npz' (otherwise tracking runs)")
@@ -1988,6 +2128,13 @@ def build_parser() -> argparse.ArgumentParser:
     _estimator_options(p)
     _spaceweather_options(p)
     p.set_defaults(func=cmd_pos)
+
+    p = sub.add_parser("gaps", help="find dropped samples (hackrf_transfer overruns), fill them")
+    _common_input(p)
+    p.add_argument("--repair", metavar="OUT", help="write a copy with zeros in the gaps")
+    p.add_argument("--overwrite", action="store_true", help="overwrite OUT")
+    p.add_argument("--json", metavar="FILE", help="save the result as JSON")
+    p.set_defaults(func=cmd_gaps)
 
     p = sub.add_parser("iono", help="stage 8: measure the ionosphere – S4, ΔTEC/ROTI, B1C/B1I")
     _common_input(p)

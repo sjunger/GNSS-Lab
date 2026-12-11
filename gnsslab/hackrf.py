@@ -121,11 +121,16 @@ def find_program(extra_paths: Optional[List[str]] = None) -> Optional[str]:
 
 _POWER = re.compile(r"average power\s+(-?[\d.]+)\s*dBfs", re.IGNORECASE)
 _RATE = re.compile(r"([\d.]+)\s*M(?:i)?B\s*/\s*[\d.]+\s*sec", re.IGNORECASE)
-_OVERFLOW = re.compile(r"(\d+)\s+overflows?", re.IGNORECASE)
+_OVERFLOW = re.compile(r"(\d+)\s+(?:overflows?|overruns?)", re.IGNORECASE)
+_LONGEST = re.compile(r"longest\s+(\d+)\s+bytes", re.IGNORECASE)
 
 
 def parse_status_line(line: str) -> dict:
-    """Reads power [dBFS], data volume of the last second [MB] and overflows from a status line."""
+    """Reads power [dBFS], data volume of the last second [MB] and overflows from a status line.
+
+    hackrf_transfer counts dropped USB transfers as "overruns" (older versions:
+    "overflows"), cumulative since the start, with the longest one in bytes.
+    Each one is a gap in the recording."""
     out = {}
     m = _POWER.search(line)
     if m:
@@ -136,6 +141,9 @@ def parse_status_line(line: str) -> dict:
     m = _OVERFLOW.search(line)
     if m:
         out["overflows"] = int(m.group(1))
+    m = _LONGEST.search(line)
+    if m:
+        out["longest_bytes"] = int(m.group(1))
     return out
 
 

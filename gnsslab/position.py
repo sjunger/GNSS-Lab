@@ -492,6 +492,7 @@ class Corrections:
     isb_b1i_m: float = 0.0    # bias added to BeiDou B1I pseudoranges when not estimated [m]
     bdgim: Optional[dict] = None              # stage 7: BDGIM α1–α9 (BeiDou ionosphere)
     b1i_iono: Optional[dict] = None           # stage 7 step 7: BeiDou Klobuchar (D1)
+    nequick: Optional[dict] = None            # Galileo ai0, ai1, ai2 for NeQuick G
     sbas: Optional[object] = None             # stage 6D: sbas.Corrections (state) or None
     sbas_messages: Optional[list] = None      # stage 6D: decoded SBAS messages (with sample)
 
@@ -554,6 +555,10 @@ def sat_model(eph: dict, tsv: float, x: np.ndarray, corr: "Corrections", iono: d
                 week = eph.get("week") or 0
                 delay += bdgim_delay(corr.bdgim, lla[0], lla[1], az, el,
                                      mjd_from_gps(week, t_tx + travel), f_sig)
+            elif corr.nequick and system == "galileo":
+                from .nequick import delay_for
+                delay += delay_for(corr.nequick, lla, ecef_to_lla(sat),
+                                   eph.get("week") or 0, t_tx + travel, f_sig)
             elif corr.b1i_iono and system == "b1i":
                 from .d1nav import BDT_GPS_S, klobuchar as bds_klobuchar
                 delay += C * bds_klobuchar(corr.b1i_iono, lla[0], lla[1], az, el,

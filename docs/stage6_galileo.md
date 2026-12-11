@@ -459,6 +459,33 @@ All four step tabs with *GPS + Galileo*, started from the position tab
   GPS–Galileo bias +9.8 m, clock drift +0.425 ppm (Doppler +0.418 ppm).
 
 
+## Ionosphere: NeQuick G
+
+Galileo broadcasts three coefficients ai0, ai1, ai2 (I/NAV word 5). From them
+the Effective Ionisation Level Az = ai0 + ai1·μ + ai2·μ² follows at the
+receiver's modified dip latitude μ (MODIP grid). NeQuick G builds with Az an
+electron density profile – E, F1 and F2 layer as Epstein layers whose peaks
+come from the monthly ITU-R (CCIR) maps of foF2 and M(3000)F2, topside with a
+height-dependent thickness – and integrates it along the signal path with an
+adaptive Gauss–Kronrod (G7/K15) quadrature: slant TEC in TECU, 0.162 m per
+TECU on E1.
+
+gnsslab/nequick.py follows the reference implementation of the European
+Commission's Joint Research Centre step by step (NeQuickG JRC, © European
+Union 2019, EUPL v1.2; the EUPL names the GPL v3 as compatible). The MODIP
+grid and the twelve CCIR files are in gnsslab/data/nequick, unchanged.
+
+* **Check:** the 108 benchmark rays of the reference implementation (high,
+  medium and low solar activity) agree to better than 10⁻⁵ TECU
+  (tests/test_nequick.py); about 6 ms per ray in Python. The position model
+  caches the delay (0.01° at the receiver, 0.05° for the satellite, 30 s).
+* **Use:** `gnsslab pos`, live operation and the user interface use NeQuick G
+  for the Galileo satellites as soon as word 5 has arrived (note in the
+  output); `--klobuchar` switches back to the GPS model.
+* **Real recording** (11 December 2026, 17:21 UTC): ai0 130.0, ai1 −0.262,
+  ai2 −0.0073 → Az 93 sfu at μ 56°. E34 at 25° elevation: 20.5 TECU =
+  3.3 m (Klobuchar with its default values: 6.4 m); residual of E34 +0.9 m.
+
 ## OSNMA – authenticated navigation data (step 6)
 
 `gnsslab/osnma.py`. Galileo E1-B carries 40 bits of *Open Service Navigation

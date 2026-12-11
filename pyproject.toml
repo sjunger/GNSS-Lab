@@ -31,7 +31,8 @@ gpslab-gui = "gnsslab.gui:main"
 include = ["gnsslab*"]
 
 [tool.setuptools.package-data]
-gnsslab = ["resources/*.png", "resources/*.ico", "resources/*.icns", "resources/*.txt"]
+gnsslab = ["resources/*.png", "resources/*.ico", "resources/*.icns", "resources/*.txt",
+           "data/nequick/README.md", "data/nequick/ccir/*.txt", "data/nequick/modip/*.asc"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

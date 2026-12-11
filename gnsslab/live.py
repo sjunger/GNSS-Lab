@@ -639,6 +639,7 @@ class LiveReceiver:
         self.ggto: Optional[dict] = None    # GST − GPS (Galileo word 10)
         self.bgto: Optional[dict] = None    # BDT − GPS (B-CNAV1 subframe 3, page 3)
         self.bdgim: Optional[dict] = None   # BeiDou ionosphere (B-CNAV1 page 1)
+        self.nequick: Optional[dict] = None  # Galileo ai0–ai2 for NeQuick G (I/NAV word 5)
         self.leap_other: Optional[int] = None   # GPS − UTC from Galileo or BeiDou
         self.almanac = alm_mod.AlmanacStore(self.cache.almanacs if self.par.cache else None)
         self._almanac_new = 0
@@ -1152,6 +1153,11 @@ class LiveReceiver:
         inav._assign_time(acc)
         inav._assemble(acc)
         self._osnma(lc, acc)
+        if acc.iono and self.nequick is None:
+            from . import nequick
+            if nequick.available():
+                self.nequick = {k: acc.iono[k] for k in ("ai0", "ai1", "ai2")}
+                self.report(f"Galileo ionosphere (NeQuick G) received ({po.sat_label(lc.prn)})")
         tm0 = acc.time_mark()
         self._take_almanacs("galileo", acc.almanac,
                             None if acc.week is None else acc.week + inav.GST_WEEK_OFFSET,
@@ -1364,7 +1370,7 @@ class LiveReceiver:
             self.t0 = max(t for _, t in meas) + 0.070 - s / self.fs
         corr = po.Corrections(ionosphere=self.par.ionosphere,
                               troposphere=self.par.troposphere, iono_params=self.iono,
-                              isb=self.par.isb, bdgim=self.bdgim)
+                              isb=self.par.isb, bdgim=self.bdgim, nequick=self.nequick)
         if self.sbas is not None:
             self.sbas.feed(self._gps_time_of)
             corr.sbas = self.sbas.corr

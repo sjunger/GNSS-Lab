@@ -64,8 +64,8 @@ the carrier phase) in proportion to the total electron content (TEC) along
 the path and to 1/f². 1 TECU (10¹⁶ electrons/m²) is 0.16 m on L1 and 0.17 m
 on B1I. In the zenith over Central Europe typical values are 5–30 TECU,
 at low elevation three times more. A single-frequency receiver can only use a
-model: Klobuchar (GPS, BeiDou D1), NeQuick-G (Galileo, not implemented), BDGIM
-(BeiDou B-CNAV1) or the EGNOS grid.
+model: Klobuchar (GPS, BeiDou D1), NeQuick G (Galileo), BDGIM (BeiDou
+B-CNAV1) or the EGNOS grid.
 
 ### How good is BDGIM compared with a real ionosphere map?
 

@@ -345,7 +345,9 @@ antenna, 20 MS/s at 1568.259 MHz, level −27.5 dBFS, no clipping):
   constant), but all channels lose lock at the same moment, and a new search
   finds every satellite again shifted by the same number of samples (for
   example 2320 at 4 MS/s for all four GPS satellites at 49 s). The clean
-  section 78–196 s was used: `--skip 78000 --duration 118`.
+  section 78–196 s was used: `--skip 78000 --duration 118`. Since then
+  `gnsslab split` finds and fills such gaps itself – see
+  [Dropped samples](#dropped-samples-gaps).
 - **B1I found:** C11i (a BeiDou-2 MEO, which has no B1C), C29i, C36i, C39i.
   The search on the band file confirms the code generation (registers,
   phase taps, truncation) on real signals.
@@ -378,13 +380,49 @@ the recording of that day: over Europe (35–70° N, 10° W–30° E) BDGIM lies
 and 60° N: −2.9 TECU, RMS 5.9 TECU. BDGIM is designed to correct roughly three quarters of
 the delay; a residual of a few TECU is within that.
 
+## Dropped samples (gaps)
+
+At 20 MS/s the USB link of the HackRF cannot always keep up. hackrf_transfer
+then drops data and counts an "overrun"; the file simply continues, and
+everything after the gap arrives too early. gnsslab/gaps.py finds such gaps
+in a 4-MS/s L1 file:
+
+1. the strongest GPS satellites are searched at the start;
+2. every 0.25 s a 20-ms non-coherent correlation gives each satellite's code
+   phase, predicted from the two previous probes (code Doppler), the Doppler
+   followed from the phase rotation;
+3. where at least two satellites jump by the same amount, the summed power of
+   all satellites at the old and the new code phase decides, row by row of
+   1 ms, where the gap is – a wrong measurement of one satellite does not
+   pass this test;
+4. the code phase gives the size modulo 1 ms (one C/A period). The whole
+   milliseconds come from the data bits: their 20-ms edges move earlier by the
+   missing samples. The edges are measured 2 s before and after the gap.
+
+`gnsslab split` runs the search on the L1 band after splitting. If there are
+gaps, it splits again and inserts zeros where samples were missing (positions
+and counts in input samples, `gaps_filled` in NAME_split.json); the mixer
+phase and every satellite's timing then run on without a jump. A last search
+checks the result. `gnsslab gaps FILE` does the same for any L1 recording
+(`--repair OUT` writes a copy with the zeros). `gnsslab record` now keeps the
+overruns that hackrf_transfer reports (time and longest one) in
+NAME.rec.json and warns at the end.
+
+| Check | Result |
+|---|---|
+| synthetic, 6 satellites, gap of 3062 / 37 680 / 53 680 samples (0.77 / 9.42 / 13.42 ms) | found at the right place (± 1 ms), size exact to 0.1 sample, whole ms right |
+| real wideband recording (240 s) | gaps at 49.05 s (10.42 ms), 76.31 s (10.77 ms), 197.95 s (7.96 ms) – the three known ones; 12 s of computing |
+| after filling | no gap left; position from 78 s to the end (240 s) with all 12 satellites (GPS, B1C, B1I) through the gap at 198 s, where all channels used to lose lock; residuals RMS 2.2 m |
+
+Galileo E34 is at the detection threshold in this recording: the search at
+78 s found it in the original band file but not in the filled one (Doppler
+grid and frequency offset differ slightly); `--system all` now continues
+without a system that has no satellite.
+
 ## Open
 
 - D2 (GEO satellites on B1I, 500 bit/s) is not decoded: from Central Europe
   only C05 stands a little above the horizon.
 - B1I in live operation and in the user interface (live needs the 20 MS/s stream and the split in real
   time); so far B1I works on files.
-- Sample gaps of hackrf_transfer at 20 MS/s are not detected automatically;
-  so far they are found with repeated searches (code phase jumps of all
-  satellites) and avoided with `--skip`/`--duration`.
 - The comparison with a final (rapid) IONEX map instead of the predicted one.

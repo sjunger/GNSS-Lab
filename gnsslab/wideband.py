@@ -16,6 +16,11 @@ allows one common position from both bands. Each band: mixing to 0 Hz
 (phase-continuous table of 20 000 samples, because 7.161 MHz / 20 MHz =
 7161/20000), a 121-tap low-pass (pass band ±1.8 MHz), decimation by 5.
 The output is int8 like a HackRF recording, scaled to an RMS of 20 LSB.
+
+Samples that hackrf_transfer dropped (overruns) break the time axis. split()
+can insert zeros where they were missing (gaps=[(position, count)] in input
+samples), found with gnsslab.gaps in the L1 band of a first split – after
+that the mixer phase and every satellite's timing run on without a jump.
 """
 
 from __future__ import annotations
@@ -29,6 +34,42 @@ import numpy as np
 
 from .constants import F_L1
 from .iq import read_iq, sample_count, write_iq
+
+
+class GapFiller:
+    """Reads a recording as if the dropped samples were there: zeros at the gaps.
+
+    gaps: [(position in the file, missing samples)], positions as in the file
+    (the first sample after the gap)."""
+
+    def __init__(self, path: str, fmt: str, gaps=()):
+        self.path, self.fmt = path, fmt
+        self.gaps = sorted((int(p), int(n)) for p, n in gaps if n > 0)
+        self.total_file = sample_count(path, fmt)
+        self.total = self.total_file + sum(n for _, n in self.gaps)
+        # virtual start of each gap
+        self.vstart = []
+        shift = 0
+        for p, n in self.gaps:
+            self.vstart.append(p + shift)
+            shift += n
+
+    def read(self, vpos: int, count: int) -> np.ndarray:
+        out = np.zeros(max(0, min(count, self.total - vpos)), dtype=np.complex64)
+        v, end = vpos, vpos + len(out)
+        shift = 0
+        segs = []                            # (virtual start, virtual end, file offset)
+        prev = 0
+        for (p, n), vs in zip(self.gaps, self.vstart):
+            segs.append((prev, vs, -shift))
+            prev = vs + n
+            shift += n
+        segs.append((prev, self.total, -shift))
+        for a, b, off in segs:
+            lo, hi = max(a, v), min(b, end)
+            if hi > lo:
+                out[lo - v:hi - v] = read_iq(self.path, self.fmt, lo + off, hi - lo)
+        return out
 
 F_B1I = 1561.098e6
 WIDE_FC = (F_L1 + F_B1I) / 2          # 1568.259 MHz
@@ -93,13 +134,17 @@ def output_paths(path: str) -> Dict[str, str]:
 
 def split(path: str, fmt: str = "int8", fs: float = WIDE_FS, fc: float = WIDE_FC,
           outputs: Optional[Dict[str, str]] = None, block_s: float = 0.1,
-          progress: Optional[Callable[[float], None]] = None) -> SplitResult:
-    """Splits a wideband recording into the L1 and the B1I band (4 MS/s, int8)."""
+          progress: Optional[Callable[[float], None]] = None,
+          gaps=(), gap_info: Optional[list] = None) -> SplitResult:
+    """Splits a wideband recording into the L1 and the B1I band (4 MS/s, int8).
+
+    gaps: [(input sample, missing input samples)] – filled with zeros."""
     if fs != WIDE_FS:
         raise ValueError(f"sample rate must be {WIDE_FS / 1e6:g} MS/s (is {fs / 1e6:g})")
     outputs = outputs or output_paths(path)
     h = lowpass(fs)
-    total = sample_count(path, fmt)
+    src = GapFiller(path, fmt, gaps)
+    total = src.total
     per = TABLE_LEN * max(1, int(round(block_s * fs / TABLE_LEN)))   # block: whole table periods
     tables = {b: _mixer_table(f - fc, fs, TABLE_LEN) for b, f in BANDS.items()}
     tail = np.zeros(TAPS - 1, dtype=np.complex64)   # filter memory (start: zeros)
@@ -113,7 +158,7 @@ def split(path: str, fmt: str = "int8", fs: float = WIDE_FS, fc: float = WIDE_FC
         n -= n % DECIM
         if n <= 0:
             break
-        x = read_iq(path, fmt, pos, n)
+        x = src.read(pos, n)
         xx = np.concatenate([tail, x])
         for b, out in outputs.items():
             tab = np.tile(tables[b], int(np.ceil((len(xx)) / TABLE_LEN)) + 1)
@@ -133,8 +178,12 @@ def split(path: str, fmt: str = "int8", fs: float = WIDE_FS, fc: float = WIDE_FC
             "bands": {b: {"file": os.path.abspath(o), "fc": BANDS[b], "scale": scale.get(b)}
                       for b, o in outputs.items()},
             "filter": {"taps": TAPS, "cutoff_hz": CUTOFF, "delay_in_samples": (TAPS - 1) / 2},
-            "format": "int8"}
-    meta_path = os.path.splitext(path)[0] + "_split.json"
+            "format": "int8",
+            "gaps_filled": gap_info if gap_info is not None else
+            [{"input_sample": p, "missing": m} for p, m in src.gaps]}
+    meta_path = os.path.splitext(outputs["l1"] if "l1" in outputs else path)[0]
+    meta_path = meta_path[:-3] + "_split.json" if meta_path.endswith("_l1") else \
+        meta_path + "_split.json"
     with open(meta_path, "w", encoding="utf-8") as fh:
         json.dump(meta, fh, indent=1)
     return SplitResult(outputs, total, n_out, scale, meta_path)

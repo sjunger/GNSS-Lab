@@ -1743,8 +1743,12 @@ class PosTab(QtWidgets.QWidget):
             self.save_button.setEnabled(False)
             return
         bdgim = next((k.iono for k in nt.channels if _system(k) == "beidou" and k.iono), None)
+        from . import nequick
+        neq = next(({x: k.iono[x] for x in ("ai0", "ai1", "ai2")} for k in nt.channels
+                    if _system(k) == "galileo" and k.iono), None) if nequick.available() else None
         corr = po.Corrections(ionosphere=self.iono.isChecked(),
-                              troposphere=self.tropo.isChecked(), iono_params=iono, bdgim=bdgim)
+                              troposphere=self.tropo.isChecked(), iono_params=iono, bdgim=bdgim,
+                              nequick=neq)
         self.fs = tt.tracks[0].fs
         e = self.main.input(quiet=True)
         est = es.Estimator(self.fs, self.estimator_params(F_L1 - e["fc"] if e else 0.0),

@@ -284,8 +284,10 @@ gnsslab live --system both                      # live with the HackRF"""))
          "--time UTC, --recording FILE, --dir, --json"),
         ("iono FILE", "stage 8: measure the ionosphere: S4, ΔTEC/ROTI, B1C/B1I pair",
          "--system, --b1i FILE, --skip, --duration, --plot, --json"),
-        ("split FILE", "wideband recording (--wide) → L1 and B1I band files at 4 MS/s",
-         "--overwrite"),
+        ("split FILE", "wideband recording (--wide) → L1 and B1I band files at 4 MS/s; "
+         "finds and fills dropped samples", "--overwrite, --output-dir, --no-gap-check"),
+        ("gaps FILE", "dropped samples (hackrf_transfer overruns): find, fill",
+         "--repair OUT, --json"),
         ("info FILE", "level, clipping, DC and spectrum", "--plot, --save PNG, --section"),
         ("synth FILE", "synthetic recording (file only)",
          "--duration, --locator, --count, --galileo N, --beidou N, --sat, --jammer, --spoofer, "

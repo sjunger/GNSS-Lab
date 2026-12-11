@@ -343,3 +343,61 @@ def test_gui_steps_gps_and_galileo(app, tmp_path):
     app.processEvents()
     assert "No position" in w.pos_tab.text.text()
     w.close()
+
+
+def test_gui_live_b1i_wideband(app, tmp_path):
+    """Checkbox B1I (wideband): a 20 MS/s recording is split live, B1I channels appear."""
+    from PySide6 import QtCore
+    from gnsslab import wideband
+    from gnsslab.gui import MainWindow
+    path = str(tmp_path / "wide.bin")
+    sz = Scenario(fs=wideband.WIDE_FS, fc=wideband.WIDE_FC, ppm=0.5, seed=7, sats=[
+        SatSignal(prn=4, doppler=1200, code_phase=100, cn0=46),
+        SatSignal(prn=30, system="b1i", doppler=-900, code_phase=700.5, cn0=46)])
+    generate_file(path, sz, 2.5)
+    settings = QtCore.QSettings(str(tmp_path / "test.ini"), QtCore.QSettings.IniFormat)
+    w = MainWindow(settings)
+    w.file.setText(path)
+    w.file_changed()
+    w.fs.setValue(20.0)
+    lt = w.live_tab
+    lt.source.setCurrentIndex(2)
+    lt.systems.setCurrentIndex(0)                  # GPS (+ B1I from the checkbox)
+    lt.wide_on.setChecked(True)
+    lt.start()
+    assert not lt.wide_on.isEnabled()
+    t = time.time()
+    while lt.worker is not None and time.time() - t < 180:
+        app.processEvents()
+        time.sleep(0.01)
+    for _ in range(10):
+        app.processEvents()
+    assert lt.worker is None and lt.wide_on.isEnabled()
+    names = sorted(lt.table.item(i, 0).text() for i in range(lt.table.rowCount()))
+    assert names == ["4", "C30i"]
+    log = w.log_view.toPlainText()
+    assert "wideband: split live into L1 and B1I" in log
+    assert "satellite search BeiDou B1I" in log
+    assert settings.value("live/wide") in (True, "true")
+    w.close()
+
+
+def test_gui_b1i_needs_wideband_recording(app, tmp_path, monkeypatch):
+    """A 4 MS/s recording with the B1I checkbox gives a clear message, no start."""
+    from PySide6 import QtCore
+    from gnsslab.gui import MainWindow
+    path = str(tmp_path / "l1.bin")
+    generate_file(path, Scenario(fs=4e6, seed=1, sats=[SatSignal(prn=4, cn0=44)]), 0.2)
+    settings = QtCore.QSettings(str(tmp_path / "test.ini"), QtCore.QSettings.IniFormat)
+    w = MainWindow(settings)
+    w.file.setText(path)
+    w.file_changed()
+    shown = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", lambda *a: shown.append(a[2]))
+    lt = w.live_tab
+    lt.source.setCurrentIndex(2)
+    lt.wide_on.setChecked(True)
+    lt.start()
+    assert lt.worker is None
+    assert shown and "20 MS/s" in shown[0]
+    w.close()

@@ -56,13 +56,15 @@ fast correction from a satellite that is not in test mode is used.
 | 18 | IGP mask per band, IODI | which grid points the delays of type 26 belong to |
 | 26 | vertical delays (0.125 m) and GIVEI of 15 grid points | slant delay at the pierce point replaces Klobuchar (all satellites, GPS and Galileo); timeout 600 s |
 | 7 | system latency, degradation factor AI per satellite | ε_fc in the error budget |
-| others | type 10 degradation parameters, GEO navigation, time, almanac | counted |
+| 10 | degradation parameters | ε_ltc, ε_er, ε_iono and the RSS flags in the error budget |
+| 9 | GEO position, velocity, acceleration, clock, URA | SBAS satellite as ranging source (`--sbas-ranging`) |
+| others | time, almanac, service region | counted |
 
 Not done:
-- Type 10 (degradation parameters). The terms ε_rrc, ε_ltc and ε_er are left
-  out; RTKLIB does not decode type 10 either.
-- Polar grid cells (|latitude| ≥ 75°).
-- Using the GEO satellites as ranging sources.
+- ε_rrc: no range-rate correction is applied, so its degradation term is
+  left out as well.
+- δUDRE (types 27/28) and the covariance term of type 28.
+- The offset between SBAS network time and GPS time (type 12).
 
 ## Ionospheric grid
 
@@ -77,7 +79,11 @@ Per satellite:
 1. Pierce point at 350 km height and obliquity
    F_pp = 1/√(1 − (R_E·cos E / (R_E + 350 km))²).
 2. The four surrounding grid points (5° cells within ±55° latitude, 10°
-   beyond); with one missing, the triangle of three (DO-229 A.4.4.10).
+   up to ±75°); with one missing, the triangle of three (DO-229 A.4.4.10).
+   Between 75° and 85° the values on the 85° parallel are interpolated from
+   the grid points 90° apart; beyond 85° the four 85° points around the pole
+   are weighted with x = (λ − λ₁)/90°·(1 − 2y) + y, y = (|φ| − 85°)/10°
+   (equal weights at the pole).
 3. Bilinear weights: vertical delay τ = Σ w·τ_IGP and
    σ²_UIVE = Σ w·σ²_GIVE.
 4. Slant delay F_pp·τ, variance F_pp²·σ²_UIVE.
@@ -104,8 +110,8 @@ Error budget per satellite (σ², added):
 
 | Term | Model |
 |------|-------|
-| UDRE | (σ_UDRE + ε_fc)²: σ_UDRE per UDREI (UDREI 5 → 0.91 m); ε_fc = a·(t − t_u + t_lat)²/2 with a from type 7 (without type 7 the largest, 0.0058 m/s²) |
-| ionosphere | EGNOS grid: F_pp²·σ²_UIVE. Where the grid does not cover the pierce point: Klobuchar, max((T/5)², (F_pp · τ_vert)²), τ_vert = 4.5 m at 20–55° latitude |
+| UDRE | σ²_flt = (σ_UDRE + ε_fc + ε_ltc + ε_er)², or the sum of the squares if type 10 sets RSS_UDRE. σ_UDRE per UDREI (UDREI 5 → 0.91 m); ε_fc = a·(t − t_u + t_lat)²/2 with a from type 7 (without type 7 the largest, 0.0058 m/s²); ε_ltc from the age of the long-term correction (type 10: C_ltc, I_ltc; for GEO C_geo, I_geo); ε_er = C_er beyond the precision-approach time-outs (fast 12 s, long-term 240 s) |
+| ionosphere | EGNOS grid: F_pp²·σ²_UIVE, per grid point (σ_GIVE + ε_iono)² or σ²_GIVE + ε²_iono (RSS_iono), ε_iono = C_iono_step·⌊Δt/I_iono⌋ + C_iono_ramp·Δt. Where the grid does not cover the pierce point: Klobuchar, max((T/5)², (F_pp · τ_vert)²), τ_vert = 4.5 m at 20–55° latitude |
 | troposphere | (0.12 m · mapping function)² |
 | receiver | DLL noise of this receiver (spacing 1 chip, 0.5 Hz, from C/N0) plus the DO-229 multipath model 0.13 + 0.53·e^(−el/10°) m |
 
@@ -156,6 +162,30 @@ With the grid and type 7 (whole recording, 890 s):
   minimum). The spread at the end (9.5 m east) is the same in both runs; it
   comes from PRN 26 joining with 30 dB-Hz, not from EGNOS. Without a
   surveyed reference point it is not possible to say which is closer.
+
+## SBAS satellites as ranging sources
+
+With `--sbas-ranging` (pos and live) the SBAS satellites are used like
+GPS satellites: they carry a C/A code and are tracked anyway.
+
+- Satellite id S120–S158 (internally 200 + PRN, so that they do not
+  collide with Galileo E20–E36).
+- Orbit: the state vector of type 9 at t0 (time of day, ×16 s):
+  x = x₀ + v·Δt + a·Δt²/2. Clock: a_f0 + a_f1·Δt. The data set with the
+  nearest t0 is used; older than 360 s: not used.
+- Satellite time: the first symbol of each message leaves the satellite at
+  a whole second of SBAS network time (DO-229 A.4.3.2). The second is the
+  one about 0.125 s before the reception time (known from the GPS
+  satellites); from there 1 ms per code period.
+- Corrections: fast and long-term corrections apply if the SBAS satellite
+  is in the PRN mask; then it also counts in the protection levels.
+- URA 15 in type 9 means "not for ranging". Such a satellite is not used;
+  `--sbas-ranging-anyway` uses it anyway, as an experiment.
+
+Not tried on a real recording yet: the recording of 10 December 2026
+was deleted before this was written. EGNOS is documented not to offer a
+ranging service, so URA 15 is expected. The tests check the model (an
+exact solution with a GEO satellite) and the time mark.
 
 ## Live operation
 

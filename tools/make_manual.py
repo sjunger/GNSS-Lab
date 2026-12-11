@@ -284,12 +284,13 @@ gnsslab live --system both                      # live with the HackRF"""))
         ("nav FILE", "stage 3: navigation message (Galileo with OSNMA)",
          "--tracks NPZ, --json, --plot, --no-osnma, --osnma-dir DIR"),
         ("pos FILE", "stage 4: position",
-         "--solver ekf|ls, --no-smoothing, --dynamics, --isb, --reference, --plot, --sbas"),
+         "--solver ekf|ls, --no-smoothing, --dynamics, --isb, --reference, --plot, --sbas, "
+         "--sbas-ranging"),
         ("sbas FILE", "stage 6D: EGNOS/SBAS messages and corrections",
          "--duration, --doppler HZ, --messages"),
         ("live", "stage 5: live operation or replay",
          "--file, --speed, --capture BIN, --duration, --system, --no-guard, --no-osnma, "
-         "--sbas"),
+         "--sbas, --sbas-ranging"),
         ("guard FILE", "stage 6A: check a recording for jamming and spoofing",
          "--start-time, --reference, --cache, --save PNG, --json"),
     ]
@@ -407,7 +408,9 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
                          " overrides)"],
         ["18/26 ionospheric grid", "slant delay at the pierce point instead of the "
                                    "broadcast model, for GPS and Galileo"],
-        ["7 degradation", "in the error budget of the protection levels"],
+        ["7/10 degradation", "in the error budget of the protection levels"],
+        ["9 GEO navigation", "SBAS satellite as an additional ranging source ("
+                             + c("--sbas-ranging") + "), unless URA 15"],
     ], [32, 68]))
     a("<p>In live operation " + c("gnsslab live --sbas") + " or the check box "
       "<i>EGNOS</i> in tab 6 receives the SBAS satellites as well. A line "

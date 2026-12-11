@@ -148,6 +148,9 @@ def distance_m(lat1, lon1, lat2, lon2) -> float:
 # ---------------------------------------------------------------------------
 def satellite_position(eph: dict, t: float) -> np.ndarray:
     """ECEF position [m] at GPS transmit time t (second of week), IS-GPS-200 table 20-IV."""
+    if eph.get("system") == "sbas":                   # GEO: state vector of type 9
+        from .sbas import geo_state
+        return geo_state(eph, t)[0]
     a = eph["sqrt_a"] ** 2
     tk = nav._time_diff(t, eph["toe"])
     e = eph["e"]
@@ -201,19 +204,26 @@ def troposphere(el: float, height: float = 0.0) -> float:
 # Measurements from tracking + navigation data
 # ---------------------------------------------------------------------------
 GAL_ID = 100          # satellite id of Galileo En = GAL_ID + n (GPS: id = PRN)
+SBAS_ID = 200         # satellite id of SBAS PRN n = SBAS_ID + n (S121 → 321)
 
 
 def sat_id(system: str, prn: int) -> int:
-    return GAL_ID + prn if system == "galileo" else prn
+    return GAL_ID + prn if system == "galileo" else SBAS_ID + prn if system == "sbas" else prn
 
 
 def sat_label(i: int) -> str:
-    """Readable name of a satellite id: 'E11' or 'G05'."""
+    """Readable name of a satellite id: 'E11', 'G05' or 'S121'."""
+    if i > SBAS_ID:
+        return f"S{i - SBAS_ID}"
     return f"E{i - GAL_ID:02d}" if i > GAL_ID else f"G{i:02d}"
 
 
 def is_galileo(i: int) -> bool:
-    return i > GAL_ID
+    return GAL_ID < i < SBAS_ID
+
+
+def is_sbas(i: int) -> bool:
+    return i > SBAS_ID
 
 
 def ggto_s(ggto: Optional[dict], tow: float) -> float:
@@ -419,7 +429,7 @@ def sat_model(eph: dict, tsv: float, x: np.ndarray, corr: "Corrections", iono: d
     dtsv = nav.clock_correction(eph, tsv) if corr.clock else 0.0
     fast = 0.0
     sb = None
-    if corr.sbas is not None and eph.get("system", "gps") == "gps":
+    if corr.sbas is not None and eph.get("system", "gps") in ("gps", "sbas"):
         sb = corr.sbas.for_sat(eph.get("prn"), tsv, eph.get("iode"))
         if sb is not None:
             dtsv += sb["dclock"]

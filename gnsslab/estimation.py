@@ -121,6 +121,8 @@ def satellite_velocity(eph: dict, t_tx: float, travel: float, sagnac: bool = Tru
 
 def clock_drift(eph: dict, t: float) -> float:
     """Rate of the satellite clock correction [s/s] (a_f1 + 2·a_f2·(t − t_oc))."""
+    if eph.get("system") == "sbas":
+        return min(eph["navs"], key=lambda n: abs(t - n["t0"]))["af1"]
     return eph["af1"] + 2 * eph["af2"] * nav._time_diff(t, eph["toc"])
 
 

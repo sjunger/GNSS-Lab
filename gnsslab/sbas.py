@@ -36,6 +36,7 @@ does not use the corrections unless explicitly asked to (`use_test`).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -406,6 +407,47 @@ def iono_delays(data: np.ndarray) -> dict:
             "iodi": _value(data[203:205]), "values": vals}
 
 
+def tow_from_time_of_day(t0_day: float, t_ref: float) -> float:
+    """Second of week of a time of day t0 [s] next to the reference t_ref
+    (second of week): the one within ±12 h."""
+    day = math.floor(t_ref / 86400.0) * 86400.0
+    t = day + t0_day
+    if t - t_ref > 43200.0:
+        t -= 86400.0
+    elif t_ref - t > 43200.0:
+        t += 86400.0
+    return t
+
+
+def geo_navigation(data: np.ndarray, t: float) -> dict:
+    """Type 9: GEO position, velocity, acceleration (ECEF) and clock at t0.
+    Field layout as in RTKLIB decode_sbstype9 (DO-229 A.4.4.11); t = second of
+    week of reception, used to place t0 (time of day) in the week."""
+    return {"iodn": _value(data[0:8]), "t0": tow_from_time_of_day(_value(data[8:21]) * 16.0, t),
+            "ura": _value(data[21:25]),
+            "pos": np.array([_signed(data[25:55]) * 0.08, _signed(data[55:85]) * 0.08,
+                             _signed(data[85:110]) * 0.4]),
+            "vel": np.array([_signed(data[110:127]) * 0.000625, _signed(data[127:144]) * 0.000625,
+                             _signed(data[144:162]) * 0.004]),
+            "acc": np.array([_signed(data[162:172]) * 0.0000125, _signed(data[172:182]) * 0.0000125,
+                             _signed(data[182:192]) * 0.0000625]),
+            "af0": _signed(data[192:204]) * 2.0 ** -31, "af1": _signed(data[204:212]) * 2.0 ** -40,
+            "t_rx": t}
+
+
+def degradation_parameters(data: np.ndarray) -> dict:
+    """Type 10: degradation parameters (DO-229 A.4.4.6, table A-17)."""
+    v = lambda a, b: _value(data[a:b])
+    return {"b_rrc": v(0, 10) * 0.002, "c_ltc_lsb": v(10, 20) * 0.002,
+            "c_ltc_v1": v(20, 30) * 0.00005, "i_ltc_v1": float(v(30, 39)),
+            "c_ltc_v0": v(39, 49) * 0.002, "i_ltc_v0": float(v(49, 58)),
+            "c_geo_lsb": v(58, 68) * 0.0005, "c_geo_v": v(68, 78) * 0.00005,
+            "i_geo": float(v(78, 87)), "c_er": v(87, 93) * 0.5,
+            "c_iono_step": v(93, 103) * 0.001, "i_iono": float(v(103, 112)),
+            "c_iono_ramp": v(112, 122) * 0.000005, "rss_udre": bool(data[122]),
+            "rss_iono": bool(data[123]), "c_covariance": v(124, 131) * 0.1}
+
+
 def pierce_point(lat: float, lon: float, az: float, el: float) -> Tuple[float, float, float]:
     """Ionospheric pierce point (lat, lon [°]) at 350 km and obliquity F_pp."""
     import math
@@ -419,14 +461,58 @@ def pierce_point(lat: float, lon: float, az: float, el: float) -> Tuple[float, f
     return math.degrees(phi_p), lon_p, 1.0 / math.sqrt(1.0 - rr * rr)
 
 
-def grid_interpolate(grid: Dict[Tuple[int, int], Tuple[float, int]], lat: float, lon: float
-                     ) -> Optional[Tuple[float, float]]:
-    """Vertical delay [m] and σ²_UIVE [m²] at a pierce point from the four
-    (or three) surrounding grid points (DO-229 A.4.4.10; 5° cells within
-    ±55°, 10° beyond, polar caps not handled). grid: (lat, lon) → (delay, GIVEI)."""
-    import math
-    if abs(lat) >= 75.0:
+def _polar_points(lat: float) -> Tuple[int, ...]:
+    """Longitudes of the 85° grid points used around a pole (90° apart)."""
+    return (-180, -90, 0, 90) if lat > 0 else (-140, -50, 40, 130)
+
+
+def _wrap(lon: float) -> float:
+    return (lon + 180.0) % 360.0 - 180.0
+
+
+def _along_85(grid, lat85: int, lon: float):
+    """(delay, variance) on the 85° parallel at longitude lon, linearly between
+    the two neighbouring 90°-spaced grid points (DO-229 A.4.4.10.3)."""
+    pts = _polar_points(lat85)
+    w = min(pts, key=lambda p: (lon - p) % 360.0)             # nearest one to the west
+    e = int(_wrap(w + 90))
+    a, b = grid.get((lat85, w)), grid.get((lat85, e))
+    if a is None or b is None:
         return None
+    x = ((lon - w) % 360.0) / 90.0
+    return ((1 - x) * a[0] + x * b[0], (1 - x) * a[1] + x * b[1])
+
+
+def grid_interpolate(grid: Dict[Tuple[int, int], Tuple[float, float]], lat: float, lon: float
+                     ) -> Optional[Tuple[float, float]]:
+    """Vertical delay [m] and σ²_UIVE [m²] at a pierce point (DO-229
+    A.4.4.10): four (or three) surrounding grid points; 5° cells within ±55°
+    latitude, 10° up to ±75°; between 75° and 85° the 85° values are taken
+    along the parallel from the points 90° apart; beyond 85° the four 85°
+    points around the pole. grid: (lat, lon) → (delay, variance)."""
+    sgn = 1 if lat >= 0 else -1
+    alat = abs(lat)
+    if alat >= 85.0:
+        pts = _polar_points(lat)
+        l1 = min(pts, key=lambda p: (lon - p) % 360.0)
+        y = (alat - 85.0) / 10.0
+        x = ((lon - l1) % 360.0) / 90.0 * (1 - 2 * y) + y
+        corners = [grid.get((sgn * 85, int(_wrap(l1 + d)))) for d in (0, 90, 180, 270)]
+        if any(c is None for c in corners):
+            return None
+        w = [(1 - x) * (1 - y), x * (1 - y), x * y, (1 - x) * y]
+        return (sum(wi * c[0] for wi, c in zip(w, corners)),
+                sum(wi * c[1] for wi, c in zip(w, corners)))
+    if alat >= 75.0:
+        lo0 = int(math.floor(lon / 10.0)) * 10
+        lo1 = int(_wrap(lo0 + 10))
+        x, y = (lon - lo0) / 10.0, (alat - 75.0) / 10.0
+        have = {"ws": grid.get((sgn * 75, lo0)), "es": grid.get((sgn * 75, lo1)),
+                "wn": _along_85(grid, sgn * 85, lo0), "en": _along_85(grid, sgn * 85, lo0 + 10)}
+        if any(v is None for v in have.values()):
+            return None
+        w = {"ws": (1 - x) * (1 - y), "wn": (1 - x) * y, "es": x * (1 - y), "en": x * y}
+        return (sum(w[k] * have[k][0] for k in w), sum(w[k] * have[k][1] for k in w))
     step = 5 if -55.0 <= lat < 55.0 else 10
     if step == 5:
         la0 = int(math.floor(lat / 5.0)) * 5
@@ -434,9 +520,7 @@ def grid_interpolate(grid: Dict[Tuple[int, int], Tuple[float, int]], lat: float,
         la0 = int(math.floor((lat - 5.0) / 10.0)) * 10 + 5
     lo0 = int(math.floor(lon / step)) * step
     x, y = (lon - lo0) / step, (lat - la0) / step
-    lo1 = lo0 + step
-    if lo1 >= 180:
-        lo1 -= 360
+    lo1 = int(_wrap(lo0 + step))
     corners = {"ws": (la0, lo0), "wn": (la0 + step, lo0), "es": (la0, lo1), "en": (la0 + step, lo1)}
     have = {k: grid.get(v) for k, v in corners.items()}
     have = {k: v for k, v in have.items() if v is not None}
@@ -457,9 +541,7 @@ def grid_interpolate(grid: Dict[Tuple[int, int], Tuple[float, int]], lat: float,
             return None
     else:
         return None
-    delay = sum(w[k] * have[k][0] for k in w)
-    var = sum(w[k] * SIGMA2_GIVE[have[k][1]] for k in w)
-    return delay, var
+    return (sum(w[k] * have[k][0] for k in w), sum(w[k] * have[k][1] for k in w))
 
 
 # ---------------------------------------------------------------------------
@@ -478,6 +560,8 @@ class _Source:
         self.grid: Dict[Tuple[int, int], Tuple[float, int, float]] = {}    # IGP → (delay, GIVEI, t)
         self.degradation: Dict[int, int] = {}           # prn → AI (type 7)
         self.t_lat = 0.0                                # system latency [s] (type 7)
+        self.deg10: Optional[dict] = None               # degradation parameters (type 10)
+        self.geo: List[dict] = []                       # own navigation (type 9), newest last
 
     def add(self, mt: int, d: np.ndarray, t: float) -> None:
         if mt == 0:
@@ -489,6 +573,12 @@ class _Source:
             self.t_lat = float(_value(d[0:4]))
             for n, prn in enumerate(prns[:51]):
                 self.degradation[prn] = _value(d[8 + 4 * n:12 + 4 * n])
+        elif mt == 9:
+            nav = geo_navigation(d, t)
+            if not self.geo or self.geo[-1]["t0"] != nav["t0"] or self.geo[-1]["iodn"] != nav["iodn"]:
+                self.geo = (self.geo + [nav])[-8:]
+        elif mt == 10:
+            self.deg10 = dict(degradation_parameters(d), t=t)
         elif mt == 18:
             band, iodi, pts = igp_mask(d)
             self.igp_masks[band] = (iodi, pts)
@@ -529,6 +619,8 @@ class _Source:
                     prns = self.mask.get(c["iodp"])
                     if prns is None or c["mask_no"] > len(prns):
                         continue
+                    if c["t0"] is not None:              # time of day → second of week
+                        c = dict(c, t0=tow_from_time_of_day(c["t0"], t))
                     self.long[prns[c["mask_no"] - 1]] = dict(c, t=t)
 
     def test_mode(self, t: float) -> bool:
@@ -540,7 +632,18 @@ class _Source:
         if not self.grid:
             return None
         plat, plon, fpp = pierce_point(lat, lon, az, el)
-        live = {k: (v[0], v[1]) for k, v in self.grid.items() if abs(t - v[2]) <= IONO_TIMEOUT_S}
+        d10 = self.deg10
+        live = {}
+        for k, (delay, givei, t_i) in self.grid.items():
+            if abs(t - t_i) > IONO_TIMEOUT_S:
+                continue
+            sg2 = SIGMA2_GIVE[givei]
+            if d10 is not None:                         # ε_iono (DO-229 A.4.5.2)
+                age = max(t - t_i, 0.0)
+                eps = d10["c_iono_step"] * math.floor(age / max(d10["i_iono"], 1.0)) + \
+                    d10["c_iono_ramp"] * age
+                sg2 = sg2 + eps * eps if d10["rss_iono"] else (math.sqrt(sg2) + eps) ** 2
+            live[k] = (delay, sg2)
         r = grid_interpolate(live, plat, plon)
         if r is None:
             return None
@@ -620,7 +723,47 @@ class Corrections:
                            lt["dz"] + lt["dvz"] * dt)
             out["dclock"] = lt["daf0"] + lt["daf1"] * dt
             out["long_term"] = True
+        # type 10: ε_ltc, ε_er and the combination rule (DO-229 A.4.5.1);
+        # ε_rrc is not used because no range-rate correction is applied
+        eps_ltc = eps_er = 0.0
+        d10 = s.deg10
+        if d10 is not None:
+            geo = prn >= 120
+            if out["long_term"]:
+                if lt["t0"] is not None:                # velocity code 1
+                    i_v1 = d10["i_geo"] if geo else d10["i_ltc_v1"]
+                    late = max(0.0, lt["t0"] - t, t - lt["t0"] - i_v1)
+                    if late > 0:
+                        eps_ltc = (d10["c_geo_lsb"] if geo else d10["c_ltc_lsb"]) + \
+                            (d10["c_geo_v"] if geo else d10["c_ltc_v1"]) * late
+                else:                                   # velocity code 0
+                    i_v0 = max(d10["i_ltc_v0"], 1.0)
+                    eps_ltc = d10["c_ltc_v0"] * math.floor(max(t - lt["t"], 0.0) / i_v0)
+            # beyond the precision approach time-outs (12 s fast, 240 s long-term)
+            if t - f["t"] > 12.0 or (out["long_term"] and t - lt["t"] > 240.0):
+                eps_er = d10["c_er"]
+        s_udre = math.sqrt(SIGMA2_UDRE[f["udrei"]]) if f["udrei"] < len(SIGMA2_UDRE) else 1e3
+        terms = (out["eps_fc"], eps_ltc, eps_er)
+        if d10 is not None and d10["rss_udre"]:
+            out["sigma2_flt"] = s_udre ** 2 + sum(e * e for e in terms)
+        else:
+            out["sigma2_flt"] = (s_udre + sum(terms)) ** 2
+        out.update(eps_ltc=eps_ltc, eps_er=eps_er, degradation_10=d10 is not None)
         return out
+
+    def geo_ephemeris(self, prn: int, t: float) -> Optional[dict]:
+        """Ephemeris of SBAS satellite prn from its own type 9 messages, as an
+        eph dict for position.satellite_position (system "sbas"), or None if
+        none is younger than 360 s."""
+        s = self.src.get(prn)
+        if s is None or not s.geo:
+            return None
+        navs = [n for n in s.geo if abs(t - n["t_rx"]) <= 360.0]
+        if not navs:
+            return None
+        n = navs[-1]
+        return {"system": "sbas", "prn": prn, "navs": navs, "iode": n["iodn"], "health": 0,
+                "ura": n["ura"]}
 
     def iono(self, lat: float, lon: float, az: float, el: float, t: float
              ) -> Optional[Tuple[float, float]]:
@@ -727,6 +870,7 @@ class _LiveChannel:
     messages: int = 0
     last_type: Optional[int] = None
     next_decode: int = 0
+    last_start: Optional[float] = None            # sample of the newest message start
 
 
 class LiveSbas:
@@ -749,6 +893,7 @@ class LiveSbas:
         self.lost: Dict[int, str] = {}
         self.waiting: List[Message] = []
         self.report = report or (lambda text: None)
+        self.no_ranging: set = set()
 
     def free_prns(self) -> List[int]:
         return [p for p in PRNS if p not in self.channels]
@@ -822,6 +967,7 @@ class LiveSbas:
                     self.report(f"S{prn}: type 0 – test mode, corrections of this "
                                 f"satellite not used")
                 ch.last_type = m.mt
+                ch.last_start = max(ch.last_start or 0.0, sample)
                 self.waiting.append(m)
             break
         if len(ch.seen) > 200:
@@ -839,6 +985,30 @@ class LiveSbas:
         for m in sorted(self.waiting, key=lambda m: m.sample):
             self.corr.add(m, gps_time_of_sample(m.sample))
         self.waiting = []
+
+    def ranging_channels(self, gps_time_of_sample, ura_15: bool = False) -> list:
+        """position.Channel per SBAS channel with a GEO ephemeris and a message
+        start in the tracking window (live). URA 15 satellites only with ura_15."""
+        out = []
+        for prn, ch in self.channels.items():
+            if ch.last_start is None:
+                continue
+            t = gps_time_of_sample(ch.last_start)
+            if t is None:
+                continue
+            eph = self.corr.geo_ephemeris(prn, t)
+            if eph is None:
+                continue
+            if eph["ura"] == 15 and not ura_15:
+                if prn not in self.no_ranging:
+                    self.no_ranging.add(prn)
+                    self.report(f"S{prn}: URA 15 – no ranging offered by the provider")
+                continue
+            c = geo_channel(prn, ch.tracker.track(copy=False), ch.last_start,
+                            float(round(t - GEO_TRAVEL_S)), eph)
+            if c is not None:
+                out.append(c)
+        return out
 
     def state(self, t: Optional[float]) -> dict:
         chans = []
@@ -920,7 +1090,8 @@ def protection_levels(sats: Sequence[dict], lat_deg: float) -> Optional[dict]:
             return None
         az, el = np.radians(s["az"]), np.radians(s["el"])
         rows.append([-np.cos(el) * np.sin(az), -np.cos(el) * np.cos(az), -np.sin(el), 1.0])
-        parts = {"udre": (np.sqrt(SIGMA2_UDRE[s["udrei"]]) + s.get("eps_fc", 0.0)) ** 2,
+        parts = {"udre": s["sigma2_flt"] if s.get("sigma2_flt") is not None
+                 else (np.sqrt(SIGMA2_UDRE[s["udrei"]]) + s.get("eps_fc", 0.0)) ** 2,
                  "iono": s["iono_var"] if s.get("iono_var") is not None
                  else sigma2_iono_klobuchar(s["iono_m"], s["el"], lat_deg),
                  "tropo": sigma2_tropo(s["el"]),
@@ -956,7 +1127,7 @@ def protection_for_solution(sol, corr: "Corrections", channels, iono: dict,
             left.append(prn)
             continue
         eph = ephs.get(prn, {})
-        c = corr.for_sat(prn, t, eph.get("iode"))
+        c = corr.for_sat(eph.get("prn", prn) if po.is_sbas(prn) else prn, t, eph.get("iode"))
         if c is None:
             left.append(prn)
             continue
@@ -965,6 +1136,7 @@ def protection_for_solution(sol, corr: "Corrections", channels, iono: dict,
         g = corr.iono(lat, lon, az, el, t)
         sats.append({"prn": prn, "az": az, "el": el, "udrei": c["udrei"], "iono_m": iono_m,
                      "iono_var": None if g is None else g[1], "eps_fc": c.get("eps_fc", 0.0),
+                     "sigma2_flt": c.get("sigma2_flt"),
                      "cn0": cn0.get(prn)})
         if g is not None:
             grid_used.append(prn)
@@ -974,6 +1146,91 @@ def protection_for_solution(sol, corr: "Corrections", channels, iono: dict,
                 "reason": f"only {len(sats)} GPS satellites with EGNOS corrections"
                 if len(sats) < 4 else "geometry"}
     return dict(pl, available=True, left_out=left, grid=grid_used)
+
+
+def geo_state(eph: dict, t: float) -> Tuple[np.ndarray, float]:
+    """Position (ECEF) and clock error [s] of an SBAS satellite at GPS time t
+    from the type 9 data set with the nearest t0: x0 + v·dt + a·dt²/2,
+    af0 + af1·dt."""
+    n = min(eph["navs"], key=lambda n: abs(t - n["t0"]))
+    dt = t - n["t0"]
+    return n["pos"] + n["vel"] * dt + 0.5 * n["acc"] * dt * dt, n["af0"] + n["af1"] * dt
+
+
+GEO_TRAVEL_S = 0.125                    # typical travel time from a GEO satellite [s]
+
+
+def geo_time_mark(messages: Sequence[Message], t_rx_of_sample) -> Optional[Tuple[float, float]]:
+    """(sample, satellite time) of a message start. The first symbol of each
+    message leaves the satellite at a whole second of SBAS network time
+    (DO-229 A.4.3.2), i.e. GPS time; the second is the one ~0.125 s before
+    the reception time t_rx_of_sample(sample)."""
+    for m in reversed(messages):
+        if not m.crc_ok:
+            continue
+        t_rx = t_rx_of_sample(m.sample)
+        if t_rx is None:
+            continue
+        return m.sample, float(round(t_rx - GEO_TRAVEL_S))
+    return None
+
+
+def geo_channel(prn: int, track, start_sample: float, tow: float, eph: dict, settle_s: float = 1.0):
+    """position.Channel of an SBAS satellite: code periods of 1 ms counted
+    from a message start at satellite time tow."""
+    from . import position as po
+    d = track.data
+    smp = np.asarray(d["sample"], dtype=np.float64)
+    k_mark = int(np.searchsorted(smp, start_sample))
+    if k_mark >= len(smp) or abs(smp[k_mark] - start_sample) > 1.0:
+        return None
+    ok = (np.asarray(d["mode"]) == 1) & (smp >= smp[0] + settle_s * track.fs)
+    cn0 = d.get("cn0")
+    if cn0 is not None:
+        ok &= np.isfinite(cn0) | (smp > smp[-1] - 0.5 * track.fs)
+    return po.Channel(po.sat_id("sbas", prn), eph, smp, ok, k_mark, tow, d.get("f_carrier"),
+                      d.get("carrier_phase"), cn0, 0.001)
+
+
+def geo_channels(tracks, chans: Sequence[SbasChannel], gps_channels, ura_15: bool = False):
+    """Ranging channels of the SBAS satellites of a recording (offline).
+    The GPS time of a sample comes from a GPS channel (satellite time +
+    ~75 ms); that is good enough to pick the whole second of a message
+    start and to place the type 9 data sets in the week. Returns
+    (channels, notes). URA 15 means "do not use for ranging"; ura_15 = True
+    uses such a satellite anyway (experiment)."""
+    notes, out = [], []
+    ref = max(gps_channels, key=lambda k: int(np.sum(k.valid)), default=None)
+    if ref is None:
+        return out, ["SBAS ranging: no GPS channel for the time"]
+
+    def t_rx(sample: float) -> Optional[float]:
+        t = ref.t_sv(sample)
+        return None if t is None else t + 0.075
+
+    for tr, ch in zip(tracks, chans):
+        msgs = [m for m in ch.messages if m.crc_ok]
+        navs = []
+        for m in msgs:
+            if m.mt == 9 and (t := t_rx(m.sample)) is not None:
+                navs.append(geo_navigation(m.data, t))
+        if not navs:
+            notes.append(f"S{ch.prn}: no GEO navigation message (type 9) – no ranging")
+            continue
+        if all(n["ura"] == 15 for n in navs) and not ura_15:
+            notes.append(f"S{ch.prn}: URA 15 – the provider offers no ranging with this "
+                         "satellite (--sbas-ranging-anyway uses it)")
+            continue
+        mark = geo_time_mark(msgs, t_rx)
+        if mark is None:
+            notes.append(f"S{ch.prn}: no message start with known time – no ranging")
+            continue
+        eph = {"system": "sbas", "prn": ch.prn, "navs": navs, "iode": navs[-1]["iodn"],
+               "health": 0, "ura": navs[-1]["ura"]}
+        c = geo_channel(ch.prn, tr, mark[0], mark[1], eph)
+        if c is not None:
+            out.append(c)
+    return out, notes
 
 
 def integrity_summary(solutions) -> Optional[dict]:

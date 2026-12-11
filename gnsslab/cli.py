@@ -724,16 +724,23 @@ def cmd_sbas(args):
                  f"{lt['dz']:+.2f}) m, Δclock {lt['daf0'] * 299792458:+.2f} m" if lt else ""))
 
 
-def _sbas_corrections(args, corr, tracks):
+def _sbas_corrections(args, corr, tracks, gps_channels=()):
+    """Corrections from the SBAS messages; with --sbas-ranging also the
+    SBAS satellites as channels. Returns (corrections, extra channels, notes)."""
     from dataclasses import replace
     from . import sbas
     duration = max((len(t.data["sample"]) for t in tracks), default=0) / 1000 or None
-    chans, _ = _sbas_decode(args, duration)
+    chans, sb_tracks = _sbas_decode(args, duration)
     msgs = [m for c in chans for m in c.messages]
     if not msgs:
         print("  note: no SBAS messages – position without corrections")
-        return corr
-    return replace(corr, sbas=sbas.Corrections(use_test=args.sbas_test), sbas_messages=msgs)
+        return corr, [], []
+    extra, notes = [], []
+    if getattr(args, "sbas_ranging", False) or getattr(args, "sbas_ranging_anyway", False):
+        extra, notes = sbas.geo_channels(sb_tracks, chans, gps_channels,
+                                         getattr(args, "sbas_ranging_anyway", False))
+    return (replace(corr, sbas=sbas.Corrections(use_test=args.sbas_test), sbas_messages=msgs),
+            extra, notes)
 
 
 def _integrity_report(sols) -> None:
@@ -775,7 +782,8 @@ def cmd_pos(args):
     corr = po.Corrections(ionosphere=not args.no_iono, troposphere=not args.no_tropo,
                           iono_params=iono, isb=args.isb)
     if getattr(args, "sbas", False):
-        corr = _sbas_corrections(args, corr, tracks)
+        corr, extra, more = _sbas_corrections(args, corr, tracks, chans)
+        chans, notes = chans + extra, notes + more
     print(f"Satellites with time mark and ephemeris: "
           f"{', '.join(po.sat_label(k.prn) for k in chans) or 'none'}")
     for h in notes:
@@ -1020,7 +1028,9 @@ def cmd_live(args):
                          systems=("gps", "galileo") if args.system == "both" else (args.system,),
                          offset_prior=None if args.no_stored_drift else (_drift_start() or None),
                          osnma=not args.no_osnma, osnma_dir=args.osnma_dir,
-                         sbas=args.sbas, sbas_test=args.sbas_test)
+                         sbas=args.sbas, sbas_test=args.sbas_test,
+                         sbas_ranging=args.sbas_ranging,
+                         sbas_ranging_anyway=args.sbas_ranging_anyway)
     print("Ephemeris cache: " + (cache or "off"))
     print("Ctrl+C stops.\n")
     rx = live.LiveReceiver(source, lp, message=lambda t: print("  " + t))
@@ -1260,6 +1270,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="stage 6D: receive EGNOS/SBAS and apply its corrections")
     p.add_argument("--sbas-test", action="store_true",
                    help="use SBAS corrections even while type 0 (test mode) is sent")
+    p.add_argument("--sbas-ranging", action="store_true",
+                   help="use the SBAS satellites as additional ranging sources (with --sbas)")
+    p.add_argument("--sbas-ranging-anyway", action="store_true",
+                   help="… also when they send URA 15 (no ranging offered; experiment)")
     _estimator_options(p)
     p.set_defaults(func=cmd_live)
 
@@ -1410,6 +1424,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="stage 6D: apply EGNOS/SBAS corrections from the same recording")
     p.add_argument("--sbas-test", action="store_true",
                    help="use SBAS corrections even while type 0 (test mode) is sent")
+    p.add_argument("--sbas-ranging", action="store_true",
+                   help="use the SBAS satellites as additional ranging sources (with --sbas)")
+    p.add_argument("--sbas-ranging-anyway", action="store_true",
+                   help="… also when they send URA 15 (no ranging offered; experiment)")
     _estimator_options(p)
     p.set_defaults(func=cmd_pos)
 

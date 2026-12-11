@@ -491,6 +491,8 @@ class LiveParams:
     # EGNOS/SBAS (stage 6D): track the SBAS satellites and apply their corrections
     sbas: bool = False
     sbas_test: bool = False            # use corrections even while type 0 is sent
+    sbas_ranging: bool = False         # SBAS satellites as additional ranging sources
+    sbas_ranging_anyway: bool = False  # … even with URA 15 ("do not use for ranging")
 
 
 @dataclass
@@ -1102,6 +1104,10 @@ class LiveReceiver:
             chans.append(po.Channel(lc.prn, eph, d["sample"], ok, lc.time_mark[0] - tr.k0,
                                     tow, d["f_carrier"], d["carrier_phase"], d["cn0"],
                                     period_s))
+        if self.sbas is not None and (self.par.sbas_ranging or self.par.sbas_ranging_anyway) \
+                and len(chans) >= 4:
+            chans = chans + self.sbas.ranging_channels(self._gps_time_of,
+                                                       self.par.sbas_ranging_anyway)
         self.pos_channels = chans
         s = min(k.sample[-1] for k in chans) - 0.25 * self.fs if chans else 0.0
         need = self.par.estimator.bridge_sats if self.estimator.can_bridge(s) else 4

@@ -441,6 +441,9 @@ def clock_correction(eph: dict, t: float, with_tgd: bool = True) -> float:
     with the relativistic term Δt_r = F·e·√A·sin E (orbital eccentricity).
     GPS system time is t_GPS = t_SV − Δt_SV.
     """
+    if eph.get("system") == "sbas":                   # GEO: af0 + af1·dt (type 9)
+        from .sbas import geo_state
+        return geo_state(eph, t)[1]
     dt = _time_diff(t, eph["toc"])
     d = eph["af0"] + eph["af1"] * dt + eph["af2"] * dt * dt
     d += F_REL * eph["e"] * eph["sqrt_a"] * math.sin(eccentric_anomaly(eph, t))

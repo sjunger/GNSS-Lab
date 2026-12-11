@@ -1,6 +1,7 @@
 """Stage 6D: SBAS (EGNOS) messages and corrections."""
 
 import numpy as np
+import pytest
 
 from gnsslab import position as po, sbas
 from gnsslab.inav import crc24q
@@ -231,7 +232,8 @@ def test_grid_from_type_18_and_26():
     d += [0] * (203 - len(d)) + bits_of(2, 2)
     c.add(_msg(26, d), 10.0)
     assert len(c.src[121].grid) == 6
-    v = sbas.grid_interpolate({k: v[:2] for k, v in c.src[121].grid.items()}, 47.5, 7.0)
+    as_var = {k: (v[0], sbas.SIGMA2_GIVE[v[1]]) for k, v in c.src[121].grid.items()}
+    v = sbas.grid_interpolate(as_var, 47.5, 7.0)
     assert abs(v[0] - plane(47.5, 7.0)) < 0.07 and abs(v[1] - sbas.SIGMA2_GIVE[3]) < 1e-12
     # slant delay: obliquity × vertical at the pierce point
     lat, lon, f = sbas.pierce_point(49.0, 7.0, 180.0, 45.0)
@@ -240,7 +242,7 @@ def test_grid_from_type_18_and_26():
     assert c.iono(49.0, 7.0, 180.0, 45.0, 20.0 + sbas.IONO_TIMEOUT_S) is None   # too old
     assert c.iono(60.0, 30.0, 0.0, 45.0, 20.0) is None                         # not covered
     # three corners: the triangle weights still reproduce the plane
-    three = {k: v[:2] for k, v in c.src[121].grid.items() if k != (50, 10)}
+    three = {k: v for k, v in as_var.items() if k != (50, 10)}
     v3 = sbas.grid_interpolate(three, 46.0, 6.0)
     assert abs(v3[0] - plane(46.0, 6.0)) < 0.07
     # a different IODI in type 26 is ignored
@@ -262,3 +264,142 @@ def test_fast_correction_degradation():
     c.add(_msg(7, d, prn=136), 102.0)
     k = c.for_sat(2, 107.0, None)
     assert k["degradation_known"] and abs(k["eps_fc"] - 0.00015 * 8 ** 2 / 2) < 1e-12
+
+
+def test_polar_grid_cells():
+    """A field that only depends on latitude is reproduced in the cells
+    between 75° and 85° and near the pole; at the pole all four 85° points
+    weigh the same."""
+    f = lambda lat: 2.0 + 0.05 * (abs(lat) - 75)
+    grid = {}
+    for lon in range(-180, 180, 10):
+        grid[(75, lon)] = (f(75), 1.0)
+        grid[(-75, lon)] = (f(75), 1.0)
+    for lon in (-180, -90, 0, 90):
+        grid[(85, lon)] = (f(85), 1.0)
+    for lon in (-140, -50, 40, 130):
+        grid[(-85, lon)] = (f(85), 1.0)
+    for lat, lon in [(78.0, 13.0), (83.0, -101.0), (-80.0, 47.0), (76.0, 179.0)]:
+        v = sbas.grid_interpolate(grid, lat, lon)
+        assert abs(v[0] - f(lat)) < 1e-9 and abs(v[1] - 1.0) < 1e-12
+    # beyond 85°: all four corners equal → that value, at any longitude
+    for lon in (-170.0, 3.0, 95.0):
+        assert abs(sbas.grid_interpolate(grid, 88.0, lon)[0] - f(85)) < 1e-9
+    # at the pole the weights are 1/4 each
+    g2 = dict(grid)
+    for i, lon in enumerate((-180, -90, 0, 90)):
+        g2[(85, lon)] = (float(i), 0.0)
+    assert abs(sbas.grid_interpolate(g2, 90.0, 33.0)[0] - 1.5) < 1e-9
+    # continuity at 85°: the polar formula meets the interpolation along the parallel
+    a = sbas.grid_interpolate(g2, 84.999, -45.0)[0]
+    b = sbas.grid_interpolate(g2, 85.0, -45.0)[0]
+    assert abs(a - b) < 1e-3 and abs(b - 1.5) < 1e-9      # halfway between -90° (1) and 0° (2)
+    del grid[(85, 0)]
+    assert sbas.grid_interpolate(grid, 80.0, 5.0) is None
+
+
+def test_geo_navigation_type_9():
+    """Fields of type 9 and the GEO state vector; t0 (time of day) placed in the week."""
+    def sb(v, n):
+        return bits_of(v & ((1 << n) - 1), n)
+    x, y, z = 4.2e7 * 0.73, 4.2e7 * 0.05, 1.5e5
+    d = (bits_of(77, 8) + bits_of(int(3600 / 16), 13) + bits_of(4, 4)
+         + sb(int(round(x / 0.08)), 30) + sb(int(round(y / 0.08)), 30) + sb(int(round(z / 0.4)), 25)
+         + sb(int(round(1.0 / 0.000625)), 17) + sb(int(round(-2.0 / 0.000625)), 17)
+         + sb(int(round(0.4 / 0.004)), 18)
+         + sb(8, 10) + sb(-8, 10) + sb(16, 10)
+         + sb(int(round(5e-7 / 2 ** -31)), 12) + sb(-5, 8))
+    assert len(d) == 212
+    t_rx = 2 * 86400 + 3700.0                           # Tuesday 01:01:40 GPS
+    c = sbas.Corrections()
+    c.add(_msg(9, d, prn=136), t_rx)
+    eph = c.geo_ephemeris(136, t_rx + 10)
+    n = eph["navs"][0]
+    assert n["iodn"] == 77 and n["ura"] == 4 and n["t0"] == 2 * 86400 + 3600.0
+    assert np.allclose(n["pos"], (x, y, z), atol=0.4)
+    assert np.allclose(n["vel"], (1.0, -2.0, 0.4), atol=0.004)
+    assert np.allclose(n["acc"], (1e-4, -1e-4, 1e-3))
+    assert abs(n["af0"] - 5e-7) < 2 ** -31 and n["af1"] == -5 * 2.0 ** -40
+    p = po.satellite_position(eph, n["t0"] + 100.0)
+    assert np.allclose(p, n["pos"] + 100 * n["vel"] + 0.5 * n["acc"] * 1e4)
+    from gnsslab import navigation as nv
+    assert abs(nv.clock_correction(eph, n["t0"] + 100.0) - (n["af0"] + 100 * n["af1"])) < 1e-15
+    assert c.geo_ephemeris(136, t_rx + 400) is None              # too old
+    # time of day close to midnight belongs to the previous day
+    assert sbas.tow_from_time_of_day(86000.0, 3 * 86400 + 100.0) == 2 * 86400 + 86000.0
+    assert po.sat_label(po.sat_id("sbas", 121)) == "S121"
+    assert po.is_sbas(321) and not po.is_galileo(321) and po.is_galileo(136)
+
+
+def test_degradation_type_10():
+    """Type 10 in the error budget: ε_er beyond 12 s, ε_iono in the grid
+    variance, RSS or linear sum."""
+    c = sbas.Corrections()
+    for t, m in enumerate([mask_msg([2, 5, 7]), fast_msg([1.5, -2.25, 0.5])]):
+        c.add(sbas.Message(prn=136, symbol=0, sample=0.0, bits=m, mt=sbas._value(m[8:14]),
+                           crc_ok=True), 100.0 + t)
+    fields = [(0, 10), (0, 10), (0, 10), (0, 9), (0, 10), (0, 9), (0, 10), (0, 10), (0, 9),
+              (4, 6), (100, 10), (60, 9), (0, 10)]           # C_er 2 m, iono step 0.1 m per 60 s
+    d = []
+    for v, n in fields:
+        d += bits_of(v, n)
+    d10 = d + [0, 0] + [0] * 7
+    c.add(_msg(10, d10, prn=136), 101.5)
+    base = c.for_sat(2, 105.0, None)
+    late = c.for_sat(2, 115.0, None)
+    assert base["eps_er"] == 0.0 and late["eps_er"] == 2.0
+    s_udre = np.sqrt(sbas.SIGMA2_UDRE[5])
+    assert abs(late["sigma2_flt"] - (s_udre + late["eps_fc"] + 2.0) ** 2) < 1e-9
+    d10_rss = d + [1, 0] + [0] * 7
+    c.add(_msg(10, d10_rss, prn=136), 101.6)
+    late = c.for_sat(2, 115.0, None)
+    assert abs(late["sigma2_flt"] - (s_udre ** 2 + late["eps_fc"] ** 2 + 4.0)) < 1e-9
+    p = sbas.degradation_parameters(np.array(d10 + [0] * (212 - len(d10)), dtype=np.uint8))
+    assert p["c_er"] == 2.0 and abs(p["c_iono_step"] - 0.1) < 1e-12 and p["i_iono"] == 60.0
+    assert len(d10) == 131
+
+
+def _geo_eph(lon_deg=5.0, t0=300600.0):
+    """A geostationary satellite above lon_deg (ECEF fixed, small drift)."""
+    r = 42164e3
+    pos = np.array([r * np.cos(np.radians(lon_deg)), r * np.sin(np.radians(lon_deg)), 2e4])
+    nav = {"iodn": 1, "t0": t0, "ura": 4, "pos": pos, "vel": np.array([0.5, -0.3, 0.1]),
+           "acc": np.zeros(3), "af0": 3e-7, "af1": 1e-12, "t_rx": t0}
+    return {"system": "sbas", "prn": 136, "navs": [nav], "iode": 1, "health": 0, "ura": 4}
+
+
+def test_geo_as_ranging_source():
+    """A GEO pseudorange (satellite time from the type 9 orbit and clock)
+    fits the GPS solution: exact position with the GEO in the solution."""
+    from gnsslab import navigation as nv
+    T0, rx = 300630.0, po.lla_to_ecef(51.2292, 6.7917, 60.0)
+    meas, ephs = [], {}
+    for prn in range(1, 33):
+        eph = nv.example_ephemeris(prn, nv.toe_for(T0), 2448)
+        t, _, e = po.signal_time(eph, rx, T0)
+        if e > 5.0:
+            meas.append((prn, t))
+            ephs[prn] = eph
+    geo = _geo_eph()
+    sid = po.sat_id("sbas", 136)
+    tsv, az, el = po.signal_time(geo, rx, T0)
+    assert 20 < el < 40 and 150 < az < 210                   # south, low – as in Europe
+    clock = 1.5e-3
+    sol = po.solve(meas + [(sid, tsv)],
+                   {**ephs, sid: geo}, T0 + clock)
+    assert sid in sol.sats and abs(sol.residuals[sid]) < 0.05
+    assert np.linalg.norm(sol.ecef - rx) < 0.05
+
+
+def test_geo_channel_time_mark():
+    """Message start = whole GPS second; satellite time counts 1 ms per code period."""
+    class T:
+        fs = 4e6
+        data = {"sample": np.arange(5000) * 4000.0 + 17.0, "mode": np.ones(5000, int),
+                "cn0": np.full(5000, 40.0)}
+    m = sbas.Message(prn=136, symbol=0, sample=T.data["sample"][2000], bits=np.zeros(250),
+                     mt=9, crc_ok=True)
+    s, tow = sbas.geo_time_mark([m], lambda smp: 300600.0 + 0.131 + (smp - m.sample) / 4e6)
+    assert s == m.sample and tow == 300600.0
+    ch = sbas.geo_channel(136, T, s, tow, _geo_eph())
+    assert ch.prn == 336 and ch.t_sv(T.data["sample"][2500]) == pytest.approx(300600.5)

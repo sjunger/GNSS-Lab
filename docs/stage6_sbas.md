@@ -62,7 +62,10 @@ fast correction from a satellite that is not in test mode is used.
 
 Not done:
 - ε_rrc: no range-rate correction is applied, so its degradation term is
-  left out as well.
+  left out as well. In the recording of 11 December 2026 EGNOS sends
+  B_rrc = 0. Its fast corrections change in steps of 0.125 m, and only in
+  about 5 % of the 4-s updates. A rate taken from two messages would be
+  mostly quantisation noise (0 or ±3 cm/s).
 - δUDRE (types 27/28) and the covariance term of type 28.
 - The offset between SBAS network time and GPS time (type 12).
 
@@ -182,10 +185,16 @@ GPS satellites: they carry a C/A code and are tracked anyway.
 - URA 15 in type 9 means "not for ranging". Such a satellite is not used;
   `--sbas-ranging-anyway` uses it anyway, as an experiment.
 
-Not tried on a real recording yet: the recording of 10 December 2026
-was deleted before this was written. EGNOS is documented not to offer a
-ranging service, so URA 15 is expected. The tests check the model (an
-exact solution with a GEO satellite) and the time mark.
+The tests check the model (an exact solution with a GEO satellite) and
+the time mark. With a real recording (11 December 2026) EGNOS indeed
+sends URA 15 for S121 and S136, with velocity, acceleration and clock
+terms all zero: only a coarse position. `--sbas-ranging-anyway` shows
+what that means. S121 is rejected in nearly every epoch with a residual
+of about −1.6 km. S136 is kept, since with only 5–6 GPS satellites it
+cannot be outvoted. It then pulls the position about 3 km sideways and
+4 km down, and pushes GPS satellites out as outliers. So EGNOS cannot
+serve as a ranging source, which is what URA 15 says. The default (not
+used) is right.
 
 ## Live operation
 
@@ -245,3 +254,39 @@ Position, 592 epochs with only 4 GPS satellites (PDOP 5.6):
 Before the tracking was changed, half of the messages failed the CRC. With the
 GPS false-lock detector, 180° phase slips occurred, which broke the
 messages around them.
+
+## Second recording (11 December 2026, 15 min)
+
+| Satellite | C/N0 (median) | messages |
+|-----------|---------------|----------|
+| S121 (EGNOS) | 36 dB-Hz | corrections for 14 GPS satellites, grid 140 points |
+| S136 (EGNOS) | 38 dB-Hz | the same |
+| S148 | 34 dB-Hz | 897 messages, all type 0 (test mode) |
+
+Messages per type: 0 897, 1 23, 2–4 about 450 each, 7 23, 9 23, 10 23,
+12 10, 17 10, 18 48, 25 94, 26 185, 27 9.
+
+- Type 7: t_lat = 3 s; a_I index 15 (5.8 mm/s²) for every satellite. That
+  is the value assumed so far when type 7 was missing.
+- Type 10: B_rrc 0, C_ltc_lsb 0.358 m, C_ltc_v0 0.958 m, I_ltc 120 s,
+  C_geo_lsb 0.177 m, C_er 0, C_iono_step 0.657 m, I_iono 300 s,
+  C_iono_ramp 0. RSS_UDRE and RSS_iono are not set.
+- Type 9: URA 15 (see "SBAS satellites as ranging sources").
+
+Live replay, 863 epochs, on average 5.7 GPS satellites, PDOP 5.4 (median):
+
+| | without EGNOS | with EGNOS |
+|---|---|---|
+| spread east / north / up (1 σ) | 4.0 / 6.3 / 13.1 m | 4.0 / 6.7 / 13.4 m |
+| residuals RMS (median) | 1.61 m | 1.55 m |
+
+- With EGNOS the solution moves by 1.1 m to the west on average, and
+  0.5 m in height (σ of the difference 0.5 / 0.6 / 1.9 m).
+- The spread comes from the weak geometry and from code noise, so an
+  accuracy gain cannot be measured here either.
+- Protection levels: available in 862 of 863 epochs; EGNOS grid for
+  82 % of the satellites; HPL median 46 m, VPL median 85 m. The deviation
+  from the mean position never exceeded them. The maxima (HPL 323 m,
+  VPL 761 m) are right after the first fix (PDOP 18). For the first
+  three minutes HPL stays near 150 m, probably while the ionospheric grid
+  is still incomplete; after that 40–55 m.

@@ -411,6 +411,8 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
         ["27 service regions", "δUDRE: σ<sub>UDRE</sub> is scaled at the user position"],
         ["9 GEO navigation", "SBAS satellite as an additional ranging source ("
                              + c("--sbas-ranging") + "), unless URA 15"],
+        ["12 SBAS time", "SBAS network time − UTC and GPS time; shown by "
+                         + c("gnsslab sbas") + ", corrects the GEO clock"],
     ], [32, 68]))
     a("<p>In live operation " + c("gnsslab live --sbas") + " or the check box "
       "<i>EGNOS</i> in tab 6 receives the SBAS satellites as well. A line "

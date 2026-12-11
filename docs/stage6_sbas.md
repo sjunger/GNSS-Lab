@@ -264,7 +264,10 @@ gnsslab live --system both --sbas            # or tab 6, check box "EGNOS"
   fix they take it coarsely from the time mark of a GPS satellite plus 75 ms
   travel time (a few 10 ms off, enough for the ages of the corrections).
   The corrections and the ionospheric grid thus build up before the fix.
-  Without any time mark the newest 600 messages wait.
+  Without any time mark the newest 600 messages wait. Checked on a 3-minute
+  recording (11 December 2026): the coarse time of each of the 4 GPS
+  satellites was −0.3 … +8.6 ms off the time of the later fixes. The SBAS
+  messages were used from 14.7 s, the first fix came at 66.8 s.
 - Display: a line "EGNOS: …" with the state of each SBAS satellite, and in the
   channel table "EGNOS" for every GPS satellite whose correction applies
   now (column OSNMA/EGNOS).

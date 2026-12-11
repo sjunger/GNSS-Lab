@@ -76,6 +76,10 @@ class EstimatorParams:
     sigma_smoothed: float = 1.5       # smoothed pseudorange at cn0_ref [m]
     sigma_rate: float = 0.3           # pseudorange rate at cn0_ref [m/s]
     cn0_ref: float = 45.0             # the σ above apply here; weaker signals scale up
+    # stage 8: 1σ error of the ionosphere model in the zenith on L1 [m], added to the
+    # pseudorange noise with the slant factor (0 = not modelled). Set from the Kp
+    # index (spaceweather.iono_sigma_m): in a storm low satellites count less.
+    iono_sigma_zenith: float = 0.0
     gate: float = 5.0                 # innovation test [σ]
     min_sats: int = 4                 # the innovation test never leaves fewer satellites
     bridge_sats: int = 3              # a running filter continues with this many
@@ -282,7 +286,12 @@ class Ekf:
             rows.append(h)
             z.append(C * (t_rx - tsv))
             pred.append(g.model + x[6])
-            r.append((f * (par.sigma_smoothed if smoothed else par.sigma_code)) ** 2)
+            var = (f * (par.sigma_smoothed if smoothed else par.sigma_code)) ** 2
+            if par.iono_sigma_zenith > 0:
+                from .spaceweather import slant_factor
+                var += (par.iono_sigma_zenith * slant_factor(g.el)
+                        * (1575.42e6 / po.carrier_hz(prn)) ** 2) ** 2
+            r.append(var)
             kind.append(("code", prn))
             if prn in rates:
                 zr, u, vsat = _rate_row(ephs[prn], g, rates[prn], corr)

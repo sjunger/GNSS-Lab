@@ -85,6 +85,16 @@ PLL lose lock – in Central Europe rare, at high and equatorial latitudes
 common. A strong solar radio burst can also raise the noise floor at L-band
 and lower the C/N0 of all satellites at once on the day side.
 
+### Does GNSS-Lab use the Kp index or the solar wind?
+
+Yes, as context and for weighting, not as a correction (stage 8, see
+[stage8_spaceweather.md](stage8_spaceweather.md)). `gnsslab spaceweather
+fetch` loads the current values of the NOAA SWPC on request. After that,
+`pos`, `live` and the guard show the conditions at the time of the
+measurement. In a geomagnetic storm the Kalman filter trusts the ionosphere
+model less at low elevation, and the guard names a storm or a flare as a
+possible cause of satellite losses.
+
 ### Do the Sun or Moon in the antenna's view matter?
 
 The quiet Sun adds a little noise when it is in the antenna pattern – not

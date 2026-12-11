@@ -110,6 +110,7 @@ class GuardParams:
     # with weak geometry a single-epoch position scatters by PDOP × range error:
     # the jump limit grows to this many metres per PDOP (≈ 3σ at 5 m range error)
     jump_m_per_pdop: float = 15.0
+    jump_storm_factor: float = 0.25   # stage 8: jump limit × (1 + factor × G scale)
     reference_km: Sequence[float] = (10.0, 50.0)
     clock_jump_m: Sequence[float] = (1000.0, 10000.0)
     doppler_hz: Sequence[float] = (30.0, 80.0)
@@ -186,6 +187,33 @@ class Guard:
         self._deviating = 0
         self._clock_deviating = 0
         self._n_sol = 0
+        self.space = None            # stage 8: spaceweather.Conditions (context only)
+
+    # ---- space weather (stage 8) --------------------------------------------
+    def space_weather(self, t: float, cond) -> None:
+        """Context: a storm or a flare explains losses and C/N0 drops without a jammer.
+        It never lowers a level – a real jammer can come in a storm too – but the
+        texts name it, and the position jump limit grows with the storm (G scale)."""
+        old = self.space
+        self.space = cond if cond is not None and cond.known else None
+        if self.space is not None and (old is None or old.summary() != self.space.summary()):
+            if self.space.disturbed:
+                self._event(t, f"Space weather: {self.space.summary()}")
+
+    def _space_cause(self) -> str:
+        c = self.space
+        if c is None or not c.disturbed:
+            return ""
+        parts = []
+        if c.storm:
+            parts.append(f"geomagnetic storm G{c.g} (Kp {c.kp:.0f})")
+        if c.flare:
+            parts.append(f"solar flare {self._xray()} (R{c.r})")
+        return " and ".join(parts)
+
+    def _xray(self) -> str:
+        from .spaceweather import xray_class
+        return xray_class(self.space.xray) if self.space is not None else "–"
 
     # ---- levels and events -------------------------------------------------
     def _set(self, t: float, key: str, level: int, text: str) -> None:
@@ -295,6 +323,10 @@ class Guard:
             st = _level(d, self.par.cn0_drop_db)
             if st and self.p["level"].level:
                 text = f"C/N0 dropped by {d:.1f} dB on average, level rose – jammer"
+            elif st and self.space is not None and self.space.flare:
+                text = f"C/N0 dropped by {d:.1f} dB on average ({len(drop)} satellites), " \
+                       f"level unchanged – solar radio burst ({self._space_cause()}), " \
+                       f"jammer or shadowing"
             elif st:
                 text = f"C/N0 dropped by {d:.1f} dB on average ({len(drop)} satellites) – " \
                        f"jammer or shadowing"
@@ -325,8 +357,10 @@ class Guard:
         self._losses.append(t)
         n = sum(1 for x in self._losses if t - x <= self.par.losses_s)
         if n >= self.par.losses:
+            space = self._space_cause()
             cause = "level rose – jammer" if self.p["level"].level else \
-                "level unchanged – more likely shadowing"
+                (f"level unchanged – {space} or shadowing" if space else
+                 "level unchanged – more likely shadowing")
             self._set(t, "losses", 1, f"{n} satellites lost within {self.par.losses_s:.0f} s "
                                       f"({cause})")
 
@@ -384,6 +418,11 @@ class Guard:
                                             if t - 60 <= tt < t - 2])), pdop)
             limit = max(self.par.jump_m, self.par.jump_m_per_pdop * pdop_ref)
             weak = f", limit {limit:.0f} m at PDOP {pdop_ref:.0f}" if limit > self.par.jump_m else ""
+            if self.space is not None and self.space.storm:
+                # in a storm the ionosphere changes fast and scintillation makes
+                # satellites drop out: the limit grows by a quarter per G step
+                limit *= 1 + self.par.jump_storm_factor * min(self.space.g, 4)
+                weak += f", limit {limit:.0f} m in the G{self.space.g} storm"
             self._deviating = self._deviating + 1 if d > limit else 0
             if self._deviating >= 3:
                 self._set(t, "jump", 2, f"position jumped by {d:.0f} m{weak}")
@@ -519,6 +558,7 @@ class Guard:
                        for k, p in self.p.items()]
         z["events"] = list(self.events[-50:])
         z["highest"] = max(p.max_level for p in self.p.values())
+        z["space_weather"] = self.space.summary() if self.space is not None else None
         return z
 
 

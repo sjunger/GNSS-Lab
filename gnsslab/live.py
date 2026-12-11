@@ -501,6 +501,8 @@ class LiveParams:
     wait_for_search: bool = False      # replay: hold the signal until the search is done
     process_for_search: bool = True
     guard: bool = True                 # jamming and spoofing guard (stage 6A)
+    spaceweather: bool = True          # stage 8: space weather files as context and weighting
+    spaceweather_dir: Optional[str] = None
     guard_params: gd.GuardParams = field(default_factory=gd.GuardParams)
     # stage 6C: Kalman filter, carrier smoothing, Doppler velocity
     estimator: es.EstimatorParams = field(default_factory=es.EstimatorParams)
@@ -601,6 +603,8 @@ class LiveReceiver:
         self.first_fix_s: Optional[float] = None
         self.note = "waiting for data …"
         self.week: Optional[int] = None
+        self.space = None                  # stage 8: spaceweather.Conditions
+        self._space_next = 0.0             # signal time of the next look-up [s]
         self._iono_seen: set = set()
         self._iono_source = "cache" if self.iono is not None else ""
         self._peaks = None
@@ -1374,6 +1378,7 @@ class LiveReceiver:
                 sol, self.sbas.corr, chans, self.iono or nv.EXAMPLE_IONO_UTC, s)
         self.solutions.append(sol)
         self.note = ""
+        self._space_weather(sol, s)
         if self.guard:
             expected = None
             if self.source.time_reliable:
@@ -1492,6 +1497,7 @@ class LiveReceiver:
                 "names": [po.sat_label(i) for i in last.sats],
                 "isb_m": last.isb_m,
                 "isb_bds_m": last.isb_bds_m,
+                "space_weather": None if self.space is None else self.space.summary(),
                 "integrity": last.integrity,
             }
             limit = last.sample - self.par.average_s * self.fs
@@ -1502,6 +1508,35 @@ class LiveReceiver:
             z["points"] = [[float(v) for v in l.ecef] + [l.sample / self.fs]
                            for l in list(self.solutions)[-600:]]
         return z
+
+    def _space_weather(self, sol, s: float) -> None:
+        """Every 10 minutes of signal time: the space weather at the time of the fix
+        from the local files (nothing is downloaded here). It goes to the guard as
+        context and to the Kalman filter as ionosphere uncertainty."""
+        if not self.par.spaceweather or s / self.fs < self._space_next:
+            return
+        self._space_next = s / self.fs + 600.0
+        week = self._week()
+        if week is None:
+            return
+        from . import spaceweather as sw
+        try:
+            c = sw.conditions_at(sw.gps_to_utc(week, sol.t_gps, self._leap_seconds()),
+                                 self.par.spaceweather_dir)
+        except (OSError, ValueError):
+            c = None
+        changed = (c is None) != (self.space is None) or \
+            (c is not None and c.summary() != self.space.summary())
+        self.space = c
+        if c is not None and changed:
+            self.report(f"space weather: {c.summary()}")
+        if self.estimator is not None:
+            from dataclasses import replace
+            self.estimator.par = replace(
+                self.estimator.par,
+                iono_sigma_zenith=c.iono_sigma_m() if c is not None and c.kp is not None else 0.0)
+        if self.guard is not None:
+            self.guard.space_weather(s / self.fs, c)
 
     def _leap_seconds(self) -> int:
         """GPS − UTC: GPS page 18, else Galileo, else BeiDou (BDT − UTC + 14 s)."""

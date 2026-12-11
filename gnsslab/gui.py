@@ -2164,6 +2164,8 @@ class LiveTab(QtWidgets.QWidget):
                     color = _color("green") if p["ok"] else _color("red")
                     lines.append(f"<span style='color:{color}'>{'✓' if p['ok'] else '✗'}</span> "
                                  f"{p['text']}")
+        if s is not None and s.get("space_weather"):
+            lines.append(f"Space weather: {s['space_weather']}")
         o = z.get("osnma")
         if o and o.get("transmitting"):
             lines.append(f"OSNMA: {o['summary']}")

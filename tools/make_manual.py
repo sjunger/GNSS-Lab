@@ -149,6 +149,7 @@ Source code: <a href="https://github.com/sjunger/GNSS-Lab">https://github.com/sj
         ["6D", "EGNOS (SBAS) corrections, also live", c("sbas") + ", " + c("--sbas")],
         ["7", "BeiDou B1C with the B-CNAV1 message, also live; BeiDou B1I from a "
               "wideband recording", c("--system beidou|all") + ", " + c("--b1i")],
+        ["8", "Space weather as context and for weighting", c("spaceweather")],
     ], [10, 60, 30]))
 
     # ---------------------------------------------------------------- 2
@@ -278,6 +279,8 @@ gnsslab live --system both                      # live with the HackRF"""))
         ("record FILE", "record with the HackRF (receive only)",
          "--duration, --lna, --vga, --amp, --no-antenna-power, --bandwidth, --wide, "
          "--overwrite"),
+        ("spaceweather [fetch|status|import]", "stage 8: space weather (Kp, solar wind, X-rays)",
+         "--time UTC, --recording FILE, --dir, --json"),
         ("split FILE", "wideband recording (--wide) → L1 and B1I band files at 4 MS/s",
          "--overwrite"),
         ("info FILE", "level, clipping, DC and spectrum", "--plot, --save PNG, --section"),
@@ -502,6 +505,7 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
         [c("stage6_sbas.md"), "EGNOS / SBAS"],
         [c("stage7_beidou.md"), "BeiDou B1C, B-CNAV1, B1I, D1, wideband recording"],
         [c("sbas_message_types.md"), "SBAS message types: fields, EGNOS values"],
+        [c("stage8_spaceweather.md"), "space weather: Kp, solar wind, flares"],
         [c("faq.md"), "FAQ: weather, ionosphere, reception set-up, accuracy"],
         [c("references.md"), "references: standards, literature, software"],
     ], [35, 65]))

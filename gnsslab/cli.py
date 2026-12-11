@@ -988,11 +988,6 @@ def cmd_pos(args):
         sys.exit("A position needs at least 4 satellites with a complete ephemeris – "
                  "use a longer recording (≥ 40 s).")
     fs = tracks[0].fs
-    t0 = time.time()
-    est = _estimator(args, fs, _centre_offset(args))
-    sols = po.positions(chans, fs, args.interval, corr, args.mask, estimator=est)
-    if not sols:
-        sys.exit("No solution found.")
     week = next((k.week for k in navc if k.week is not None
                  and getattr(k, "system", "gps") == "gps"), None)
     if week is None:
@@ -1002,8 +997,17 @@ def cmd_pos(args):
                                else GST_WEEK_OFFSET)
                      for k in navc if k.week is not None), None)
     leap, leap_src = po.leap_seconds_from(navc)
+    sw = _space_weather(args, week, chans[0].tow_mark, leap)
+    sigma = sw.iono_sigma_m() if sw is not None and sw.kp is not None else 0.0
+    t0 = time.time()
+    est = _estimator(args, fs, _centre_offset(args), sigma)
+    sols = po.positions(chans, fs, args.interval, corr, args.mask, estimator=est)
+    if not sols:
+        sys.exit("No solution found.")
     z = po.summary(sols, args.reference, week, leap, chans)
     z["leap_source"] = leap_src or "default"
+    if sw is not None:
+        z["space_weather"] = sw.as_dict()
     _store_drift(z.get("clock_drift_ppm"), args.file, args, z)
     print(f"{len(sols)} epochs solved at {args.interval:g} s intervals ({time.time() - t0:.2f} s), "
           f"solver {_solver_text(args)}\n")
@@ -1040,6 +1044,10 @@ VDOP {z['dop']['vdop']:.1f}  TDOP {z['dop']['tdop']:.1f}
   receiver clock: error {z['clock_error_ms']:+.3f} ms (arbitrary start), drift {z['clock_drift_ppm']:+.3f} ppm""")
     if z.get("velocity"):
         print(_velocity_text(z["velocity"], "  "))
+    if sw is not None:
+        print(f"  space weather: {sw.summary()}"
+              + (f" – ionosphere weighted with {sigma:.1f} m (zenith)" if est is not None
+                 and sigma > 0 else ""))
     isb = [l.isb_m for l in sols if l.isb_m is not None]
     if est is not None and est.lo_hz is not None:
         print(f"  local oscillator off by {est.lo_hz:+.1f} Hz (code−carrier drift, corrected)")
@@ -1104,14 +1112,27 @@ def _estimator_params(args, offset_hz: float = 0.0):
                            carrier_offset_hz=offset_hz)
 
 
-def _estimator(args, fs: float, offset_hz: float = 0.0):
+def _estimator(args, fs: float, offset_hz: float = 0.0, iono_sigma: float = 0.0):
     from .estimation import Estimator, EstimatorParams
     if args.solver == "ls" and args.no_smoothing and args.no_velocity:
         return None                       # exactly stage 4
     par = EstimatorParams(solver=args.solver, smoothing=not args.no_smoothing,
                           velocity=not args.no_velocity, dynamics=args.dynamics,
-                          carrier_offset_hz=offset_hz)
+                          carrier_offset_hz=offset_hz, iono_sigma_zenith=iono_sigma)
     return Estimator(fs, par, args.interval)
+
+
+def _space_weather(args, week: Optional[int], tow: float, leap: Optional[int]):
+    """Space weather at the time of the recording from the local files (stage 8);
+    None if switched off, the time is unknown or there are no data."""
+    if getattr(args, "no_spaceweather", False) or week is None:
+        return None
+    from . import spaceweather as sw
+    try:
+        return sw.conditions_at(sw.gps_to_utc(week, tow, leap if leap is not None else 18),
+                                getattr(args, "spaceweather_dir", None))
+    except (OSError, ValueError):
+        return None
 
 
 def _solver_text(args) -> str:
@@ -1249,6 +1270,8 @@ def cmd_live(args):
                          reference=args.reference or None, cache=cache,
                          wait_for_search=bool(args.file) and args.speed <= 0,
                          guard=not args.no_guard,
+                         spaceweather=not args.no_spaceweather,
+                         spaceweather_dir=args.spaceweather_dir,
                          estimator=_estimator_params(args, _centre_offset(args)),
                          systems={"both": ("gps", "galileo"), "all": ("gps", "galileo", "beidou")}
                          .get(args.system, (args.system,)),
@@ -1398,6 +1421,8 @@ def cmd_record(args):
     print(f"HackRF recording (receive only): {args.duration:g} s, {args.fs/1e6:g} MS/s at "
           f"{args.fc/1e6:.3f} MHz" + (f", filter {bw/1e6:g} MHz" if bw else "")
           + f", {par.bytes/1e6:.0f} MB → {args.output}")
+    import datetime as dt
+    start = dt.datetime.now(dt.timezone.utc)
     try:
         rc = hackrf.record(args.output, par)
     except (FileNotFoundError, ValueError) as e:
@@ -1406,8 +1431,31 @@ def cmd_record(args):
         sys.exit(f"hackrf_transfer ended with error {rc} (HackRF connected? PortaPack in "
                  f"HackRF mode?)")
     n = os.path.getsize(args.output) // 2
+    _write_rec_meta(args, par, start, n)
     print(f"\nDone: {n} samples = {n / args.fs:.2f} s. Next step: "
           + (f"gnsslab split {args.output}" if args.wide else f"gnsslab info {args.output}"))
+
+
+def _write_rec_meta(args, par, start, n: int) -> None:
+    """NAME.rec.json: start time and settings of the recording, and the space weather
+    at its start if the local files cover it (stage 8)."""
+    meta = {"start_utc": start.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3], "samples": n,
+            "fs": args.fs, "fc": args.fc, "bandwidth": par.bandwidth, "lna": par.lna,
+            "vga": par.vga, "amp": par.amp, "antenna_power": par.antenna_power,
+            "format": "int8"}
+    try:
+        from . import spaceweather as sw
+        c = sw.conditions_at(start)
+        if c is not None:
+            meta["space_weather"] = c.as_dict()
+            print(f"Space weather at the start: {c.summary()}")
+    except (OSError, ValueError):
+        pass
+    try:
+        with open(args.output + ".rec.json", "w", encoding="utf-8") as fh:
+            json.dump(meta, fh, indent=1)
+    except OSError as e:
+        print(f"note: {args.output}.rec.json not written ({e})")
 
 
 def _free_bytes(folder: str) -> Optional[int]:
@@ -1416,6 +1464,94 @@ def _free_bytes(folder: str) -> Optional[int]:
         return shutil.disk_usage(folder).free
     except OSError:
         return None
+
+
+# --------------------------------------------------------------------------- space weather
+
+def _recording_time(path: str):
+    """Start of a recording (UTC) from its NAME.rec.json, else from the file time."""
+    import datetime as dt
+    from .spaceweather import UTC, parse_time
+    meta = path + ".rec.json"
+    if os.path.isfile(meta):
+        with open(meta, encoding="utf-8") as fh:
+            t = parse_time(json.load(fh).get("start_utc"))
+        if t is not None:
+            return t, "recording metadata"
+    n = os.path.getsize(path) // 2
+    fs = getattr(_recording_time, "fs", 4e6)
+    end = dt.datetime.fromtimestamp(os.path.getmtime(path), UTC)
+    return end - dt.timedelta(seconds=n / fs), "file time minus length (approximate)"
+
+
+def cmd_spaceweather(args):
+    import datetime as dt
+    from . import spaceweather as sw
+    folder = args.dir or sw.cache_dir()
+    if args.action == "fetch":
+        print(f"Loading space weather of the NOAA SWPC ({sw.SWPC_BASE}) into {folder} …")
+        got = sw.fetch(folder)
+        if not got:
+            sys.exit("Nothing loaded.")
+        print(f"{len(got)} files; history kept in archive_*.json.")
+        return
+    if args.action == "import":
+        if not args.files:
+            sys.exit("import needs files (SWPC JSON or the GFZ Kp text file)")
+        a = sw.Archive(args.files)
+        for e in a.errors:
+            print("  " + e)
+        if a.empty:
+            sys.exit("no known values in these files")
+        os.makedirs(folder, exist_ok=True)
+        merged = sw.Archive.from_dir(folder)
+        for f in a.files:
+            merged.add(f)
+        merged.save_archive(folder)
+        print(f"Imported into {folder}: " + ", ".join(
+            f"{q} {n} values" for q, (_a, _b, n) in a.coverage().items()))
+        return
+    a = sw.Archive.from_dir(folder)
+    for f in args.files or []:
+        a.add(f)
+    if a.empty:
+        sys.exit(f"No space weather files in {folder} – 'gnsslab spaceweather fetch' loads "
+                 f"the current ones, 'import FILE' reads others.")
+    if args.action == "status":
+        print(f"Space weather files in {folder}:")
+        for q, (t0, t1, n) in a.coverage().items():
+            print(f"  {q:8s} {n:6d} values  {t0:%Y-%m-%d %H:%M} … {t1:%Y-%m-%d %H:%M} UTC")
+        for e in a.errors:
+            print("  " + e)
+        return
+    # show
+    if args.recording:
+        _check_file(args.recording)
+        _recording_time.fs = args.fs
+        when, how = _recording_time(args.recording)
+        print(f"Recording {args.recording}: start {when:%Y-%m-%d %H:%M:%S} UTC ({how})")
+    elif args.time:
+        when = sw.parse_time(args.time)
+        if when is None:
+            sys.exit(f"time not understood: {args.time} (YYYY-MM-DD HH:MM, UTC)")
+    else:
+        when = dt.datetime.now(sw.UTC)
+    c = a.at(when)
+    print(f"Space weather at {when:%Y-%m-%d %H:%M} UTC: {c.summary()}")
+    if c.kp is not None:
+        print(f"  Kp {c.kp:.2f} ({sw.kp_text(c.kp)}), highest in the 24 h before "
+              f"{sw.kp_text(c.kp_max_24h)}; NOAA scale G{c.g}")
+        print(f"  ionosphere model error assumed in the zenith: {c.iono_sigma_m():.1f} m on L1 "
+              f"(×{sw.slant_factor(10):.1f} at 10° elevation)")
+    if c.bz is not None and c.bz < -10:
+        print("  strongly southward Bz: energy flows into the magnetosphere – storm possible")
+    if c.flare:
+        print(f"  flare {sw.xray_class(c.xray)} (R{c.r}): on the day side solar radio "
+              f"bursts can lower the C/N0 of all satellites")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(c.as_dict(), fh, indent=2, ensure_ascii=False)
+        print(f"\nResult saved: {args.json}")
 
 
 # --------------------------------------------------------------------------- split
@@ -1485,6 +1621,14 @@ def _tracking_options(p):
     _drift_option(p)
 
 
+def _spaceweather_options(p):
+    p.add_argument("--no-spaceweather", action="store_true",
+                   help="stage 8: ignore the space weather files (Kp, solar wind, X-rays)")
+    p.add_argument("--spaceweather-dir", metavar="DIR",
+                   help="folder of the space weather files (default: the cache folder of "
+                        "'gnsslab spaceweather fetch')")
+
+
 def _drift_option(p):
     p.add_argument("--no-stored-drift", action="store_true",
                    help="neither use nor store the receiver clock drift of the last "
@@ -1533,6 +1677,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--overwrite", action="store_true", help="replace an existing file")
     p.set_defaults(func=cmd_record)
 
+    p = sub.add_parser("spaceweather",
+                       help="stage 8: space weather (Kp, solar wind, X-rays) – fetch, show")
+    p.add_argument("action", nargs="?", default="show",
+                   choices=("show", "status", "fetch", "import"),
+                   help="show (default): conditions at a time; status: what the files cover; "
+                        "fetch: load the current NOAA SWPC values (internet); "
+                        "import: take over files from elsewhere (e.g. GFZ Kp)")
+    p.add_argument("files", nargs="*", help="import: SWPC JSON or GFZ Kp text files")
+    p.add_argument("--time", help="show: UTC time 'YYYY-MM-DD HH:MM' (default: now)")
+    p.add_argument("--recording", metavar="FILE",
+                   help="show: at the start of this recording (NAME.rec.json or file time)")
+    p.add_argument("--fs", type=_number, default=4e6,
+                   help="sample rate of --recording without metadata (default 4e6)")
+    p.add_argument("--dir", help="folder of the files (default: cache folder)")
+    p.add_argument("--json", metavar="FILE", help="show: save the conditions as JSON")
+    p.set_defaults(func=cmd_spaceweather)
+
     p = sub.add_parser("split", help="split a wideband recording into the L1 and B1I bands")
     p.add_argument("file", help="wideband IQ file ('gnsslab record --wide')")
     from .wideband import WIDE_FC, WIDE_FS
@@ -1568,6 +1729,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", metavar="FILE", help="save the solutions as JSON at the end")
     p.add_argument("--no-guard", action="store_true",
                    help="switch off the jamming and spoofing guard")
+    _spaceweather_options(p)
     _osnma_options(p)
     p.add_argument("--sbas", action="store_true",
                    help="stage 6D: receive EGNOS/SBAS and apply its corrections")
@@ -1738,6 +1900,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--sbas-ranging-anyway", action="store_true",
                    help="… also when they send URA 15 (no ranging offered; experiment)")
     _estimator_options(p)
+    _spaceweather_options(p)
     p.set_defaults(func=cmd_pos)
 
     p = sub.add_parser("sbas", help="stage 6D: decode EGNOS/SBAS messages of a recording")

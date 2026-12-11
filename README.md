@@ -10,9 +10,7 @@ A GNSS receiver in Python (GPS L1 C/A and, since stage 6B, Galileo E1),
 built step by step, that processes IQ data
 from a **HackRF One** – from the satellite search to your own position.
 It is a learning project: every stage can be followed, visualised and tested
-automatically with synthetic data (inspired by the announced description of
-the 40C3 talk “Bare-metal GPS: Hello, satellite!” – the talk itself has not
-been given yet).
+automatically with synthetic data (see [Inspiration](#inspiration)).
 
 > **Receive only.** The synthetic signal generator writes files only.
 > Generated GPS signals must never be transmitted.
@@ -202,6 +200,14 @@ gnsslab synth demo.bin --locator JO31jf --duration 45 --count 8 --seed 2
 .venv/bin/python tools/manual_screenshots.py demo.bin shots
 .venv/bin/python tools/make_manual.py shots          # writes docs/GNSS-Lab-Manual.pdf
 ```
+
+## Inspiration
+
+The 40C3 talk [“Bare-metal GPS: Hello, satellite! Learning signal processing
+in Python, all the way down to the FPGA”](https://fahrplan.events.ccc.de/congress/2026/fahrplan/event/bare-metal-gps-hello-satellite-learning-signal-pro/)
+by Milosch Meriac. GNSS-Lab was
+inspired by the announced description of the talk; the talk itself has not
+been given yet.
 
 ## License
 

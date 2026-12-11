@@ -49,6 +49,7 @@ channels:
 | 6C | Accuracy: Doppler velocity, carrier smoothing, Kalman filter | done | `gnsslab pos`/`live --solver` → [docs](docs/stage6_accuracy.md) |
 | 6B | Galileo E1: codes, acquisition, tracking, I/NAV, common GPS + Galileo position, OSNMA | done | `gnsslab pos --system both` → [docs](docs/stage6_galileo.md) |
 | 6D | EGNOS/SBAS: corrections, ionospheric grid, protection levels (HPL/VPL) | done | `gnsslab sbas`, `pos --sbas`, `live --sbas` → [docs](docs/stage6_sbas.md), [message types](docs/sbas_message_types.md) |
+| 7 | BeiDou B1C: Weil codes, acquisition, tracking, B-CNAV1 (BCH, LDPC), common GPS + Galileo + BeiDou position | done (live and GUI open) | `gnsslab pos --system all` → [docs](docs/stage7_beidou.md) |
 
 > **Renamed.** Until December 2026 the project was called *GPS-Lab*. The
 > command `gpslab` still works as an alias of `gnsslab`; settings, the
@@ -213,6 +214,9 @@ gnsslab/
   galileo.py       stage 6B: Galileo E1 codes, BOC(1,1) replica, secondary code
   galtracking.py   stage 6B: Galileo tracking (pilot PLL, BOC DLL, secondary code sync)
   inav.py          stage 6B: Galileo I/NAV (Viterbi, deinterleaving, CRC-24Q, words, GST)
+  beidou.py        stage 7: BeiDou B1C Weil codes, BOC(1,1) replica
+  bdstracking.py   stage 7: B1C tracking (Galileo channel, 1800-chip secondary code)
+  bcnav1.py        stage 7: B-CNAV1 (BCH, 64-ary LDPC, interleaver, CRC, ephemeris, BGTO)
   osnma.py         stage 6B: OSNMA – TESLA keys, tags, DSM-KROOT/PKR, ECDSA P-256
   sbas.py          stage 6D: EGNOS/SBAS – tracking (2 ms symbols), Viterbi, messages, corrections
   plots.py         plots for the command line (matplotlib)

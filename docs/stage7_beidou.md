@@ -1,0 +1,177 @@
+# Stage 7 – BeiDou B1C
+
+BeiDou-3 (BDS-3) transmits its modern open signal B1C on 1575.42 MHz, the
+carrier of GPS L1 and Galileo E1. Every recording made for GPS already
+contains it. Only the MEO and IGSO satellites of BDS-3 send B1C, the GEO
+satellites do not. Source of all signal and message details: the official
+interface control document BDS-SIS-ICD-B1C-1.0 (China Satellite Navigation
+Office, December 2017), see [references.md](references.md).
+
+| Step | Content | Status |
+|---|---|---|
+| 1 | Weil codes, BOC replica, acquisition, synthetic signals | done |
+| 2 | Tracking (pilot PLL, BOC DLL, 1800-chip secondary code) | done |
+| 3 | B-CNAV1 message (BCH, LDPC, interleaver, CRC, ephemeris, BGTO) | done |
+| 4 | Common GPS + Galileo + BeiDou position (time scales) | done |
+| 5 | Live operation and user interface | open |
+
+## The signal
+
+| | GPS L1 C/A | Galileo E1 OS | BeiDou B1C |
+|---|---|---|---|
+| Code length | 1023 chips = 1 ms | 4092 chips = 4 ms | 10230 chips = 10 ms |
+| Codes | Gold codes (shift registers) | tables ("memory codes") | truncated Weil codes, computed |
+| Modulation | BPSK | BOC(1,1) (CBOC) | data BOC(1,1), pilot QMBOC(6,1,4/33) |
+| Power data : pilot | – | 1 : 1, in phase | 1 : 3, pilot in **quadrature** |
+| Data | 50 bit/s | 250 symbols/s | 100 symbols/s (B-CNAV1) |
+| Pilot secondary code | – | 25 chips = 100 ms | 1800 chips = 18 s = one message frame |
+| Satellites | G01–G32 | E01–E36 | C19–C58 searched (BDS-3 MEO/IGSO) |
+
+**Weil codes.** A Legendre sequence L(k) of prime length N is 1 where k ≠ 0
+is a quadratic residue mod N. The Weil code W(k; w) = L(k) xor L((k + w) mod N)
+is cut to 10230 chips from the truncation point p on. Each satellite has its
+own w and p for data and pilot (N = 10243) and for the secondary code
+(N = 3607, 1800 chips). The 189 parameter pairs of ICD tables 5-2 to 5-4
+are in `gnsslab/resources/beidou_b1c_codes.txt`. The tests check every code
+against the first and last 24 chips printed in the ICD.
+
+**QMBOC.** The pilot is BOC(1,1) with 29/44 of the total power plus
+BOC(6,1) with 1/11. At 4 MS/s the BOC(6,1) part (6.138 MHz) lies outside the
+band, as the CBOC part of Galileo does. Both replicas are plain BOC(1,1).
+
+## Acquisition
+
+The search of stage 1 takes one code period as the coherent block and adds
+the powers of the pilot and data replicas, as for Galileo.
+
+| Parameter | Galileo | BeiDou |
+|---|---|---|
+| Block (coherent) | 4 ms | 10 ms |
+| Doppler step | 125 Hz | 50 Hz |
+| Default integration | 40 ms | 80 ms (8 blocks) |
+| Frequency offset | taken over from the GPS search | taken over from the GPS search |
+
+```bash
+gnsslab acq recording.bin --system beidou              # 80 ms
+gnsslab synth test.bin --count 5 --beidou 3            # synthetic GPS + BeiDou (file only)
+```
+
+## Tracking (step 2)
+
+`gnsslab/bdstracking.py` reuses the Galileo channel (pilot PLL over 20 ms,
+BOC DLL with 0.2 chip spacing, FLL during pull-in) with three changes:
+
+- **Secondary code.** 1800 alignments instead of 25. Trying each with
+  coherent sums, as for Galileo, lets one of the 1799 wrong ones win by
+  chance too often. The channel uses differential detection instead:
+  d_k = Re(p_k·p*_(k−1)) of neighbouring pilot prompts carries the product
+  of two neighbouring secondary chips and does not depend on the carrier
+  phase or a residual frequency error. Its correlation with the differential
+  code c_j·c_(j−1) shows the true alignment after 1.5 s at least twice as
+  strong as the best wrong one.
+- **Frame start.** One secondary code period is one 18 s message frame,
+  so the alignment also tells where each frame begins.
+- **Data in quadrature.** With the PLL holding the pilot on the real axis
+  the data lies in the imaginary part of the data prompt:
+  symbol = −sign(Q_data), logic 0 = +1.
+
+C/N0 is measured on the pilot and scaled to the whole in-band signal
+(pilot 29/44 against data 1/4).
+
+## B-CNAV1 message (step 3)
+
+`gnsslab/bcnav1.py`. One frame has 1800 symbols:
+
+| Part | Content | Coding |
+|---|---|---|
+| Subframe 1 (72 symbols) | PRN, seconds of hour (SOH, 18 s steps) | BCH(21,6) + BCH(51,8) |
+| Subframe 2 (1200 symbols) | week, hour of week, IODE/IODC, ephemeris, clock, TGD/ISC, CRC-24Q | 64-ary LDPC(200,100) |
+| Subframe 3 (528 symbols) | page 1–4: ionosphere, UTC, almanacs, EOP, BGTO; CRC-24Q | 64-ary LDPC(88,44) |
+
+Subframes 2 and 3 are interleaved in a 36 × 48 block (written by rows, two
+rows of subframe 2 and one of subframe 3 in turn, read by columns).
+
+- **Subframe 1.** Both BCH codes are short, so the decoder correlates the
+  72 soft symbols with all 64 and 256 code words and takes the best. That is
+  maximum-likelihood decoding: it corrects up to 3 and 11 symbol errors.
+- **LDPC.** The codes are systematic: the first half of the code word is the
+  message. The parity-check matrices of the ICD are stored in
+  `gnsslab/resources/beidou_bcnav1_ldpc.txt`. The receiver computes the
+  syndrome over GF(64) with p(x) = 1 + x + x⁶. If it is not zero, it tries
+  flipping up to three of the 12 least reliable bits. The CRC-24Q decides in
+  the end. The encoder (H2⁻¹·H1 by Gauss–Jordan over GF(64)) reproduces both
+  encoding examples of the ICD annex bit for bit, which checks the matrices
+  and the field arithmetic.
+- **Not decoded.** The ionospheric model BDGIM of page 1 (the GPS Klobuchar
+  model is used instead: same frequency), the almanacs, EOP and BDT–UTC.
+
+**Ephemeris.** 18 quasi-Keplerian parameters relative to a reference
+semi-major axis (MEO 27 906 100 m, IGSO 42 162 200 m), with its rate Ȧ and
+the rate of the mean motion difference Δṅ (ICD table 7-9). Each frame
+carries the complete ephemeris and clock, so one frame of 18 s is enough.
+IODE and the 8 low bits of IODC must match. Constants of BDCS/CGCS2000:
+μ = 3.986004418·10¹⁴ m³/s², Ω̇e = 7.2921150·10⁻⁵ rad/s. BDCS and WGS 84
+agree to a few centimetres.
+
+**Clock.** Δt_SV = a0 + a1·Δt + a2·Δt² + Δt_r − TGD_B1Cp. a0 refers to the
+B3I signal; the pseudorange comes from the pilot (B1C_p), hence TGD_B1Cp.
+
+## Common position (step 4)
+
+**Time scales.** BDT started on 1 January 2006 (GPS week 1356) and has no
+leap seconds, so BDT = GPS time − 14 s. Page 3 of subframe 3 broadcasts the
+remaining offset BDT − GPS (BGTO, a few nanoseconds). The receiver moves
+every BeiDou time mark into GPS time: t_GPS = t_BDT + 14 s − BGTO. Orbits and
+clocks are evaluated in BDT. No additional unknown is estimated for BeiDou
+(Galileo gets one with enough satellites, see stage 6B).
+
+**Satellite ids.** C01–C63 get the id 400 + PRN (Galileo 100 + PRN, SBAS
+200 + PRN).
+
+```bash
+gnsslab nav recording.bin --system beidou    # frames, ephemeris, BGTO
+gnsslab pos recording.bin --system all       # GPS + Galileo + BeiDou
+```
+
+`--system both` stays GPS + Galileo, `--system all` adds BeiDou.
+
+## First real recording (11 December 2026, 4 min, window)
+
+- **Acquisition.** C22, C30 and C36 were found at 34–36 dB-Hz, with a
+  peak-to-side-peak ratio of 5.6 to 9.2, using the GPS frequency offset.
+- **Tracking.** All three were in PLL after 1.75 s, at 37–39 dB-Hz and
+  with 100 % lock over 60 s.
+- **Subframe 1.** All frames decoded without a single symbol error. PRN
+  field 22/30/36 and SOH 1296 s, then 1314 s (+18 s). This confirms frame
+  start, data polarity and the BCH codes.
+- **Subframes 2 and 3.** All CRCs were valid. Ephemerides of all three were
+  complete after one frame: MEO, i0 54–57°, BDT week 1092 (= GPS week 2448).
+  BGTO for GPS: −4.6 ns.
+- **Position** over 60 s (`gnsslab pos`, spread = standard deviation of
+  the epochs):
+
+| | GPS | GPS + Galileo | GPS + Galileo + BeiDou |
+|---|---|---|---|
+| Satellites | 4 | 8 | 11 |
+| PDOP | 9.6 | 4.9 | 3.0 |
+| Spread east / north / up | 24.0 / 10.3 / 12.3 m | 4.0 / 5.0 / 4.1 m | 7.5 / 3.0 / 3.4 m |
+| BeiDou residuals | – | – | +1.0 … +3.6 m |
+
+BeiDou lowers the PDOP from 4.9 to 3.0, but the spread does not shrink
+everywhere: east it grows from 4.0 to 7.5 m. Two of the three BeiDou
+satellites stood low (C22 at 12°, C30 at 15° elevation) and are noisier.
+One minute at one window is too little to judge this; a recording with a
+free sky is still to come.
+
+The Doppler check of all eleven satellites gives the same receiver offset
+(−528 Hz ± 0.5 Hz). The BeiDou orbits and the time scale are thus correct.
+
+## Open
+
+- Live operation (`gnsslab live`) and the user interface do not handle
+  BeiDou yet (step 5).
+- BDGIM ionosphere, almanacs, UTC and EOP of subframe 3.
+- An inter-system bias for BeiDou, as for Galileo, once more satellites
+  are visible.
+- B1I (BeiDou-2 and the BDS-3 GEOs) is on another frequency (1561.098 MHz)
+  and outside the HackRF's band at the GPS centre frequency and 4 MS/s.

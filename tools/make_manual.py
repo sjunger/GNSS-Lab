@@ -480,6 +480,7 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
         [c("stage6_accuracy.md"), "Kalman filter, carrier smoothing, velocity"],
         [c("stage6_galileo.md"), "Galileo E1, I/NAV, OSNMA"],
         [c("stage6_sbas.md"), "EGNOS / SBAS"],
+        [c("stage7_beidou.md"), "BeiDou B1C, B-CNAV1"],
         [c("sbas_message_types.md"), "SBAS message types: fields, EGNOS values"],
         [c("references.md"), "references: standards, literature, software"],
     ], [35, 65]))

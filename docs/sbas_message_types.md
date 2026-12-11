@@ -299,6 +299,24 @@ sent by EGNOS, not implemented.
 
 Filler without content.
 
+## Open points
+
+Two details could not be checked against any freely available source. Both
+are in ICAO Annex 10 Volume I, Appendix B and in RTCA DO-229, which are sold
+by ICAO and RTCA and were not used. Sources searched without result: the
+draft ICAO SBAS authentication SARPs (icao.int), an ICAO proposal for
+amendment of Annex 10 on DFMC SBAS (icao.int), the Wireshark SBAS dissector,
+the gAGE/UPC SBAS slides, the Stanford SBAS chapter, Navipedia.
+
+| Point | What is assumed | Effect for EGNOS |
+|---|---|---|
+| Type 7: I_fc for AI 1–13 (table B-95) | 120, 102, 90, 90, 78, 66, 54, 42, 30, 30, 18, 18, 18 s, from memory of DO-229 table A-8. Confirmed: AI 0 → 120 s, AI 15 → 12 s, and the meaning of I_fc. | None: EGNOS sends AI 15 for every satellite. Another SBAS with other AI values would get possibly wrong fast correction time-outs and ε_rrc. |
+| Type 27: corners of a triangle | Coordinates 1 and 2 are corners; the third is (lat1, lon2) or (lat2, lon1). Where the two differ, the larger δUDRE is used. | None: EGNOS sends one quadrangle only. A triangle would at worst give a δUDRE that is too large, never too small. |
+
+To close them: check against the tables in a licensed copy of Annex 10 or
+DO-229, or decode an SBAS that uses other AI values or triangles
+(WAAS, GAGAN and MSAS use type 28, not 27).
+
 ## Sources
 
 The complete list for the whole project is in [references.md](references.md).

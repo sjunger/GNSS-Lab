@@ -94,6 +94,8 @@ and time of week. In the recording they match the reception time exactly,
 which confirms the field layout (see [sbas_message_types.md](sbas_message_types.md)).
 
 Not done: the covariance term of type 28 (EGNOS does not send type 28).
+Not checked against a source: I_fc for AI 1–13 and the corners of a type 27
+triangle; see [Open points](sbas_message_types.md#open-points).
 
 ## Service regions (type 27, δUDRE)
 

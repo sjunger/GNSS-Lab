@@ -18,9 +18,9 @@ Every second one message of 250 bits: 8-bit preamble, 6-bit message type,
 consecutive messages are 0x53, 0x9A, 0xC6.
 
 Decoded here (RTCA DO-229): type 0 (do not use), 1 (PRN mask), 2–5 (fast
-corrections), 24 (long-term half), 25 (long-term corrections), 63 (null);
-other types are counted. The ionospheric grid (types 18/26) is counted but
-not applied: the GPS broadcast model (Klobuchar) stays in use.
+corrections), 7 and 10 (degradation), 9 (GEO navigation), 18/26
+(ionospheric grid), 24/25 (long-term corrections), 27 (service regions,
+δUDRE), 63 (null); other types are counted.
 
 Corrections (applied in the position, stage 4)
 ----------------------------------------------
@@ -448,6 +448,43 @@ def degradation_parameters(data: np.ndarray) -> dict:
             "rss_iono": bool(data[123]), "c_covariance": v(124, 131) * 0.1}
 
 
+# δUDRE factor per indicator 0–15 (type 27)
+DELTA_UDRE = (1.0, 1.1, 1.25, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 20.0, 30.0, 40.0,
+              50.0, 100.0)
+SERVICE_TIMEOUT_S = 86400.0
+
+
+def service_message(data: np.ndarray) -> dict:
+    """Type 27: one message of a service message set (DO-229 A.4.4.13).
+    Regions are given by two corners; a quadrangle has the corners
+    (lat1, lon1), (lat1, lon2), (lat2, lon1), (lat2, lon2)."""
+    v = lambda a, b: _value(data[a:b])
+    out = {"iods": v(0, 3), "count": v(3, 6) + 1, "number": v(6, 9) + 1,
+           "priority": v(12, 14), "inside": DELTA_UDRE[v(14, 18)],
+           "outside": DELTA_UDRE[v(18, 22)], "regions": []}
+    for r in range(min(v(9, 12), 5)):
+        o = 22 + 35 * r
+        out["regions"].append({"lat1": _signed(data[o:o + 8]), "lon1": _signed(data[o + 8:o + 17]),
+                               "lat2": _signed(data[o + 17:o + 25]),
+                               "lon2": _signed(data[o + 25:o + 34]),
+                               "shape": "quadrangle" if data[o + 34] else "triangle"})
+    return out
+
+
+def in_region(reg: dict, lat: float, lon: float) -> bool:
+    """Is (lat, lon) [°] inside a type 27 region or on its border? A triangle
+    is taken as the half of the quadrangle with the corners (lat1, lon1),
+    (lat1, lon2), (lat2, lon1) (assumption, see docs/stage6_sbas.md)."""
+    la1, lo1, la2, lo2 = reg["lat1"], reg["lon1"], reg["lat2"], reg["lon2"]
+    if not (min(la1, la2) <= lat <= max(la1, la2) and min(lo1, lo2) <= lon <= max(lo1, lo2)):
+        return False
+    if reg["shape"] == "quadrangle" or la1 == la2 or lo1 == lo2:
+        return True
+    # the triangle: from corner (lat1, lon1) along both edges, the share used
+    # of each edge adds up to at most 1
+    return (lat - la1) / (la2 - la1) + (lon - lo1) / (lo2 - lo1) <= 1.0 + 1e-9
+
+
 def pierce_point(lat: float, lon: float, az: float, el: float) -> Tuple[float, float, float]:
     """Ionospheric pierce point (lat, lon [°]) at 350 km and obliquity F_pp."""
     import math
@@ -562,6 +599,7 @@ class _Source:
         self.t_lat = 0.0                                # system latency [s] (type 7)
         self.deg10: Optional[dict] = None               # degradation parameters (type 10)
         self.geo: List[dict] = []                       # own navigation (type 9), newest last
+        self.service: Dict[int, dict] = {}              # message number → type 27 (one IODS)
 
     def add(self, mt: int, d: np.ndarray, t: float) -> None:
         if mt == 0:
@@ -579,6 +617,11 @@ class _Source:
                 self.geo = (self.geo + [nav])[-8:]
         elif mt == 10:
             self.deg10 = dict(degradation_parameters(d), t=t)
+        elif mt == 27:
+            m = service_message(d)
+            if any(o["iods"] != m["iods"] for o in self.service.values()):
+                self.service = {}                       # new set: the old one is void
+            self.service[m["number"]] = dict(m, t=t)
         elif mt == 18:
             band, iodi, pts = igp_mask(d)
             self.igp_masks[band] = (iodi, pts)
@@ -625,6 +668,28 @@ class _Source:
 
     def test_mode(self, t: float) -> bool:
         return self.last_mt0 is not None and abs(t - self.last_mt0) <= 60
+
+    def service_set(self, t: float) -> Optional[List[dict]]:
+        """The complete, current type 27 set, or None."""
+        msgs = [m for m in self.service.values() if abs(t - m["t"]) <= SERVICE_TIMEOUT_S]
+        if not msgs or len(msgs) != msgs[0]["count"] or \
+                {m["number"] for m in msgs} != set(range(1, msgs[0]["count"] + 1)):
+            return None
+        return msgs
+
+    def delta_udre(self, lat: float, lon: float, t: float) -> Optional[float]:
+        """δUDRE at the user position (DO-229 A.4.4.13): of the regions that
+        contain it, the one with the highest priority code (then the smallest
+        factor); outside all regions the outside factor of the messages with
+        the highest priority. None without a complete type 27 set."""
+        msgs = self.service_set(t)
+        if msgs is None:
+            return None
+        inside = [(-m["priority"], m["inside"]) for m in msgs
+                  for r in m["regions"] if in_region(r, lat, lon)]
+        if inside:
+            return min(inside)[1]
+        return min((-m["priority"], m["outside"]) for m in msgs)[1]
 
     def iono(self, lat: float, lon: float, az: float, el: float, t: float
              ) -> Optional[Tuple[float, float]]:
@@ -694,8 +759,10 @@ class Corrections:
     def usable(self, t: float) -> bool:
         return any(s.mask and (self.use_test or not s.test_mode(t)) for s in self.src.values())
 
-    def for_sat(self, prn: int, t: float, iode: Optional[int]) -> Optional[dict]:
-        """{"prc": m, "dpos": (dx, dy, dz) m, "dclock": s, …} or None."""
+    def for_sat(self, prn: int, t: float, iode: Optional[int],
+                user: Optional[Tuple[float, float]] = None) -> Optional[dict]:
+        """{"prc": m, "dpos": (dx, dy, dz) m, "dclock": s, …} or None.
+        user = (lat, lon) [°]: σ_UDRE is scaled by δUDRE of type 27 there."""
         best = None
         for sid, s in self.src.items():
             if not s.mask or (s.test_mode(t) and not self.use_test):
@@ -743,6 +810,10 @@ class Corrections:
             if t - f["t"] > 12.0 or (out["long_term"] and t - lt["t"] > 240.0):
                 eps_er = d10["c_er"]
         s_udre = math.sqrt(SIGMA2_UDRE[f["udrei"]]) if f["udrei"] < len(SIGMA2_UDRE) else 1e3
+        dudre = s.delta_udre(user[0], user[1], t) if user is not None else None
+        if dudre is not None:
+            s_udre *= dudre
+        out["delta_udre"] = dudre
         terms = (out["eps_fc"], eps_ltc, eps_er)
         if d10 is not None and d10["rss_udre"]:
             out["sigma2_flt"] = s_udre ** 2 + sum(e * e for e in terms)
@@ -778,6 +849,15 @@ class Corrections:
             if r is not None:
                 return r
         return None
+
+    def service_regions(self, t: float) -> Dict[int, List[dict]]:
+        """Complete type 27 sets per SBAS satellite."""
+        out = {}
+        for sid, s in sorted(self.src.items()):
+            msgs = s.service_set(t)
+            if msgs is not None:
+                out[sid] = sorted(msgs, key=lambda m: m["number"])
+        return out
 
     def grid_points(self, t: float) -> int:
         return max((sum(abs(t - v[2]) <= IONO_TIMEOUT_S for v in s.grid.values())
@@ -1033,8 +1113,12 @@ class LiveSbas:
                           "messages": ch.messages, "status": status})
         corrected = sorted(p for p in self.corr.fast
                            if t is not None and self.corr.for_sat(p, t, None) is not None)
+        summary = self.corr.summary()
+        if not self.corr.counts and self.waiting:
+            summary = (f"{len(self.waiting)} SBAS messages received, not used yet: "
+                       "GPS time unknown (no position fix)")
         return {"channels": chans, "corrected": corrected, "lost": dict(self.lost),
-                "summary": self.corr.summary()}
+                "summary": summary}
 
 
 # ---------------------------------------------------------------------------
@@ -1121,13 +1205,14 @@ def protection_for_solution(sol, corr: "Corrections", channels, iono: dict,
     t = sol.t_gps
     cn0 = {k.prn: k.cn0_at(sample if sample is not None else sol.sample) for k in channels}
     ephs = {k.prn: k.eph for k in channels}
-    sats, left, grid_used = [], [], []
+    sats, left, grid_used, dudre = [], [], [], set()
     for prn in sol.sats:
         if po.is_galileo(prn) or prn not in sol.az_el:
             left.append(prn)
             continue
         eph = ephs.get(prn, {})
-        c = corr.for_sat(eph.get("prn", prn) if po.is_sbas(prn) else prn, t, eph.get("iode"))
+        c = corr.for_sat(eph.get("prn", prn) if po.is_sbas(prn) else prn, t, eph.get("iode"),
+                         (lat, lon))
         if c is None:
             left.append(prn)
             continue
@@ -1136,16 +1221,18 @@ def protection_for_solution(sol, corr: "Corrections", channels, iono: dict,
         g = corr.iono(lat, lon, az, el, t)
         sats.append({"prn": prn, "az": az, "el": el, "udrei": c["udrei"], "iono_m": iono_m,
                      "iono_var": None if g is None else g[1], "eps_fc": c.get("eps_fc", 0.0),
-                     "sigma2_flt": c.get("sigma2_flt"),
+                     "sigma2_flt": c.get("sigma2_flt"), "delta_udre": c.get("delta_udre"),
                      "cn0": cn0.get(prn)})
         if g is not None:
             grid_used.append(prn)
+        dudre.add(c.get("delta_udre"))
     pl = protection_levels(sats, lat)
     if pl is None:
         return {"available": False, "left_out": left,
                 "reason": f"only {len(sats)} GPS satellites with EGNOS corrections"
                 if len(sats) < 4 else "geometry"}
-    return dict(pl, available=True, left_out=left, grid=grid_used)
+    return dict(pl, available=True, left_out=left, grid=grid_used,
+                delta_udre=sorted(dudre, key=lambda v: -1 if v is None else v))
 
 
 def geo_state(eph: dict, t: float) -> Tuple[np.ndarray, float]:
@@ -1233,6 +1320,18 @@ def geo_channels(tracks, chans: Sequence[SbasChannel], gps_channels, ura_15: boo
     return out, notes
 
 
+def grid_note(pl: dict) -> str:
+    """Why the protection levels may be large: ionosphere from the EGNOS grid
+    for none or only some of the satellites (the grid needs 2–5 minutes after
+    the start until EGNOS has sent all bands)."""
+    n, g = len(pl.get("sats", [])), len(pl.get("grid", []))
+    if not n or g >= n:
+        return ""
+    if g == 0:
+        return "ionosphere: no EGNOS grid yet, Klobuchar"
+    return f"ionosphere: EGNOS grid for {g} of {n} satellites"
+
+
 def integrity_summary(solutions) -> Optional[dict]:
     """Protection levels over a run: availability, median and maximum HPL/VPL,
     and how often the deviation from the mean position exceeded them (the
@@ -1263,5 +1362,7 @@ def integrity_summary(solutions) -> Optional[dict]:
                left_out=sorted({p for s in ok for p in s.integrity["left_out"]}),
                grid_share=float(np.mean([len(s.integrity.get("grid", [])) /
                                          max(len(s.integrity["sats"]), 1) for s in ok])),
-               sigma=ok[len(ok) // 2].integrity["sigma"])
+               sigma=ok[len(ok) // 2].integrity["sigma"],
+               delta_udre=sorted({v for s in ok for v in s.integrity.get("delta_udre", [])},
+                                 key=lambda v: -1 if v is None else v))
     return out

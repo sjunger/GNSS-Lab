@@ -713,6 +713,13 @@ def cmd_sbas(args):
             print(f"  {m.sample / fs:8.1f} s  S{m.prn}  type {m.mt:2d}  "
                   f"{sbas.NAMES.get(m.mt, '')}")
     print("\n" + state.summary())
+    t_end = max((m.sample / fs for c in chans for m in c.messages), default=0.0)
+    for sid, msgs in state.service_regions(t_end).items():
+        for m in msgs:
+            regs = "; ".join(f"{r['shape']} {r['lat1']}°…{r['lat2']}° N, {r['lon1']}°…{r['lon2']}° E"
+                             for r in m["regions"]) or "no regions"
+            print(f"S{sid} service message {m['number']}/{m['count']} (IODS {m['iods']}, priority "
+                  f"{m['priority']}): δUDRE inside {m['inside']:g}, outside {m['outside']:g} – {regs}")
     if state.mask:
         prns = max(state.mask.items())[1]
         print("PRN mask: " + ", ".join(map(str, prns)))
@@ -760,6 +767,10 @@ def _integrity_report(sols) -> None:
           f"VPL median {z['vpl_median']:.1f} m (max {z['vpl_max']:.1f})")
     print(f"  deviation from the mean position above HPL in {z['exceed_h']}, above VPL in "
           f"{z['exceed_v']} epochs")
+    d = z.get("delta_udre", [])
+    if d:
+        print("  δUDRE (type 27): " + ", ".join("no complete set" if v is None else f"{v:g}"
+                                                for v in d))
     if z["left_out"]:
         print("  not covered (no EGNOS correction): "
               + ", ".join(po.sat_label(p) for p in z["left_out"]))
@@ -912,6 +923,7 @@ def _velocity_text(v: dict, indent: str = "") -> str:
 
 
 def _live_line(z: dict) -> str:
+    from . import sbas
     def _n(k):
         return k["name"] if k.get("system") == "galileo" else str(k["prn"])
     chans = " ".join(f"{_n(k)}{'*' if k['used'] else ''}"
@@ -933,7 +945,9 @@ def _live_line(z: dict) -> str:
             parts.append(f"{s['speed']:.1f} m/s")
         pl = s.get("integrity")
         if pl and pl.get("available"):
-            parts.append(f"HPL {pl['hpl']:.0f} m VPL {pl['vpl']:.0f} m")
+            note = sbas.grid_note(pl)
+            parts.append(f"HPL {pl['hpl']:.0f} m VPL {pl['vpl']:.0f} m"
+                         + (f" ({note})" if note else ""))
         if s["age_s"] > 5:
             parts.append(f"STALE ({s['age_s']:.0f} s ago) – {z['note']}")
     elif z["note"]:

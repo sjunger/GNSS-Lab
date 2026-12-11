@@ -403,3 +403,62 @@ def test_geo_channel_time_mark():
     assert s == m.sample and tow == 300600.0
     ch = sbas.geo_channel(136, T, s, tow, _geo_eph())
     assert ch.prn == 336 and ch.t_sv(T.data["sample"][2500]) == pytest.approx(300600.5)
+
+
+def service_msg(iods, count, number, priority, inside, outside, regions):
+    """Type 27 data: regions as (lat1, lon1, lat2, lon2, quadrangle)."""
+    d = bits_of(iods, 3) + bits_of(count - 1, 3) + bits_of(number - 1, 3) + \
+        bits_of(len(regions), 3) + bits_of(priority, 2) + bits_of(inside, 4) + bits_of(outside, 4)
+    for la1, lo1, la2, lo2, quad in regions:
+        d += bits_of(la1 & 0xFF, 8) + bits_of(lo1 & 0x1FF, 9) + bits_of(la2 & 0xFF, 8) + \
+            bits_of(lo2 & 0x1FF, 9) + [1 if quad else 0]
+    return d + [0] * (212 - len(d))
+
+
+def test_service_message_type_27():
+    """Type 27: fields, regions, priority and the complete set."""
+    d = service_msg(3, 2, 1, 1, 2, 7, [(30, -20, 70, 40, True), (-10, -30, 10, 10, False)])
+    m = sbas.service_message(np.array(d, dtype=np.uint8))
+    assert (m["iods"], m["count"], m["number"], m["priority"]) == (3, 2, 1, 1)
+    assert m["inside"] == 1.25 and m["outside"] == 5.0
+    assert m["regions"][0] == {"lat1": 30, "lon1": -20, "lat2": 70, "lon2": 40,
+                               "shape": "quadrangle"}
+    assert m["regions"][1]["shape"] == "triangle" and m["regions"][1]["lon1"] == -30
+    quad, tri = m["regions"]
+    assert sbas.in_region(quad, 51.2, 6.8) and sbas.in_region(quad, 30, 40)
+    assert not sbas.in_region(quad, 29.9, 6.8)
+    assert sbas.in_region(tri, -9, -29) and not sbas.in_region(tri, 9, 9)
+
+    c = sbas.Corrections()
+    for t, m in enumerate([mask_msg([2, 5, 7]), fast_msg([1.5, -2.25, 0.5])]):
+        c.add(sbas.Message(prn=136, symbol=0, sample=0.0, bits=m, mt=sbas._value(m[8:14]),
+                           crc_ok=True), 100.0 + t)
+    s_udre = np.sqrt(sbas.SIGMA2_UDRE[5])
+    c.add(_msg(27, d, prn=136), 101.2)
+    k = c.for_sat(2, 102.0, None, (51.2, 6.8))
+    assert k["delta_udre"] is None                              # message 2 of 2 missing
+    # message 2: Europe again with priority 2 and δUDRE 1.1, outside 3
+    c.add(_msg(27, service_msg(3, 2, 2, 2, 1, 5, [(40, 0, 60, 20, True)]), prn=136), 101.3)
+    k = c.for_sat(2, 102.0, None, (51.2, 6.8))
+    assert k["delta_udre"] == 1.1                               # highest priority wins
+    assert abs(np.sqrt(k["sigma2_flt"]) - (1.1 * s_udre + k["eps_fc"])) < 1e-9
+    assert c.for_sat(2, 102.0, None, (35.0, -10.0))["delta_udre"] == 1.25
+    assert c.for_sat(2, 102.0, None, (-50.0, 100.0))["delta_udre"] == 3.0   # outside, prio 2
+    assert c.for_sat(2, 102.0, None)["delta_udre"] is None                 # no position
+    # a new IODS voids the old set
+    c.add(_msg(27, service_msg(4, 2, 1, 1, 2, 7, []), prn=136), 101.4)
+    assert c.for_sat(2, 102.0, None, (51.2, 6.8))["delta_udre"] is None
+
+
+def test_live_summary_without_gps_time():
+    """Messages held back for want of GPS time are reported as such."""
+    lv = sbas.LiveSbas(4e6, None)
+    lv.waiting = [_msg(2, [0] * 212)] * 3
+    lv.feed(lambda sample: None)
+    assert "GPS time unknown" in lv.state(None)["summary"]
+
+
+def test_grid_note():
+    assert sbas.grid_note({"sats": [1, 2, 3], "grid": []}) == "ionosphere: no EGNOS grid yet, Klobuchar"
+    assert "2 of 3" in sbas.grid_note({"sats": [1, 2, 3], "grid": [1, 2]})
+    assert sbas.grid_note({"sats": [1, 2], "grid": [1, 2]}) == ""

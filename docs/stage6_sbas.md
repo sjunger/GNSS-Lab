@@ -58,7 +58,8 @@ fast correction from a satellite that is not in test mode is used.
 | 7 | system latency, degradation factor AI per satellite | ε_fc in the error budget |
 | 10 | degradation parameters | ε_ltc, ε_er, ε_iono and the RSS flags in the error budget |
 | 9 | GEO position, velocity, acceleration, clock, URA | SBAS satellite as ranging source (`--sbas-ranging`) |
-| others | time, almanac, service region | counted |
+| 27 | service message: regions, priority, δUDRE inside/outside | σ_UDRE × δUDRE at the user position |
+| others | time, almanac | counted |
 
 Not done:
 - ε_rrc: no range-rate correction is applied, so its degradation term is
@@ -66,8 +67,32 @@ Not done:
   B_rrc = 0. Its fast corrections change in steps of 0.125 m, and only in
   about 5 % of the 4-s updates. A rate taken from two messages would be
   mostly quantisation noise (0 or ±3 cm/s).
-- δUDRE (types 27/28) and the covariance term of type 28.
+- The covariance term of type 28 (EGNOS does not send type 28).
 - The offset between SBAS network time and GPS time (type 12).
+
+## Service regions (type 27, δUDRE)
+
+A set of 1–8 type 27 messages with the same IODS describes regions, each
+by two corners (latitude 8 bits, longitude 9 bits, in degrees) and a shape
+bit (quadrangle or triangle), and per message a priority code and two
+δUDRE indicators (inside, outside). The indicator maps to a factor
+1, 1.1, 1.25, 1.5, 2, 3, 4, 5, 6, 8, 10, 20, 30, 40, 50, 100.
+
+- Only a complete set counts (all message numbers 1…N with one IODS); a
+  new IODS voids the old set. Timeout: 86 400 s.
+- Of the regions that contain the user, the one with the highest priority
+  wins, then the smallest factor. Outside all regions: the outside factor of
+  the messages with the highest priority.
+- σ_UDRE is multiplied by δUDRE before the degradation terms are added.
+- A quadrangle has the corners (lat1, lon1), (lat1, lon2), (lat2, lon1),
+  (lat2, lon2). For a triangle the program assumes the half of this
+  rectangle with the corners (lat1, lon1), (lat1, lon2), (lat2, lon1); the
+  exact rule could not be checked. EGNOS sends quadrangles only (see below).
+
+Received on 11 December 2026 from S121 and S136: one message (1 of 1,
+IODS 0, priority 0) with one quadrangle 20°…72° N, 40° W…40° E; δUDRE
+inside 1, outside 100. That is the EGNOS service area: inside nothing
+changes, outside the corrections are practically useless for integrity.
 
 ## Ionospheric grid
 
@@ -288,5 +313,31 @@ Live replay, 863 epochs, on average 5.7 GPS satellites, PDOP 5.4 (median):
   82 % of the satellites; HPL median 46 m, VPL median 85 m. The deviation
   from the mean position never exceeded them. The maxima (HPL 323 m,
   VPL 761 m) are right after the first fix (PDOP 18). For the first
-  three minutes HPL stays near 150 m, probably while the ionospheric grid
-  is still incomplete; after that 40–55 m.
+  three minutes HPL stays near 150 m while the ionospheric grid is still
+  incomplete (see below); after that 40–55 m.
+
+Build-up of the ionospheric grid after the start (third recording, 11
+December 2026; pierce points for 12 azimuths × 3 elevations at 51.2° N
+6.8° E):
+
+| time after start | grid points | pierce points covered |
+|---|---|---|
+| 0–110 s | 0 | 0 of 36 |
+| 120 s | 14 | 5 of 36 |
+| 150 s | 63 | 27 of 36 |
+| 240 s | 93 | 28 of 36 |
+| 270 s | 132 | 36 of 36 |
+
+EGNOS sends the IGP masks (type 18) band by band, and the delays (type 26)
+only count once the mask of their band is known. For the first 2 minutes
+the ionosphere therefore comes from Klobuchar with its large σ, and the
+protection levels are larger (second recording: HPL about 150 m for
+the first three minutes, then 40–55 m). The live status line and
+the user interface now say so ("ionosphere: no EGNOS grid yet, Klobuchar"
+or "EGNOS grid for 3 of 6 satellites").
+
+In this recording only 1–3 GPS satellites could be tracked at the window,
+so there was no position fix and no GPS time. The EGNOS messages were
+received (S121, S136, S148 found 60 s after the start) but held back; the
+summary now says "not used yet: GPS time unknown" instead of "no SBAS
+messages".

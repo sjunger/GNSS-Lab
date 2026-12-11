@@ -43,6 +43,7 @@ from . import hackrf
 from . import estimation as es
 from . import live
 from . import position as po
+from . import sbas
 from .tracking import MODE_PLL, TrackParams, load, save, starts_from_acq, track_all
 
 RESOURCES = Path(__file__).parent / "resources"
@@ -2012,7 +2013,8 @@ class LiveTab(QtWidgets.QWidget):
                 lines.append(f"EGNOS protection levels: <b>HPL {pl['hpl']:.0f} m</b>, "
                              f"<b>VPL {pl['vpl']:.0f} m</b> ({len(pl['sats'])} GPS satellites"
                              + (f"; not covered: {', '.join(po.sat_label(p) for p in pl['left_out'])}"
-                                if pl["left_out"] else "") + ")")
+                                if pl["left_out"] else "")
+                             + (f"; {sbas.grid_note(pl)}" if sbas.grid_note(pl) else "") + ")")
             elif pl:
                 lines.append(f"EGNOS protection levels: not available – {pl.get('reason', '')}")
         self.text.setText("<br>".join(x for x in lines if x))

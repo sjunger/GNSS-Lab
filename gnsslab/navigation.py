@@ -124,6 +124,21 @@ FIELDS_IONO_UTC: _F = {
     "dt_lsf":      ([(10, 1, 8)], True, 1, False, "s"),
 }
 SV_ID_IONO = 56
+# Almanac – subframe 5 pages 1–24 (SV 1–24), subframe 4 pages 2–5, 7–10 (SV 25–32);
+# IS-GPS-200 table 20-VI. δi relative to 0.30 semicircles.
+FIELDS_ALMANAC: _F = {
+    "e":           ([(3, 9, 16)], False, 2.0 ** -21, False, ""),
+    "toa":         ([(4, 1, 8)], False, 2.0 ** 12, False, "s"),
+    "delta_i":     ([(4, 9, 16)], True, 2.0 ** -19, True, "rad"),
+    "omega_dot":   ([(5, 1, 16)], True, 2.0 ** -38, True, "rad/s"),
+    "health":      ([(5, 17, 8)], False, 1, False, ""),
+    "sqrt_a":      ([(6, 1, 24)], False, 2.0 ** -11, False, "√m"),
+    "omega0":      ([(7, 1, 24)], True, 2.0 ** -23, True, "rad"),
+    "omega":       ([(8, 1, 24)], True, 2.0 ** -23, True, "rad"),
+    "m0":          ([(9, 1, 24)], True, 2.0 ** -23, True, "rad"),
+    "af0":         ([(10, 1, 8), (10, 20, 3)], True, 2.0 ** -20, False, "s"),
+    "af1":         ([(10, 9, 11)], True, 2.0 ** -38, False, "s/s"),
+}
 FIELDS_SF = {1: FIELDS_SF1, 2: FIELDS_SF2, 3: FIELDS_SF3}
 
 # Bit lists of the parity equations (IS-GPS-200, table 20-XIV), d1…d24
@@ -349,6 +364,8 @@ def _decode_at(x: np.ndarray, p: int, prn: int, inverted: bool, stream: BitStrea
         sf.fields = read_fields(data, FIELDS_PAGE, par)
         if sf_id == 4 and sf.fields.get("sv_id") == SV_ID_IONO:
             sf.fields.update(read_fields(data, FIELDS_IONO_UTC, par))
+        elif sf.fields.get("data_id") == 1 and 1 <= sf.fields.get("sv_id", 0) <= 32:
+            sf.fields.update(read_fields(data, FIELDS_ALMANAC, par))
     return sf
 
 
@@ -466,6 +483,7 @@ class NavChannel:
     iono_utc: Optional[dict] = None
     week: Optional[int] = None
     note: str = ""
+    almanac: Dict[int, dict] = field(default_factory=dict)   # SV → almanac (common form)
 
     @property
     def parity_errors(self) -> int:
@@ -494,6 +512,7 @@ class NavChannel:
             "time_mark": self.time_mark(),
             "ephemeris": self.ephemeris,
             "iono_utc": self.iono_utc,
+            "almanac": self.almanac,
             "note": self.note,
         }
 
@@ -527,9 +546,14 @@ def decode_channel(tr, reference: Optional[float] = None) -> NavChannel:
     k.ephemeris = assemble_ephemeris(sfs)
     if k.ephemeris is not None:
         k.ephemeris["week"] = k.week
+    from .almanac import from_gps, resolve_week
     for s in sfs:
         if s.ok and s.id == 4 and "dt_lsf" in s.fields:
             k.iono_utc = {key: v for key, v in s.fields.items() if key in FIELDS_IONO_UTC}
+        if s.ok and s.id in (4, 5) and "sqrt_a" in s.fields:
+            a = from_gps(s.fields["sv_id"], s.fields)
+            if a is not None and k.week is not None:     # week: nearest to the reception
+                k.almanac[a["prn"]] = resolve_week(a, k.week * WEEK_S + s.tow_s)
     if stream.soft.size == 0:
         k.note = "no bits (no PLL mode or no bit boundary)"
     elif not sfs:
@@ -608,6 +632,19 @@ def example_ephemeris(prn: int, toe: float, week: int) -> dict:
     }
 
 
+def example_almanac(sv: int, toe: float, week: int) -> dict:
+    """Almanac page values (FIELDS_ALMANAC) that match example_ephemeris(sv):
+    the orbit at t_oa = t_oe rounded down to 4096 s."""
+    e = example_ephemeris(sv, toe, week)
+    toa = int(toe) // 4096 * 4096
+    n = math.sqrt(MU / e["sqrt_a"] ** 6) + e["delta_n"]
+    m0 = (e["m0"] - n * (toe - toa) + math.pi) % (2 * math.pi) - math.pi
+    return {"data_id": 1, "sv_id": sv, "e": e["e"], "toa": toa,
+            "delta_i": e["i0"] - 0.30 * math.pi, "omega_dot": e["omega_dot"], "health": 0,
+            "sqrt_a": e["sqrt_a"], "omega0": e["omega0"], "omega": e["omega"], "m0": m0,
+            "af0": e["af0"], "af1": e["af1"]}
+
+
 EXAMPLE_IONO_UTC = {
     "alpha0": 1.0244548320770e-08, "alpha1": 1.4901161193848e-08,
     "alpha2": -5.9604644775391e-08, "alpha3": -5.9604644775391e-08,
@@ -637,6 +674,8 @@ def encode_subframe(sf_id: int, tow_count: int, values: dict, d29s: int = 0, d30
         write_fields(data, values, FIELDS_PAGE)
         if sf_id == 4 and values.get("sv_id") == SV_ID_IONO:
             write_fields(data, values, FIELDS_IONO_UTC)
+        elif "sqrt_a" in values:
+            write_fields(data, values, FIELDS_ALMANAC)
     bits = []
     for w in range(WORDS):
         word = encode_word(data[w], d29s, d30s, solve_t=w in (1, 9))
@@ -651,7 +690,8 @@ def encode_message(prn: int, tow_start_s: float, n_bits: int, week: int,
     (multiple of 20 ms).
 
     Subframe 4 always carries page 18 (ionosphere/UTC) for simplicity,
-    subframe 5 an almanac page with random content. (Important for tracking:
+    subframe 5 an almanac page of example_almanac, the rest filled with random
+    bits. (Important for tracking:
     long runs of zeros without bit changes make bit synchronisation harder.)
     """
     first_sf = int(math.floor(tow_start_s / SUBFRAME_S))
@@ -666,7 +706,8 @@ def encode_message(prn: int, tow_start_s: float, n_bits: int, week: int,
         sf_no = first_sf + j
         sf_id = sf_no % 5 + 1
         values = eph if sf_id <= 3 else (iono if sf_id == 4 else
-                                         {"data_id": 1, "sv_id": sf_no // 5 % 24 + 1})
+                                         example_almanac(sf_no // 5 % 24 + 1,
+                                                         toe_for(tow_start_s), week))
         fill = np.random.default_rng([prn, sf_no]).integers(0, 2, (WORDS, 24)).astype(np.uint8)
         fill[:2] = 0
         b = encode_subframe(sf_id, (sf_no + 1) % 100800, values, d29s, d30s, filler=fill)

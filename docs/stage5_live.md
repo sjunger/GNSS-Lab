@@ -81,6 +81,32 @@ replaces the stored one.
 When replaying recordings the cache stays off. Synthetic signals have
 invented orbits and must never get into a real reception.
 
+The same file also keeps the **almanacs** (stage 7, step 6): GPS subframes
+4/5, Galileo words 7–10 and the BeiDou midi and reduced almanacs. They are
+valid for weeks and are used for the search prediction below.
+
+## Search prediction
+
+The search is the slowest part of the start, above all for BeiDou (about
+20 s of computing for 80 ms and 40 PRNs). With almanacs the receiver knows
+which satellites are above the horizon. Before each search it computes the
+elevation of every PRN not tracked and leaves out those below −5°. The
+observer is the last position fix; before the first fix it is the reference
+locator (`--reference`) with the computer clock, or the file time. A PRN
+without an almanac is still searched; a cached ephemeris of the last day
+stands in for a missing almanac. Every fourth search of a system checks all
+PRNs again, in case an almanac is wrong or a new satellite has been
+launched. The status line names the skipped PRNs; `--no-predict` switches
+the prediction off.
+
+Replay of the real recording of 11 December 2026 (stage 7) with a filled
+almanac cache: the re-searches at 200 ms skipped 6 of 29 GPS, 7 of 31–33
+Galileo and 6 of 38 BeiDou PRNs. Computing time per search fell from
+6.6 to 3.4 s (GPS), 27.5 to 14.3 s (Galileo) and 67.8 to 46.4 s (BeiDou).
+BeiDou gains least: almanacs for only 17 of the 40 PRNs had been received,
+and a PRN without an almanac is still searched. The satellites found were
+the same with and without prediction.
+
 ## Results
 
 **Real recording `gps_l1_60s.bin` replayed in real time** (4 MS/s, 6 channels):
@@ -205,5 +231,5 @@ uses Galileo E1 as well – see
   connected HackRF; long runs at the real antenna are still being evaluated.
 * The compute load rises with the number of channels: about 7 % of one core
   per channel at 4 MS/s. At 2 MS/s it halves, with slightly lower accuracy.
-* The re-search checks all PRNs not tracked. A prediction from the almanac
-  (which satellites are above the horizon) would speed it up.
+* The search prediction only removes satellites below the horizon. Without
+  an almanac in the cache, the first start still searches all PRNs.

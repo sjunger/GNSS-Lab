@@ -306,3 +306,178 @@ def test_gui_steps_beidou(tmp_path):
     app.processEvents()
     assert "B1C_p" in w.track_tab.p_iq.plotItem.titleLabel.text
     w.close()
+
+
+# --------------------------------------------------------------------------- subframe 3, BDGIM
+
+def test_subframe3_all_pages_round_trip():
+    e = bcnav1.example_ephemeris(30, 482400.0, 1092)
+    ex = bcnav1.example_sf3(e, 30)
+    eop = {"t_eop": 480000, "pm_x": 0.12, "pm_x_dot": 1e-4, "pm_y": 0.35, "pm_y_dot": -2e-4,
+           "dut1": -0.0123, "dut1_dot": 3e-5}
+    p1 = bcnav1.parse_sf3(bcnav1.encode_sf3(1, **ex[1]))
+    assert p1["iono"] == pytest.approx(bcnav1.EXAMPLE_BDGIM)
+    assert p1["utc"]["dt_ls"] == 4 and p1["utc"]["a0_utc"] == pytest.approx(-5e-9, abs=2 ** -35)
+    p2 = bcnav1.parse_sf3(bcnav1.encode_sf3(2, **ex[2]))
+    assert p2["wn_a"] == 1092 and len(p2["reduced"]) == 4 and p2["reduced"][0]["prn"] == 30
+    assert [r["prn"] for r in p2["reduced"][1:]] == [0, 0, 0]          # empty slots
+    p3 = bcnav1.parse_sf3(bcnav1.encode_sf3(3, eop=eop, bgto={"gnss": 1, "a0": 1e-9}))
+    assert p3["eop"] == pytest.approx(eop, abs=1e-6) and p3["bgto"]["gnss"] == 1
+    p4 = bcnav1.parse_sf3(bcnav1.encode_sf3(4, **ex[4]))
+    assert p4["midi"]["prn"] == 30 and p4["midi"]["sqrt_a"] == pytest.approx(
+        ex[4]["midi"]["sqrt_a"], abs=2 ** -4)
+
+
+def test_beidou_almanacs_match_the_orbit():
+    from gnsslab import almanac as al
+    e = bcnav1.example_ephemeris(30, 482400.0, 1092)
+    ex = bcnav1.example_sf3(e, 30)
+    p2 = bcnav1.parse_sf3(bcnav1.encode_sf3(2, **ex[2]))
+    midi = bcnav1.almanac_from_midi(bcnav1.parse_sf3(bcnav1.encode_sf3(4, **ex[4]))["midi"])
+    red = bcnav1.almanac_from_reduced(p2["reduced"][0], p2["wn_a"], p2["toa"])
+    for dt, tol_midi in ((0, 2e3), (86400, 15e3)):
+        t_bdt = 482400.0 + dt
+        ref = bcnav1.satellite_position(e, t_bdt % 604800)
+        t_gps = (1092 + 1356) * 604800 + t_bdt + 14
+        assert np.linalg.norm(al.position(midi, t_gps) - ref) < tol_midi
+        assert np.linalg.norm(al.position(red, t_gps) - ref) < 1500e3     # 7-bit angles
+
+
+def test_gps_almanac_matches_the_orbit():
+    from gnsslab import almanac as al, navigation as nav, position as po
+    week, toe = 2448, 345600.0
+    a = nav.example_almanac(7, toe, week)
+    data = np.zeros((10, 24), dtype=np.uint8)
+    nav.write_fields(data, a, nav.FIELDS_ALMANAC)
+    alm = al.resolve_week(al.from_gps(7, nav.read_fields(data, nav.FIELDS_ALMANAC)),
+                          week * 604800 + toe + 3000)
+    assert alm["week"] == week
+    e = nav.example_ephemeris(7, toe, week)
+    for dt in (0, 3600, 86400):
+        d = al.position(alm, week * 604800 + toe + dt) - \
+            po.satellite_position(e, (toe + dt) % 604800)
+        assert np.linalg.norm(d) < 20e3
+
+
+def test_galileo_almanac_words():
+    from gnsslab import almanac as al
+    base = {"ioda": 3, "wna": 1, "toa": 344400}
+    el = {"dsqrt_a": 12.0, "e": 0.0003, "omega": 0.5, "delta_i": 0.002, "omega0": -1.0,
+          "omega_dot": -5e-9, "m0": 0.7}
+    w7 = dict(base, svid1=11, **el)
+    w8 = {"ioda": 3, "af0": 1e-4, "af1": 0.0, "e5b_hs": 0, "e1b_hs": 0, "svid2": 12,
+          **{k + "_2": v for k, v in el.items() if k != "m0"}}
+    w9 = dict(base, m0_2=1.1, af0_2=0.0, af1_2=0.0, e5b_hs_2=0, e1b_hs_2=0, svid3=19,
+              **{k + "_3": v for k, v in el.items() if k not in ("m0", "omega0", "omega_dot")})
+    w10 = {"ioda": 3, "omega0_3": 2.0, "omega_dot_3": -5e-9, "m0_3": -0.3, "af0_3": 0.0,
+           "af1_3": 0.0, "e5b_hs_3": 0, "e1b_hs_3": 1}
+    alms = al.from_galileo([(7, w7), (8, w8), (9, w9), (10, w10)])
+    assert [a["prn"] for a in alms] == [11, 12, 19]
+    assert alms[0]["sqrt_a"] == pytest.approx(al.GAL_SQRT_A_REF + 12.0)
+    assert alms[1]["m0"] == 1.1 and alms[2]["omega0"] == 2.0 and alms[2]["health"] == 1
+    a = al.resolve_week(alms[0], 2448 * 604800.0 + 344000)    # WNa = 1 (2 bits)
+    assert a["week"] % 4 == 1 and abs(a["week"] - 2448) <= 2
+    # another IODa in between breaks the set
+    assert al.from_galileo([(7, w7), (8, dict(w8, ioda=4))]) == []
+
+
+def test_bdgim_model():
+    import math
+    from gnsslab import bdgim
+    # normalised Legendre functions: P̃10 = √3 x, P̃11 = √3 √(1 − x²), P̃20 = √5 (3x² − 1)/2
+    x = 0.3
+    assert bdgim._norm(1, 0) * bdgim._legendre(1, 0, x) == pytest.approx(math.sqrt(3) * x)
+    assert bdgim._norm(1, 1) * bdgim._legendre(1, 1, x) == pytest.approx(
+        math.sqrt(6) * math.sqrt(1 - x * x) / math.sqrt(2) * math.sqrt(1))
+    assert bdgim._legendre(2, 0, x) == pytest.approx((3 * x * x - 1) / 2)
+    assert bdgim._legendre(3, 1, x) == pytest.approx(1.5 * (5 * x * x - 1) * math.sqrt(1 - x * x))
+    # pierce point: straight up it is the receiver itself
+    lat, lon = bdgim.pierce_point(math.radians(50), math.radians(7), 0.0, math.pi / 2)
+    assert (math.degrees(lat), math.degrees(lon)) == pytest.approx((50, 7))
+    lat, _ = bdgim.pierce_point(math.radians(50), math.radians(7), 0.0, math.radians(30))
+    assert 50 < math.degrees(lat) < 60                          # northwards
+    mjd = bdgim.mjd_from_gps(2448, 483700.0)
+    assert mjd == pytest.approx(61385.6, abs=0.1)               # 11 December 2026
+    a = bcnav1.EXAMPLE_BDGIM
+    zen = bdgim.delay(a, 50.8, 7.5, 0.0, 90.0, mjd)
+    low = bdgim.delay(a, 50.8, 7.5, 180.0, 10.0, mjd)
+    assert 0.3 < zen < 10 and 1.5 < low / zen < 4               # slant factor
+    # 1/f²: on B2a (1176.45 MHz) the delay is (1575.42/1176.45)² larger
+    assert bdgim.delay(a, 50.8, 7.5, 0.0, 90.0, mjd, 1176.45e6) == pytest.approx(
+        zen * (1575.42 / 1176.45) ** 2)
+    assert bdgim.delay(None, 50.8, 7.5, 0.0, 90.0, mjd) == 0.0
+
+
+# --------------------------------------------------------------------------- GPS–BeiDou bias
+
+def _three_system_measurements(isb_gal, isb_bds, t_rx=345700.0, clock_m=12345.0):
+    from gnsslab import inav, navigation as nav, position as po
+    rx = po.lla_to_ecef(51.2277, 6.7927, 100.0)
+    ephs, meas = {}, []
+    cands = [(p, nav.example_ephemeris(p, 345600.0, 2448)) for p in range(1, 33)] + \
+            [(po.GAL_ID + p, inav.example_ephemeris(p, 345600.0, 1424)) for p in range(1, 37)]
+    for p in range(19, 47):
+        e = bcnav1.example_ephemeris(p, 345600.0, 1092)
+        e.update(system="beidou", week=2448, mu=bcnav1.MU_BDS, tgd=e["tgd_b1cp"])
+        cands.append((po.sat_id("beidou", p), e))
+    for sid, eph in cands:
+        tsv, _az, el = po.signal_time(eph, rx, t_rx)
+        if el < 10:
+            continue
+        tsv -= (isb_gal if po.is_galileo(sid) else isb_bds if po.is_beidou(sid) else 0) / po.C
+        ephs[sid] = eph
+        meas.append((sid, tsv - clock_m / po.C))
+    return rx, ephs, meas, t_rx
+
+
+def test_solution_estimates_beidou_bias():
+    from gnsslab import position as po
+    rx, ephs, meas, t_rx = _three_system_measurements(25.0, -40.0)
+    n_bds = sum(po.is_beidou(p) for p, _ in meas)
+    assert n_bds >= 2
+    sol = po.solve(meas, ephs, t_rx, po.Corrections())     # the same model as signal_time
+    assert sol.isb_m == pytest.approx(25.0, abs=0.05)
+    assert sol.isb_bds_m == pytest.approx(-40.0, abs=0.05)
+    assert np.linalg.norm(sol.ecef - rx) < 0.1
+    # too few measurements for both: the BeiDou bias is given up first
+    gps = [m for m in meas if po.system_of(m[0]) == "gps"][:3]
+    gal = [m for m in meas if po.is_galileo(m[0])][:2]
+    bds = [m for m in meas if po.is_beidou(m[0])][:2]
+    assert po._estimate_isb(gps + gal + bds, po.Corrections()) == (True, True)
+    assert po._estimate_isb(gps[:2] + gal + bds, po.Corrections()) == (True, False)
+    assert po._estimate_isb(gps + bds + gal[:1], po.Corrections()) == (False, True)
+
+
+# --------------------------------------------------------------------------- search prediction
+
+def test_search_prediction_skips_satellites_below_the_horizon():
+    from types import SimpleNamespace
+    from gnsslab import almanac as al, live, navigation as nav, position as po
+    rx = live.LiveReceiver.__new__(live.LiveReceiver)
+    rx.par = live.LiveParams(reference="JO31jf")
+    rx.solutions = []
+    rx.week = 2448
+    rx.channels = {}
+    rx.fs = 4e6
+    rx.ring = SimpleNamespace(end=0)
+    t0 = 2448 * 604800 + 345600.0
+    rx.source = SimpleNamespace(time_reliable=True,
+                                reference_time=t0 + nav.GPS_EPOCH.timestamp()
+                                - po.DEFAULT_LEAP_SECONDS)
+    rx.cache = live.EphemerisCache(None)
+    rx.almanac = al.AlmanacStore()
+    for sv in range(1, 33):
+        a = al.from_gps(sv, nav.example_almanac(sv, 345600.0, 2448))
+        rx.almanac.add(sv, a, t0)
+    keep, below, why = rx._predict("gps", list(range(1, 33)))
+    obs = po.lla_to_ecef(*[po.maidenhead_square("JO31jf")[k] for k in ("lat", "lon")], 0.0)
+    for sv in range(1, 33):
+        e = nav.example_ephemeris(sv, 345600.0, 2448)
+        el = po.azimuth_elevation(obs, po.satellite_position(e, 345600.0))[1]
+        if el > 0:
+            assert sv in keep                       # never skip a visible satellite
+        if el < -10:
+            assert sv in below
+    assert below and "almanac, locator JO31jf" == why
+    # no almanac for a system: everything is searched
+    assert rx._predict("beidou", [19, 20]) == ([19, 20], [], "")

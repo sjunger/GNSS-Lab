@@ -304,24 +304,89 @@ def encode_sf2(values: dict) -> np.ndarray:
     return np.array(b, dtype=np.int8)
 
 
+# subframe 3 (ICD figures 6-8 to 6-11, 6-15 to 6-21, tables 7-10, 7-13, 7-16 to 7-20)
+SF3_HEAD = (("page", 6, False, 1), ("hs", 2, False, 1), ("dif", 1, False, 1),
+            ("sif", 1, False, 1), ("aif", 1, False, 1), ("sismai", 4, False, 1))
+SISAI_OE = (("sisai_oe", 5, False, 1),)
+SISAI_OC = (("top", 11, False, 300), ("sisai_ocb", 5, False, 1), ("sisai_oc1", 3, False, 1),
+            ("sisai_oc2", 3, False, 1))
+# BDGIM: α1 unsigned, α3–α5 unsigned (α5 with a negative scale factor), the others signed
+IONO_FIELDS = (("alpha1", 10, False, 2.0 ** -3), ("alpha2", 8, True, 2.0 ** -3),
+               ("alpha3", 8, False, 2.0 ** -3), ("alpha4", 8, False, 2.0 ** -3),
+               ("alpha5", 8, False, -2.0 ** -3), ("alpha6", 8, True, 2.0 ** -3),
+               ("alpha7", 8, True, 2.0 ** -3), ("alpha8", 8, True, 2.0 ** -3),
+               ("alpha9", 8, True, 2.0 ** -3))
+UTC_FIELDS = (("a0_utc", 16, True, 2.0 ** -35), ("a1_utc", 13, True, 2.0 ** -51),
+              ("a2_utc", 7, True, 2.0 ** -68), ("dt_ls", 8, True, 1), ("tot", 16, False, 16),
+              ("wn_ot", 13, False, 1), ("wn_lsf", 13, False, 1), ("dn", 3, False, 1),
+              ("dt_lsf", 8, True, 1))
+REDUCED_FIELDS = (("prn", 6, False, 1), ("sat_type", 2, False, 1),
+                  ("delta_a", 8, True, 2.0 ** 9), ("omega0", 7, True, 2.0 ** -6 * _SC),
+                  ("phi0", 7, True, 2.0 ** -6 * _SC), ("health", 8, False, 1))
+EOP_FIELDS = (("t_eop", 16, False, 16), ("pm_x", 21, True, 2.0 ** -20),
+              ("pm_x_dot", 15, True, 2.0 ** -21), ("pm_y", 21, True, 2.0 ** -20),
+              ("pm_y_dot", 15, True, 2.0 ** -21), ("dut1", 31, True, 2.0 ** -24),
+              ("dut1_dot", 19, True, 2.0 ** -25))
+MIDI_FIELDS = (("prn", 6, False, 1), ("sat_type", 2, False, 1), ("wn_a", 13, False, 1),
+               ("toa", 8, False, 2.0 ** 12), ("e", 11, False, 2.0 ** -16),
+               ("delta_i", 11, True, 2.0 ** -14 * _SC), ("sqrt_a", 17, False, 2.0 ** -4),
+               ("omega0", 16, True, 2.0 ** -15 * _SC),
+               ("omega_dot", 11, True, 2.0 ** -33 * _SC),
+               ("omega", 16, True, 2.0 ** -15 * _SC), ("m0", 16, True, 2.0 ** -15 * _SC),
+               ("af0", 11, True, 2.0 ** -20), ("af1", 10, True, 2.0 ** -37),
+               ("health", 8, False, 1))
+WNA_TOA = (("wn_a", 13, False, 1), ("toa", 8, False, 2.0 ** 12))
+# blocks of each page type: (key in the result or None = top level, fields); then Rev
+SF3_PAGES = {
+    1: ((None, SISAI_OE), (None, SISAI_OC), ("iono", IONO_FIELDS), ("utc", UTC_FIELDS),
+        (None, (("rev", 27, False, 1),))),
+    2: ((None, SISAI_OC), (None, WNA_TOA), ("reduced", REDUCED_FIELDS),
+        ("reduced", REDUCED_FIELDS), ("reduced", REDUCED_FIELDS), ("reduced", REDUCED_FIELDS),
+        (None, (("rev", 30, False, 1),))),
+    3: ((None, SISAI_OE), ("eop", EOP_FIELDS), ("bgto", BGTO_FIELDS),
+        (None, (("rev", 14, False, 1),))),
+    4: ((None, SISAI_OC), ("midi", MIDI_FIELDS), (None, (("rev", 47, False, 1),))),
+}
+for _p, _blocks in SF3_PAGES.items():
+    assert sum(n for f in (SF3_HEAD,) + tuple(b for _, b in _blocks) for _, n, _, _ in f) == 240
+
+
 def parse_sf3(bits: np.ndarray) -> dict:
-    """Subframe 3 page (264 bits incl. CRC): page type, health and the BGTO of page 3."""
+    """Subframe 3 page (264 bits incl. CRC) → page type, health and the data blocks:
+    page 1 BDGIM ionosphere ("iono") and BDT–UTC ("utc"), page 2 four reduced
+    almanacs ("reduced", list), page 3 EOP ("eop") and BGTO ("bgto"), page 4 one
+    midi almanac ("midi"). Unknown page types return only the head."""
     r = _Reader(bits)
-    f = {"page": r.u(6), "hs": r.u(2), "dif": r.u(1), "sif": r.u(1), "aif": r.u(1),
-         "sismai": r.u(4)}
-    if f["page"] == 3:
-        r.u(5)                                       # SISAIoe
-        r.u(138)                                     # EOP parameters
-        f["bgto"] = _parse(r, BGTO_FIELDS)
+    f = _parse(r, SF3_HEAD)
+    for key, spec in SF3_PAGES.get(f["page"], ()):
+        v = _parse(r, spec)
+        if key is None:
+            f.update(v)
+        elif key == "reduced":
+            f.setdefault("reduced", []).append(v)
+        else:
+            f[key] = v
     return f
 
 
-def encode_sf3(page: int, hs: int = 0, bgto: Optional[dict] = None) -> np.ndarray:
-    """264 bits of a subframe 3 page (with CRC); only the BGTO of page 3 is filled in."""
-    b = _encode({"page": page, "hs": hs}, (("page", 6, False, 1), ("hs", 2, False, 1)))
-    b += [0] * 12                                    # DIF, SIF, AIF, SISMAI, SISAIoe
-    if page == 3:
-        b = b[:-5] + [0] * 5 + [0] * 138 + _encode(bgto or {}, BGTO_FIELDS)
+def encode_sf3(page: int, hs: int = 0, bgto: Optional[dict] = None,
+               **blocks) -> np.ndarray:
+    """264 bits of a subframe 3 page (with CRC), inverse of parse_sf3. Data
+    blocks as keyword arguments (iono, utc, eop, midi, reduced = list of up to 4,
+    wn_a/toa of page 2); missing ones are sent as zeros."""
+    values = dict(blocks.get("head", {}), page=page, hs=hs)
+    b = _encode(values, SF3_HEAD)
+    red = list(blocks.get("reduced") or [])
+    for key, spec in SF3_PAGES.get(page, ()):
+        if key is None:
+            v = {k: blocks[k] for k, *_ in spec if k in blocks}
+        elif key == "bgto":
+            v = bgto or {}
+        elif key == "reduced":
+            v = red.pop(0) if red else {}
+        else:
+            v = blocks.get(key) or {}
+        b += _encode(v, spec)
     b += [0] * (240 - len(b))
     b += [(crc24q(b) >> (23 - i)) & 1 for i in range(24)]
     return np.array(b, dtype=np.int8)
@@ -352,6 +417,10 @@ class Bcnav1Channel:
     frames: List[Frame] = field(default_factory=list)
     ephemeris: Optional[dict] = None
     bgto: Dict[int, dict] = field(default_factory=dict)    # GNSS id → BGTO parameters
+    iono: Optional[dict] = None     # BDGIM α1–α9 (page 1)
+    utc: Optional[dict] = None      # BDT–UTC (page 1)
+    eop: Optional[dict] = None      # Earth orientation (page 3)
+    almanac: Dict[int, dict] = field(default_factory=dict)  # PRN → almanac (pages 2 and 4)
     week: Optional[int] = None      # BDT week
     note: str = ""
     system: str = "beidou"
@@ -374,7 +443,8 @@ class Bcnav1Channel:
                             "sf3_ok": f.sf3_ok, "sow": f.sow} for f in self.frames],
                 "crc_errors": self.crc_errors, "week": self.week,
                 "time_mark": self.time_mark(), "ephemeris": self.ephemeris,
-                "bgto": self.bgto, "note": self.note}
+                "bgto": self.bgto, "iono": self.iono, "utc": self.utc, "eop": self.eop,
+                "almanac": self.almanac, "note": self.note}
 
 
 def _crc_ok(bits: np.ndarray) -> bool:
@@ -427,8 +497,20 @@ def _assign_time(ch: Bcnav1Channel) -> None:
 def _assemble(ch: Bcnav1Channel) -> None:
     good = [f for f in ch.frames if f.sf2_ok]
     for f in ch.frames:
-        if f.sf3_ok and "bgto" in f.sf3 and f.sf3["bgto"]["gnss"]:
-            ch.bgto[f.sf3["bgto"]["gnss"]] = f.sf3["bgto"]
+        if not f.sf3_ok:
+            continue
+        p = f.sf3
+        if "bgto" in p and p["bgto"]["gnss"]:
+            ch.bgto[p["bgto"]["gnss"]] = p["bgto"]
+        for key in ("iono", "utc", "eop"):
+            if key in p:
+                setattr(ch, key, dict(p[key], sow=f.sow))
+        if "midi" in p and p["midi"]["prn"]:
+            ch.almanac[p["midi"]["prn"]] = almanac_from_midi(p["midi"])
+        for red in p.get("reduced", []):
+            have = ch.almanac.get(red["prn"])
+            if red["prn"] and (have is None or have["source"] != "midi"):
+                ch.almanac[red["prn"]] = almanac_from_reduced(red, p["wn_a"], p["toa"])
     hs = [f.sf3["hs"] for f in ch.frames if f.sf3_ok]
     if not ch.frames:
         ch.note = f"no complete frame in {ch.symbols} symbols ({ch.symbols / 100:.0f} s)"
@@ -452,6 +534,29 @@ def _assemble(ch: Bcnav1Channel) -> None:
     e["sqrt_a"] = float(np.sqrt(A_REF.get(e["sat_type"], A_REF[3]) + e["delta_a"]))
     ch.ephemeris = e
     ch.note = "ephemeris complete"
+
+
+def almanac_from_midi(m: dict) -> dict:
+    """Midi almanac (page 4) → common almanac form (see gnsslab.almanac):
+    inclination absolute (MEO/IGSO 0.30π + δi, GEO δi), week as GPS week count."""
+    i_ref = 0.0 if m["sat_type"] == 1 else 0.30 * PI
+    return {"system": "beidou", "prn": m["prn"], "source": "midi",
+            "week": m["wn_a"] + BDT_WEEK_OFFSET, "toa": m["toa"], "sqrt_a": m["sqrt_a"],
+            "e": m["e"], "i0": i_ref + m["delta_i"], "omega0": m["omega0"],
+            "omega_dot": m["omega_dot"], "omega": m["omega"], "m0": m["m0"],
+            "af0": m["af0"], "af1": m["af1"], "health": m["health"],
+            "sat_type": m["sat_type"]}
+
+
+def almanac_from_reduced(r: dict, wn_a: int, toa: float) -> dict:
+    """Reduced almanac (page 2): circular orbit at A_ref + δA, i = 55° (MEO/IGSO)
+    or 0 (GEO), Φ0 = M0 + ω; the other parameters are zero (ICD 7.10)."""
+    a = A_REF.get(r["sat_type"], A_REF[3]) + r["delta_a"]
+    return {"system": "beidou", "prn": r["prn"], "source": "reduced",
+            "week": wn_a + BDT_WEEK_OFFSET, "toa": toa, "sqrt_a": math.sqrt(a), "e": 0.0,
+            "i0": 0.0 if r["sat_type"] == 1 else math.radians(55.0), "omega0": r["omega0"],
+            "omega_dot": 0.0, "omega": 0.0, "m0": r["phi0"], "af0": 0.0, "af1": 0.0,
+            "health": r["health"], "sat_type": r["sat_type"]}
 
 
 def decode(tracks: Sequence) -> List[Bcnav1Channel]:
@@ -532,21 +637,53 @@ def example_ephemeris(prn: int, toe: float, week_bdt: int) -> dict:
             "tgd_b2ap": -3e-9, "isc_b1cd": 1e-9, "tgd_b1cp": 5e-9}
 
 
+EXAMPLE_BDGIM = {"alpha1": 14.0, "alpha2": -1.5, "alpha3": 2.25, "alpha4": 1.0,
+                 "alpha5": -3.0, "alpha6": 0.5, "alpha7": -0.25, "alpha8": 0.75,
+                 "alpha9": -0.5}
+EXAMPLE_UTC = {"a0_utc": -5e-9, "a1_utc": 0.0, "a2_utc": 0.0, "dt_ls": 4, "tot": 0,
+               "wn_ot": 0, "wn_lsf": 0, "dn": 0, "dt_lsf": 4}
+
+
+def example_sf3(eph: dict, prn: int) -> Dict[int, dict]:
+    """Subframe 3 contents of the encoder: BDGIM and UTC (page 1), a reduced
+    almanac (page 2) and a midi almanac (page 4) of the satellite itself,
+    derived from its ephemeris at t_oe."""
+    toa = int(eph["toe"]) // 4096 * 4096
+    a = A_REF.get(eph["sat_type"], A_REF[3]) + eph["delta_a"]
+    n = math.sqrt(MU_BDS / a ** 3) + eph["delta_n0"]
+    m0 = (eph["m0"] - n * (eph["toe"] - toa) + PI) % (2 * PI) - PI      # mean anomaly at t_oa
+    midi = {"prn": prn, "sat_type": eph["sat_type"], "wn_a": eph["wn"], "toa": toa,
+            "e": eph["e"], "delta_i": eph["i0"] - 0.30 * PI, "sqrt_a": math.sqrt(a),
+            "omega0": eph["omega0"], "omega_dot": eph["omega_dot"], "omega": eph["omega"],
+            "m0": m0, "af0": eph["af0"], "af1": 0.0, "health": 0}
+    red = {"prn": prn, "sat_type": eph["sat_type"], "delta_a": eph["delta_a"],
+           "omega0": eph["omega0"], "phi0": (m0 + eph["omega"] + PI) % (2 * PI) - PI,
+           "health": 0}
+    return {1: {"iono": EXAMPLE_BDGIM, "utc": EXAMPLE_UTC},
+            2: {"wn_a": eph["wn"], "toa": toa, "reduced": [red]},
+            4: {"midi": midi}}
+
+
 def encode_frame(prn: int, sow: float, eph: dict, page: int = 1,
-                 bgto: Optional[dict] = None) -> np.ndarray:
-    """One B-CNAV1 frame (1800 bits) that starts at BDT second of week `sow` (multiple of 18)."""
+                 bgto: Optional[dict] = None, sf3: Optional[Dict[int, dict]] = None
+                 ) -> np.ndarray:
+    """One B-CNAV1 frame (1800 bits) that starts at BDT second of week `sow` (multiple of 18).
+    sf3: page type → data blocks of encode_sf3 (default: example_sf3)."""
     sf1 = encode_sf1(prn, int(sow) % 3600)
     sf2 = encode_sf2(dict(eph, how=int(sow) // 3600 % 168))
-    sf3 = encode_sf3(page, bgto=bgto)
-    return np.concatenate([sf1, interleave(ldpc_encode(sf2), ldpc_encode(sf3))])
+    blocks = (example_sf3(eph, prn) if sf3 is None else sf3).get(page, {})
+    b3 = encode_sf3(page, bgto=bgto, **blocks)
+    return np.concatenate([sf1, interleave(ldpc_encode(sf2), ldpc_encode(b3))])
 
 
 def encode_symbols(eph: dict, prn: int, sow_start: float, n_symbols: int,
-                   bgto: Optional[dict] = None) -> np.ndarray:
+                   bgto: Optional[dict] = None,
+                   sf3: Optional[Dict[int, dict]] = None) -> np.ndarray:
     """Data symbols (±1, logic 0 → +1) from a frame start on; pages 1, 3, 2, 4 in turn."""
     out, sow, j = [], float(sow_start), 0
     while sum(map(len, out)) < n_symbols:
         page = (1, 3, 2, 4)[j % 4]
-        out.append(1.0 - 2.0 * encode_frame(prn, sow, eph, page, bgto if page == 3 else None))
+        out.append(1.0 - 2.0 * encode_frame(prn, sow, eph, page, bgto if page == 3 else None,
+                                            sf3))
         sow, j = (sow + 18.0) % 604800.0, j + 1
     return np.concatenate(out)[:n_symbols].astype(np.float32)

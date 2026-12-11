@@ -389,6 +389,7 @@ class Solution:
     kind: str = "ls"                        # "ls" single epoch, "ekf" Kalman filter
     smoothed: bool = False                  # carrier-smoothed pseudoranges used
     isb_m: Optional[float] = None           # estimated GPS–Galileo inter-system bias × c [m]
+    isb_bds_m: Optional[float] = None       # estimated GPS–BeiDou inter-system bias × c [m]
     integrity: Optional[dict] = None        # stage 6D: EGNOS protection levels (HPL/VPL)
 
     @property
@@ -424,9 +425,12 @@ class Corrections:
     sagnac: bool = True
     clock: bool = True
     iono_params: Optional[dict] = None        # None -> default values
-    isb: str = "auto"         # GPS–Galileo bias: "estimate", "auto" (estimate with ≥ 2
-                              # satellites of each system and ≥ 6 in all), "fixed" (use isb_m)
+    isb: str = "auto"         # GPS–Galileo and GPS–BeiDou bias: "estimate", "auto" (estimate
+                              # with ≥ 2 satellites of the system and ≥ 2 others, one
+                              # measurement more than unknowns), "fixed" (use isb_m, isb_bds_m)
     isb_m: float = 0.0        # bias added to Galileo pseudoranges when not estimated [m]
+    isb_bds_m: float = 0.0    # bias added to BeiDou pseudoranges when not estimated [m]
+    bdgim: Optional[dict] = None              # stage 7: BDGIM α1–α9 (BeiDou ionosphere)
     sbas: Optional[object] = None             # stage 6D: sbas.Corrections (state) or None
     sbas_messages: Optional[list] = None      # stage 6D: decoded SBAS messages (with sample)
 
@@ -479,29 +483,46 @@ def sat_model(eph: dict, tsv: float, x: np.ndarray, corr: "Corrections", iono: d
             g = None
             if corr.sbas is not None:           # EGNOS grid where it covers the pierce point
                 g = corr.sbas.iono(lla[0], lla[1], az, el, tsv)
-            delay += g[0] if g is not None else \
-                C * klobuchar(iono, lla[0], lla[1], az, el, (t_tx + travel) % 86400)
+            if g is not None:
+                delay += g[0]
+            elif corr.bdgim and eph.get("system") == "beidou":
+                # BeiDou: its own model (BDGIM); B1C has the frequency of GPS L1
+                from .bdgim import delay as bdgim_delay, mjd_from_gps
+                week = eph.get("week") or 0
+                delay += bdgim_delay(corr.bdgim, lla[0], lla[1], az, el,
+                                     mjd_from_gps(week, t_tx + travel))
+            else:
+                delay += C * klobuchar(iono, lla[0], lla[1], az, el, (t_tx + travel) % 86400)
     if eph.get("system") == "galileo":
         delay += corr.isb_m
+    elif eph.get("system") == "beidou":
+        delay += corr.isb_bds_m
     # SBAS fast correction: corrected pseudorange = measured + PRC
     return SatModel(sat, d / r, r, r - C * dtsv + delay - fast, dtsv, t_tx, travel, az, el)
 
 
 def _least_squares(meas: List[Tuple[int, float]], ephs: Dict[int, dict], t_rx: float,
-                   corr: Corrections, max_iter: int = 15, est_isb: bool = False):
-    """Gauss-Newton solution. Returns (x, b, isb, H, residuals, az_el, iterations).
+                   corr: Corrections, max_iter: int = 15, est_isb: bool = False,
+                   est_bds: bool = False):
+    """Gauss-Newton solution. Returns (x, b, (isb, isb_bds), H, residuals, az_el,
+    iterations).
 
-    Unknowns: position, receiver clock b and – with est_isb – the bias of the
-    Galileo pseudoranges against GPS (fifth column, 1 for Galileo rows).
+    Unknowns: position, receiver clock b and – with est_isb / est_bds – the bias
+    of the Galileo / BeiDou pseudoranges against the clock (one more column
+    each, 1 for the rows of that system).
     """
     x = np.zeros(3)
     b = 0.0
-    isb = 0.0
+    isb = isb_bds = 0.0
     if est_isb:
         corr = replace(corr, isb_m=0.0)
+    if est_bds:
+        corr = replace(corr, isb_bds_m=0.0)
     iono = corr.iono_params or nav.EXAMPLE_IONO_UTC
     n = len(meas)
-    cols = 5 if est_isb else 4
+    c_gal = 4 if est_isb else None
+    c_bds = (4 + est_isb) if est_bds else None
+    cols = 4 + est_isb + est_bds
     for it in range(1, max_iter + 1):
         h = np.zeros((n, cols))
         dz = np.zeros(n)
@@ -514,33 +535,53 @@ def _least_squares(meas: List[Tuple[int, float]], ephs: Dict[int, dict], t_rx: f
             g = sat_model(ephs[prn], tsv, x, corr, iono, (lat, lon, height) if near else None)
             if near:
                 az_el[prn] = (g.az, g.el)
-            gal = est_isb and is_galileo(prn)
-            dz[j] = C * (t_rx - tsv) - (g.model + b + (isb if gal else 0.0))
+            gal = c_gal is not None and is_galileo(prn)
+            bds = c_bds is not None and is_beidou(prn)
+            dz[j] = C * (t_rx - tsv) - (g.model + b + (isb if gal else 0.0)
+                                        + (isb_bds if bds else 0.0))
             h[j, :3] = -g.u
             h[j, 3] = 1.0
             if gal:
-                h[j, 4] = 1.0
+                h[j, c_gal] = 1.0
+            if bds:
+                h[j, c_bds] = 1.0
         dx, *_ = np.linalg.lstsq(h, dz, rcond=None)
         x = x + dx[:3]
         b += dx[3]
-        if est_isb:
-            isb += dx[4]
+        if c_gal is not None:
+            isb += dx[c_gal]
+        if c_bds is not None:
+            isb_bds += dx[c_bds]
         if np.linalg.norm(dx) < 1e-4 and near:
             break
     # residuals after the last step
     res = dz - h @ dx
-    return x, b, (isb if est_isb else None), h, \
+    return x, b, (isb if est_isb else None, isb_bds if est_bds else None), h, \
         {p: float(v) for (p, _), v in zip(meas, res)}, az_el, it
 
 
-def _estimate_isb(meas: List[Tuple[int, float]], corr: Corrections) -> bool:
+def _estimate_isb(meas: List[Tuple[int, float]], corr: Corrections) -> Tuple[bool, bool]:
+    """Which inter-system biases to estimate: (Galileo, BeiDou).
+
+    Each is an unknown of its own; "auto" needs ≥ 2 satellites of the system,
+    ≥ 2 of the others and one measurement more than unknowns. If there are
+    too few, the BeiDou bias is given up first (fewer satellites, smaller
+    bias). Without GPS the clock refers to the Galileo time and the BeiDou
+    bias to Galileo."""
     n_gal = sum(is_galileo(p) for p, _ in meas)
-    n_gps = len(meas) - n_gal
+    n_bds = sum(is_beidou(p) for p, _ in meas)
+    n = len(meas)
     if corr.isb == "estimate":
-        return n_gal >= 1 and n_gps >= 1
-    if corr.isb == "auto":
-        return n_gal >= 2 and n_gps >= 2 and len(meas) >= 6
-    return False
+        return n_gal >= 1 and n - n_gal >= 1, n_bds >= 1 and n - n_bds >= 1
+    if corr.isb != "auto":
+        return False, False
+    gal = n_gal >= 2 and n - n_gal - n_bds >= 2
+    bds = n_bds >= 2 and n - n_bds >= 2
+    if n < 5 + gal + bds:
+        bds = False
+    if n < 5 + gal + bds:
+        gal = False
+    return gal, bds
 
 
 def _dop(h: np.ndarray, x: np.ndarray) -> Dict[str, float]:
@@ -568,11 +609,12 @@ def solve(meas: List[Tuple[int, float]], ephs: Dict[int, dict], t_rx: float,
     rejected: Dict[int, str] = {}
     meas = list(meas)
     for _ in range(len(meas)):
-        est = _estimate_isb(meas, corr)
-        need = 5 if est else 4
+        est, est_bds = _estimate_isb(meas, corr)
+        need = 4 + est + est_bds
         if len(meas) < need:
             return None
-        x, b, isb, h, res, az_el, it = _least_squares(meas, ephs, t_rx, corr, est_isb=est)
+        x, b, (isb, isb_bds), h, res, az_el, it = _least_squares(
+            meas, ephs, t_rx, corr, est_isb=est, est_bds=est_bds)
         if np.linalg.norm(x) < 6.0e6 or np.linalg.norm(x) > 7.0e6:
             return None                                  # not on Earth
         low = [p for p, _ in meas if az_el.get(p, (0, 90))[1] < mask_deg]
@@ -588,7 +630,7 @@ def solve(meas: List[Tuple[int, float]], ephs: Dict[int, dict], t_rx: float,
             continue
         return Solution(t_rx=t_rx, sample=sample, ecef=x, clock_m=b, sats=[p for p, _ in meas],
                         residuals=res, az_el=az_el, dop=_dop(h, x), rejected=rejected,
-                        iterations=it, isb_m=isb)
+                        iterations=it, isb_m=isb, isb_bds_m=isb_bds)
     return None
 
 

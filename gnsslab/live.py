@@ -44,6 +44,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 
 import numpy as np
 
+from . import almanac as alm_mod
 from . import estimation as es
 from . import guard as gd
 from . import hackrf
@@ -369,17 +370,19 @@ def gps_seconds(unix_time: float) -> float:
 
 
 class EphemerisCache:
-    """Stores received ephemerides and ionosphere parameters as JSON."""
+    """Stores received ephemerides, almanacs and ionosphere parameters as JSON."""
 
     def __init__(self, path: Optional[str]):
         self.path = path
         self.ephemerides: Dict[int, dict] = {}
+        self.almanacs: Dict[int, dict] = {}
         self.iono_utc: Optional[dict] = None
         if path and os.path.exists(path):
             try:
                 with open(path, encoding="utf-8") as fh:
                     d = json.load(fh)
                 self.ephemerides = {int(p): e for p, e in d.get("ephemerides", {}).items()}
+                self.almanacs = {int(p): a for p, a in d.get("almanacs", {}).items()}
                 self.iono_utc = d.get("iono_utc")
             except (OSError, ValueError):
                 pass
@@ -400,6 +403,10 @@ class EphemerisCache:
         self.ephemerides[prn] = eph
         self._write()
 
+    def remember_almanacs(self, almanacs: Dict[int, dict]) -> None:
+        self.almanacs = dict(almanacs)
+        self._write()
+
     def remember_iono(self, iono: dict) -> None:
         if iono != self.iono_utc:
             self.iono_utc = iono
@@ -413,6 +420,7 @@ class EphemerisCache:
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump({"ephemerides": {str(p): e for p, e in self.ephemerides.items()},
+                           "almanacs": {str(p): a for p, a in self.almanacs.items()},
                            "iono_utc": self.iono_utc}, fh, indent=1, default=float)
             os.replace(tmp, self.path)
         except OSError:
@@ -512,6 +520,11 @@ class LiveParams:
     sbas_test: bool = False            # use corrections even while type 0 is sent
     sbas_ranging: bool = False         # SBAS satellites as additional ranging sources
     sbas_ranging_anyway: bool = False  # … even with URA 15 ("do not use for ranging")
+    # stage 7: search only satellites that the almanac puts above predict_min_el;
+    # every full_search_every-th search of a system checks all PRNs again
+    predict: bool = True
+    predict_min_el: float = -5.0
+    full_search_every: int = 4
 
 
 @dataclass
@@ -621,6 +634,10 @@ class LiveReceiver:
         self._last = deque(maxlen=50)       # (signal time, compute time) for the load
         self.ggto: Optional[dict] = None    # GST − GPS (Galileo word 10)
         self.bgto: Optional[dict] = None    # BDT − GPS (B-CNAV1 subframe 3, page 3)
+        self.bdgim: Optional[dict] = None   # BeiDou ionosphere (B-CNAV1 page 1)
+        self.almanac = alm_mod.AlmanacStore(self.cache.almanacs if self.par.cache else None)
+        self._almanac_new = 0
+        self._searches_of: Dict[str, int] = {}      # searches per system (full search cycle)
         self._next_system = 0               # searches alternate between the systems
         self.gps_offset_hz: Optional[float] = None  # from the last reliable GPS search
         if self.cached:
@@ -787,11 +804,24 @@ class LiveReceiver:
             self.next_search = self.ring.end + int(self.par.research_every_s * self.fs)
             return
         first = self.searches < len(systems)
+        count = self._searches_of.get(system, 0)
+        self._searches_of[system] = count + 1
+        skipped, why = [], ""
+        if self.par.predict and count % max(1, self.par.full_search_every) != \
+                max(1, self.par.full_search_every) - 1:
+            free, skipped, why = self._predict(system, free)
         stages = tuple(self.par.first_search_ms) if first else (self.par.research_ms,)
         stages = tuple(search_ms(system, m) for m in stages)
         n = max(stages) * samples_per_ms(self.fs)
         if self.ring.end - int(0.1 * self.fs) < n:
-            return                                    # not enough signal yet
+            self._searches_of[system] = count         # not enough signal yet
+            return
+        if not free:                                  # all predicted below the horizon
+            self.report(f"satellite search {SYSTEM_INFO[system][3]}: all {len(skipped)} free "
+                        f"PRNs below the horizon ({why}) – skipped")
+            self._next_system += 1
+            self.next_search = self.ring.end + int(self.par.research_every_s * self.fs)
+            return
         iq, start = self.ring.latest(n)
         # satellites of the other system count too: stop the staged search earlier
         others = sum(1 for lc in self.channels.values() if lc.system != system)
@@ -803,11 +833,56 @@ class LiveReceiver:
         self._next_system += 1
         label = f"{SYSTEM_INFO[system][3]} " if len(systems) > 1 else ""
         self.report(f"satellite search {label}({'/'.join(map(str, stages))} ms, "
-                    f"{len(free)} PRNs) running …")
+                    f"{len(free)} PRNs"
+                    + (f", {len(skipped)} below the horizon skipped ({why})" if skipped else "")
+                    + ") running …")
         gap = self.par.research_every_s if len(self.channels) >= self.par.min_sats else 5.0
         if len(systems) > 1 and first:
             gap = 0.5                                 # search the other system right away
         self.next_search = self.ring.end + int(gap * self.fs)
+
+    def _observer(self) -> Optional[tuple]:
+        """(GPS seconds since the epoch at the newest sample, ECEF position, source)
+        for the visibility prediction: the last fix, otherwise the reference
+        locator with the computer clock (live) or the file time."""
+        last = self.solutions[-1] if self.solutions else None
+        week = self._week()
+        if last is not None and week is not None:
+            t = week * nv.WEEK_S + last.t_gps + (self.ring.end - last.sample) / self.fs
+            return t, last.ecef, "position fix"
+        if not (self.source.time_reliable and self.par.reference):
+            return None
+        try:
+            f = po.maidenhead_square(self.par.reference)
+        except (ValueError, IndexError):
+            return None
+        t = gps_seconds(self.source.reference_time) + self.ring.end / self.fs
+        return t, po.lla_to_ecef(f["lat"], f["lon"], 0.0), f"locator {self.par.reference}"
+
+    def _predict(self, system: str, free: List[int]) -> tuple:
+        """Split the PRNs to search into (likely visible, below the horizon, reason).
+        A satellite counts as below the horizon if its almanac – or a cached
+        ephemeris of the last day – puts it under predict_min_el. Satellites
+        without an orbit are searched."""
+        obs = self._observer()
+        if obs is None or not len(self.almanac) and not self.cache.ephemerides:
+            return free, [], ""
+        t, ecef, where = obs
+
+        def from_ephemeris(sid):
+            e = self.cache.ephemerides.get(sid)
+            if e is None or e.get("week") is None or \
+                    abs(e["week"] * nv.WEEK_S + e["toe"] - t) > 86400.0:
+                return None
+            return po.satellite_position(e, t % nv.WEEK_S)
+
+        sids = {po.sat_id(system, p): p for p in free}
+        el = self.almanac.elevations(t, ecef, sids, fallback=from_ephemeris)
+        below = [p for sid, p in sids.items() if sid in el and el[sid] < self.par.predict_min_el]
+        if not below:
+            return free, [], ""
+        keep = [p for p in free if p not in below]
+        return keep, below, f"almanac, {where}"
 
     def _check_sbas_search(self) -> None:
         """SBAS satellites are geostationary: their Doppler is essentially the
@@ -1011,6 +1086,8 @@ class LiveReceiver:
                 lc.time_mark = (k_abs, sf.tow_s)
             if nk.week is not None:
                 lc.week = nk.week
+            if nk.almanac and with_how:
+                self._take_almanacs("gps", nk.almanac, nk.week, with_how[-1].tow_s)
             sfs = [lc.subframes[k] for k in sorted(lc.subframes)]
             eph = nv.assemble_ephemeris(sfs)
             if eph is not None:
@@ -1070,6 +1147,10 @@ class LiveReceiver:
         inav._assign_time(acc)
         inav._assemble(acc)
         self._osnma(lc, acc)
+        tm0 = acc.time_mark()
+        self._take_almanacs("galileo", acc.almanac,
+                            None if acc.week is None else acc.week + inav.GST_WEEK_OFFSET,
+                            None if tm0 is None else tm0["tow_s"])
         if acc.ggto and acc.ggto != self.ggto:
             first = self.ggto is None
             self.ggto = acc.ggto
@@ -1107,6 +1188,19 @@ class LiveReceiver:
                 lc.eph, lc.eph_source = e, "cache"
                 self.report(f"{po.sat_label(lc.prn)}: ephemeris from the cache")
 
+    def _take_almanacs(self, system: str, almanacs: Dict[int, dict], week: Optional[int],
+                       tow: Optional[float]) -> None:
+        """Store newly received almanacs (for the search prediction)."""
+        if not almanacs or week is None or tow is None:
+            return
+        t_now = week * nv.WEEK_S + tow
+        new = [prn for prn, a in almanacs.items()
+               if self.almanac.add(po.sat_id(system, prn), a, t_now)]
+        if new:
+            self._almanac_new += len(new)
+            if self.par.cache:
+                self.cache.remember_almanacs(self.almanac.items)
+
     def _navigation_beidou(self, lc: LiveChannel) -> None:
         """B-CNAV1: decode the frames of the stored window that are new. Every
         18 s frame carries the complete ephemeris and clock (subframe 2)."""
@@ -1127,6 +1221,14 @@ class LiveReceiver:
                                    frames=[lc.frames[k] for k in sorted(lc.frames)])
         bcnav1._assign_time(acc)
         bcnav1._assemble(acc)
+        if acc.iono and acc.iono != self.bdgim:
+            if self.bdgim is None:
+                self.report(f"BeiDou ionosphere (BDGIM) received ({po.sat_label(lc.prn)})")
+            self.bdgim = {k: v for k, v in acc.iono.items() if k.startswith("alpha")}
+        tm0 = acc.time_mark()
+        self._take_almanacs("beidou", acc.almanac,
+                            None if acc.week is None else acc.week + bcnav1.BDT_WEEK_OFFSET,
+                            None if tm0 is None else tm0["tow_s"])
         g = acc.bgto.get(1)                                 # GNSS id 1 = GPS
         if g and g != self.bgto:
             first = self.bgto is None
@@ -1253,7 +1355,7 @@ class LiveReceiver:
             self.t0 = max(t for _, t in meas) + 0.070 - s / self.fs
         corr = po.Corrections(ionosphere=self.par.ionosphere,
                               troposphere=self.par.troposphere, iono_params=self.iono,
-                              isb=self.par.isb)
+                              isb=self.par.isb, bdgim=self.bdgim)
         if self.sbas is not None:
             self.sbas.feed(self._gps_time_of)
             corr.sbas = self.sbas.corr
@@ -1349,6 +1451,7 @@ class LiveReceiver:
             "channels": [self._channel_state(lc, last)
                          for _, lc in sorted(self.channels.items())],
             "lost": dict(self.lost),
+            "almanacs": self.almanac.systems(),
             "first_fix_s": self.first_fix_s,
             "note": self.note,
             "messages": self._new,
@@ -1383,6 +1486,7 @@ class LiveReceiver:
                 "drift_ppm": None if last.drift_mps is None else last.drift_mps / C * 1e6,
                 "names": [po.sat_label(i) for i in last.sats],
                 "isb_m": last.isb_m,
+                "isb_bds_m": last.isb_bds_m,
                 "integrity": last.integrity,
             }
             limit = last.sample - self.par.average_s * self.fs

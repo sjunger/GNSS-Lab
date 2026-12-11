@@ -365,6 +365,8 @@ class Estimator:
         self._prev: Dict[int, Tuple[float, float, float]] = {}   # prn: (sample, p, phase)
         self.isb: Optional[float] = None          # GPS–Galileo bias [m], averaged over snapshots
         self._isb_n = 0
+        self.isb_bds: Optional[float] = None      # GPS–BeiDou bias [m], likewise
+        self._isb_bds_n = 0
 
     def reset(self) -> None:
         self.initialized = False
@@ -441,9 +443,14 @@ class Estimator:
             self._isb_n = min(self._isb_n + 1, 100)
             self.isb = snapshot.isb_m if self.isb is None else \
                 self.isb + (snapshot.isb_m - self.isb) / self._isb_n
-        if self.isb is not None and corr.isb != "fixed":
-            # the filter has no bias state: it uses the averaged estimate
-            corr_f = po.replace(corr, isb="fixed", isb_m=self.isb)
+        if snapshot is not None and snapshot.isb_bds_m is not None:
+            self._isb_bds_n = min(self._isb_bds_n + 1, 100)
+            self.isb_bds = snapshot.isb_bds_m if self.isb_bds is None else \
+                self.isb_bds + (snapshot.isb_bds_m - self.isb_bds) / self._isb_bds_n
+        if (self.isb is not None or self.isb_bds is not None) and corr.isb != "fixed":
+            # the filter has no bias states: it uses the averaged estimates
+            corr_f = po.replace(corr, isb="fixed", isb_m=self.isb or 0.0,
+                                isb_bds_m=self.isb_bds or 0.0)
         else:
             corr_f = corr
         if snapshot is not None and rates:
@@ -486,6 +493,7 @@ class Estimator:
         sol = self.ekf.update(smooth, rates, ephs, t_rx, corr_f, mask_deg, s)
         if sol is not None:
             sol.isb_m = self.isb
+            sol.isb_bds_m = self.isb_bds
         if sol is not None and snapshot is not None:
             far = np.linalg.norm(sol.ecef - snapshot.ecef) > par.reinit_m
             self.diverged = self.diverged + 1 if far else 0

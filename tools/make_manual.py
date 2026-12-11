@@ -247,7 +247,7 @@ gnsslab live --system both                      # live with the HackRF"""))
     a(PAGE + "<h3>Tab 4 · Navigation</h3>")
     a("<p>Decodes the navigation message: GPS subframes with parity, Galileo I/NAV pages "
       "with CRC, BeiDou B-CNAV1 frames with LDPC and CRC; time of week, week number, ephemeris and clock correction per "
-      "satellite.</p>")
+      "satellite; for BeiDou also the BDGIM ionosphere, UTC, Earth orientation and almanacs.</p>")
     a(figure(shots, "tab4_navigation.png", "Tab 4: navigation message"))
     a(PAGE + "<h3>Tab 5 · Position</h3>")
     a("<p>Computes positions over the recording: latitude, longitude, height, "
@@ -365,7 +365,11 @@ gnsslab guard spoof.bin --fs 2M"""))
     a("<p>With " + c("--system galileo") + " or " + c("both") + " (tab 6: <i>Systems</i>) "
       "GNSS-Lab also receives Galileo E1: acquisition with the BOC(1,1) codes, tracking "
       "on the pilot, I/NAV message with Viterbi decoding and CRC, and a common position "
-      "with a GPS–Galileo receiver bias.</p>")
+      "with a GPS–Galileo receiver bias. BeiDou B1C (" + c("--system all") + ") gets its "
+      "own GPS–BeiDou bias and its own ionosphere model (BDGIM).</p>")
+    a("<p><b>Search prediction.</b> Live, the receiver keeps the almanacs of all three "
+      "systems in the ephemeris cache and searches only satellites above the horizon "
+      "(every fourth search checks all PRNs; " + c("--no-predict") + " switches it off).</p>")
     a("<p><b>OSNMA</b> (Open Service Navigation Message Authentication) lets the receiver "
       "check that ephemeris and clock really come from the Galileo system. GNSS-Lab "
       "collects the 40 OSNMA bits of every page, assembles the root key message "

@@ -1488,6 +1488,17 @@ class NavTab(QtWidgets.QWidget):
             for name, v in e.items():
                 row(z, name, "–" if v is None else value_text(v))
             z.setExpanded(True)
+        for title, d in (("BDGIM ionosphere (page 1)", k.iono), ("BDT–UTC (page 1)", k.utc),
+                         ("Earth orientation (page 3)", k.eop)):
+            if d:
+                z = row(None, title)
+                for name, v in d.items():
+                    row(z, name, "–" if v is None else value_text(v))
+        if k.almanac:
+            z = row(None, "Almanac (pages 2 and 4)", f"{len(k.almanac)} satellites")
+            for prn, a in sorted(k.almanac.items()):
+                row(z, f"C{prn:02d}", f"{a['source']}, √A {a['sqrt_a']:.1f}, "
+                    f"i {np.degrees(a['i0']):.2f}°, health {a['health']}")
         for gnss, g in sorted(k.bgto.items()):
             z = row(None, f"Time offset BDT − {({1: 'GPS', 2: 'Galileo', 3: 'GLONASS'}).get(gnss, gnss)} "
                     "(BGTO, page 3)", f"{g['a0'] * 1e9:+.2f} ns")
@@ -1731,8 +1742,9 @@ class PosTab(QtWidgets.QWidget):
             self.solutions, self.summ = [], None
             self.save_button.setEnabled(False)
             return
+        bdgim = next((k.iono for k in nt.channels if _system(k) == "beidou" and k.iono), None)
         corr = po.Corrections(ionosphere=self.iono.isChecked(),
-                              troposphere=self.tropo.isChecked(), iono_params=iono)
+                              troposphere=self.tropo.isChecked(), iono_params=iono, bdgim=bdgim)
         self.fs = tt.tracks[0].fs
         e = self.main.input(quiet=True)
         est = es.Estimator(self.fs, self.estimator_params(F_L1 - e["fc"] if e else 0.0),
@@ -1830,11 +1842,13 @@ class PosTab(QtWidgets.QWidget):
                             name=f"PRN {p}" if po.system_of(p) == "gps" else _sid_text(p))
 
     def _isb_text(self) -> str:
-        v = [l.isb_m for l in self.solutions if getattr(l, "isb_m", None) is not None]
-        if not v:
-            return ""
-        return (f"GPS–Galileo bias {np.mean(v):+.1f} m (estimated in {len(v)} of "
-                f"{len(self.solutions)} epochs; receiver delays and GGTO residual)")
+        out = []
+        for key, name, off in (("isb_m", "GPS–Galileo", "GGTO"), ("isb_bds_m", "GPS–BeiDou", "BGTO")):
+            v = [getattr(l, key) for l in self.solutions if getattr(l, key, None) is not None]
+            if v:
+                out.append(f"{name} bias {np.mean(v):+.1f} m (estimated in {len(v)} of "
+                           f"{len(self.solutions)} epochs; receiver delays and {off} residual)")
+        return "<br>".join(out)
 
     def save(self):
         if not self.summ:
@@ -2131,7 +2145,9 @@ class LiveTab(QtWidgets.QWidget):
                 f"({', '.join(s.get('names') or map(str, s['satellites']))}) · "
                 f"PDOP {d['pdop']:.1f} · HDOP {d['hdop']:.1f} · residuals {s['rms']:.1f} m"
                 + (f" · GPS–Galileo bias {s['isb_m']:+.1f} m" if s.get("isb_m") is not None
-                   else ""),
+                   else "")
+                + (f" · GPS–BeiDou bias {s['isb_bds_m']:+.1f} m"
+                   if s.get("isb_bds_m") is not None else ""),
                 f"Speed <b>{s['speed']:.1f} m/s</b> ({3.6 * s['speed']:.0f} km/h)"
                 + (f" · clock drift {s['drift_ppm']:+.3f} ppm" if s.get("drift_ppm") is not None
                    else "") if s.get("speed") is not None else "",

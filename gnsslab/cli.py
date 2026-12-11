@@ -879,8 +879,12 @@ def cmd_pos(args):
     if not args.no_iono and iono is None:
         notes.append("no ionosphere parameters received (subframe 4, page 18) – "
                      "Klobuchar with default values")
+    bdgim = None if getattr(args, "klobuchar", False) else \
+        next((k.iono for k in navc if getattr(k, "system", "") == "beidou" and k.iono), None)
+    if bdgim:
+        notes.append("BeiDou: ionosphere from BDGIM (B-CNAV1 page 1)")
     corr = po.Corrections(ionosphere=not args.no_iono, troposphere=not args.no_tropo,
-                          iono_params=iono, isb=args.isb)
+                          iono_params=iono, isb=args.isb, bdgim=bdgim)
     if getattr(args, "sbas", False):
         corr, extra, more = _sbas_corrections(args, corr, tracks, chans)
         chans, notes = chans + extra, notes + more
@@ -911,15 +915,20 @@ def cmd_pos(args):
           f"solver {_solver_text(args)}\n")
     mixed = any(po.is_galileo(k.prn) for k in chans) and any(not po.is_galileo(k.prn)
                                                              for k in chans)
+    mixed_bds = any(po.is_beidou(k.prn) for k in chans) and any(not po.is_beidou(k.prn)
+                                                                for k in chans)
     print("   t [s]  sats  lat [°]      lon [°]     height [m]  PDOP  HDOP  RMS [m]  clock [km]"
-          "  speed [m/s]" + ("  G+E bias [m]" if mixed else ""))
+          "  speed [m/s]" + ("  G+E bias [m]" if mixed else "")
+          + ("  G+C bias [m]" if mixed_bds else ""))
     step = max(1, len(sols) // 12)
     for l in sols[::step]:
         la, lo, h = l.lla
         v = f"{l.speed:11.2f}" if l.speed is not None else "          –"
         print(f"  {(l.sample / fs):6.1f}  {len(l.sats):4d}  {la:10.6f}  {lo:10.6f}  {h:10.1f}  "
               f"{l.dop['pdop']:4.1f}  {l.dop['hdop']:4.1f}  {l.rms:7.1f}  {l.clock_m / 1000:9.2f}"
-              f"  {v}" + (f"  {l.isb_m:+12.1f}" if mixed and l.isb_m is not None else ""))
+              f"  {v}" + (f"  {l.isb_m:+12.1f}" if mixed and l.isb_m is not None else
+                          ("             –" if mixed else ""))
+              + (f"  {l.isb_bds_m:+12.1f}" if mixed_bds and l.isb_bds_m is not None else ""))
     sp = z["spread_m"]
     print(f"""
 Position (mean over {z['epochs']} epochs):
@@ -938,6 +947,11 @@ VDOP {z['dop']['vdop']:.1f}  TDOP {z['dop']['tdop']:.1f}
     if isb:
         print(f"  GPS–Galileo bias (receiver, after GGTO): {np.mean(isb):+.1f} m "
               f"= {np.mean(isb) / 0.299792458:+.1f} ns, spread {np.std(isb):.1f} m")
+    isb_bds = [l.isb_bds_m for l in sols if l.isb_bds_m is not None]
+    if isb_bds:
+        print(f"  GPS–BeiDou bias (receiver, after BGTO): {np.mean(isb_bds):+.1f} m "
+              f"= {np.mean(isb_bds) / 0.299792458:+.1f} ns, spread {np.std(isb_bds):.1f} m "
+              f"(estimated in {len(isb_bds)} of {len(sols)} epochs)")
     if getattr(args, "sbas", False):
         _integrity_report(sols)
     mid = sols[len(sols) // 2]
@@ -1052,6 +1066,8 @@ def _live_line(z: dict) -> str:
 def _osnma_options(p) -> None:
     p.add_argument("--no-osnma", action="store_true",
                    help="do not check the Galileo OSNMA authentication")
+    p.add_argument("--no-predict", action="store_true",
+                   help="search all PRNs (no almanac prediction of the satellites in view)")
     p.add_argument("--osnma-dir", metavar="DIR",
                    help="folder with the public key and Merkle tree files of the GSC OSNMA "
                         "server (default: osnma in the cache folder)")
@@ -1134,6 +1150,7 @@ def cmd_live(args):
                          .get(args.system, (args.system,)),
                          offset_prior=None if args.no_stored_drift else (_drift_start() or None),
                          osnma=not args.no_osnma, osnma_dir=args.osnma_dir,
+                         predict=not args.no_predict,
                          sbas=args.sbas, sbas_test=args.sbas_test,
                          sbas_ranging=args.sbas_ranging,
                          sbas_ranging_anyway=args.sbas_ranging_anyway)
@@ -1176,7 +1193,11 @@ def cmd_live(args):
           f"PDOP {zz['dop']['pdop']:.1f}, time {zz['utc']}")
     last = rx.solutions[-1]
     print(f"  satellites: {', '.join(po.sat_label(i) for i in last.sats)}"
-          + (f", GPS–Galileo bias {last.isb_m:+.1f} m" if last.isb_m is not None else ""))
+          + (f", GPS–Galileo bias {last.isb_m:+.1f} m" if last.isb_m is not None else "")
+          + (f", GPS–BeiDou bias {last.isb_bds_m:+.1f} m" if last.isb_bds_m is not None
+             else ""))
+    if rx.almanac.items:
+        print("  almanacs: " + ", ".join(f"{n} {s}" for s, n in sorted(rx.almanac.systems().items())))
     if rx.estimator.lo_hz is not None:
         print(f"  HackRF local oscillator off by {rx.estimator.lo_hz:+.1f} Hz "
               f"(code−carrier drift, corrected)")
@@ -1517,8 +1538,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("pos", help="stage 4: determine the position")
     p.add_argument("--isb", choices=("auto", "estimate", "fixed"), default="auto",
-                   help="GPS–Galileo receiver bias: auto = estimate with ≥ 2 satellites of "
-                        "each system and ≥ 6 in all, estimate = always, fixed = 0 (only GGTO)")
+                   help="GPS–Galileo and GPS–BeiDou receiver bias: auto = estimate with ≥ 2 "
+                        "satellites of the system and one measurement more than unknowns, "
+                        "estimate = always, fixed = 0 (only GGTO/BGTO)")
+    p.add_argument("--klobuchar", action="store_true",
+                   help="BeiDou with the GPS ionosphere model instead of BDGIM")
     _common_input(p)
     p.add_argument("--tracks", metavar="NPZ",
                    help="saved tracks from 'gnsslab track --npz' (otherwise tracking runs)")

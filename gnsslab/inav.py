@@ -78,9 +78,27 @@ WORDS: _W = {
         ("t0t", 8, 3600, False), ("wn0t", 8, 1, False), ("wn_lsf", 8, 1, False),
         ("dn", 3, 1, False), ("dt_lsf", 8, 1, True), ("tow", 20, 1, False),
         ("spare6", 3, 1, False)),
-    10: (("ioda", 4, 1, False), ("alm_omega0", 16, 1, False), ("alm_omega_dot", 11, 1, False),
-         ("alm_m0", 16, 1, False), ("alm_af0", 16, 1, False), ("alm_af1", 13, 1, False),
-         ("alm_e5b_hs", 2, 1, False), ("alm_e1b_hs", 2, 1, False),
+    # almanac (Galileo OS SIS ICD 4.3.5): three satellites in words 7–10
+    7: (("ioda", 4, 1, False), ("wna", 2, 1, False), ("toa", 10, 600, False),
+        ("svid1", 6, 1, False), ("dsqrt_a", 13, 2 ** -9, True), ("e", 11, 2 ** -16, False),
+        ("omega", 16, PI * 2 ** -15, True), ("delta_i", 11, PI * 2 ** -14, True),
+        ("omega0", 16, PI * 2 ** -15, True), ("omega_dot", 11, PI * 2 ** -33, True),
+        ("m0", 16, PI * 2 ** -15, True), ("spare7", 6, 1, False)),
+    8: (("ioda", 4, 1, False), ("af0", 16, 2 ** -19, True), ("af1", 13, 2 ** -38, True),
+        ("e5b_hs", 2, 1, False), ("e1b_hs", 2, 1, False), ("svid2", 6, 1, False),
+        ("dsqrt_a_2", 13, 2 ** -9, True), ("e_2", 11, 2 ** -16, False),
+        ("omega_2", 16, PI * 2 ** -15, True), ("delta_i_2", 11, PI * 2 ** -14, True),
+        ("omega0_2", 16, PI * 2 ** -15, True), ("omega_dot_2", 11, PI * 2 ** -33, True),
+        ("spare8", 1, 1, False)),
+    9: (("ioda", 4, 1, False), ("wna", 2, 1, False), ("toa", 10, 600, False),
+        ("m0_2", 16, PI * 2 ** -15, True), ("af0_2", 16, 2 ** -19, True),
+        ("af1_2", 13, 2 ** -38, True), ("e5b_hs_2", 2, 1, False), ("e1b_hs_2", 2, 1, False),
+        ("svid3", 6, 1, False), ("dsqrt_a_3", 13, 2 ** -9, True), ("e_3", 11, 2 ** -16, False),
+        ("omega_3", 16, PI * 2 ** -15, True), ("delta_i_3", 11, PI * 2 ** -14, True)),
+    10: (("ioda", 4, 1, False), ("omega0_3", 16, PI * 2 ** -15, True),
+         ("omega_dot_3", 11, PI * 2 ** -33, True), ("m0_3", 16, PI * 2 ** -15, True),
+         ("af0_3", 16, 2 ** -19, True), ("af1_3", 13, 2 ** -38, True),
+         ("e5b_hs_3", 2, 1, False), ("e1b_hs_3", 2, 1, False),
          ("a0g", 16, 2 ** -35, True), ("a1g", 12, 2 ** -51, True), ("t0g", 8, 3600, False),
          ("wn0g", 6, 1, False)),
 }
@@ -251,6 +269,7 @@ class InavChannel:
     week: Optional[int] = None      # GST week (GPS week = GST week + 1024)
     note: str = ""
     system: str = "galileo"
+    almanac: Dict[int, dict] = field(default_factory=dict)   # SVID → almanac (common form)
 
     @property
     def crc_errors(self) -> int:
@@ -268,7 +287,7 @@ class InavChannel:
                 "pages": [p.as_dict() for p in self.pages], "crc_errors": self.crc_errors,
                 "inverted": self.inverted, "week": self.week, "time_mark": self.time_mark(),
                 "ephemeris": self.ephemeris, "iono": self.iono, "utc": self.utc,
-                "ggto": self.ggto, "note": self.note}
+                "ggto": self.ggto, "almanac": self.almanac, "note": self.note}
 
 
 def soft_symbols(track) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -388,6 +407,13 @@ def _assemble(ch: InavChannel) -> None:
                                                   "wn_lsf", "dn", "dt_lsf")}
     if 10 in words:
         ch.ggto = {key: words[10][key] for key in ("a0g", "a1g", "t0g", "wn0g")}
+    # almanacs (words 7–10); the 2-bit WNa is resolved with the time of reception
+    from .almanac import from_galileo, resolve_week
+    tow = next((p.tow_s for p in reversed(good) if p.tow_s is not None), None)
+    if ch.week is not None and tow is not None:
+        t_now = (ch.week + GST_WEEK_OFFSET) * 604800.0 + tow
+        for a in from_galileo([(p.word_type, p.fields) for p in good]):
+            ch.almanac[a["prn"]] = resolve_week(a, t_now)
     # ephemeris: words 1-4 with the same IODnav
     iods = [set(words.get(("iod", t), {})) for t in (1, 2, 3, 4)]
     common = set.intersection(*iods) if all(iods) else set()

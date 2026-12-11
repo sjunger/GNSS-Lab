@@ -37,7 +37,7 @@ Intervals per SBAS satellite, counted in a 10-minute recording.
 | 24 | mixed fast / long-term | long-term half used | not sent | tests only |
 | 25 | long-term corrections | satellite position and clock | every ~18 s | ✓ real data (IODEs match) |
 | 26 | ionospheric delays | slant delay instead of Klobuchar; σ_GIVE | every ~10 s | ✓ real data |
-| 27 | service message | δUDRE at the user position | every ~3–4 min, one box over Europe | ✓ real data; triangle rule assumed |
+| 27 | service message | δUDRE at the user position | every ~3–4 min, one box over Europe | ✓ real data; layout and tables match Wireshark; triangle corners not in any free source (conservative) |
 | 28 | clock/ephemeris covariance | – | not sent (excludes 27) | – |
 | 63 | null message | – | – | – |
 
@@ -89,6 +89,15 @@ monitored, 15 = do not use; otherwise σ²_UDRE from a table (0.052 … 2078 m²
 
 AI gives the degradation factor a (0 … 5.8 mm/s²) and the update interval
 I_fc (60 … 6 s; DO-229 table A-8, the user time-outs are 3·I_fc and 2·I_fc).
+
+Checks against independent sources:
+- **a column:** the factors a 0 … 5.80 mm/s² are the same as in the Wireshark
+  SBAS dissector, which cites ICAO Annex 10, table B-72.
+- **I_fc column:** only the end points are confirmed. The gAGE/UPC SBAS slides
+  give the precision approach time-outs from type 7 as "between 12 to 120
+  sec", which is 2·I_fc for I_fc 6 … 60 s.
+- **Rows in between:** not checked against a source. For EGNOS (AI 15) only
+  the last row counts.
 ε_fc = a·(t − t_fc + t_lat)²/2.
 
 - **Seen:** t_lat = 3 s; AI = 15 for every satellite (a = 5.8 mm/s², I_fc = 6 s).
@@ -162,8 +171,9 @@ Field layout as in RTKLIB `decode_sbstype9`.
 | 137 | GLONASS indicator | |
 
 The first 104 bits have the format of the GPS UTC parameters; GPS time of week
-and week number follow. The bit positions after bit 104 are reconstructed and
-fit the real data exactly: TOW and week match the reception time, Δt_LS = 18 s.
+and week number follow. The layout matches the Wireshark SBAS dissector bit
+for bit. It fits the real data exactly: TOW and week match the reception time,
+and Δt_LS = 18 s.
 
 - **Use:** SNT − GPS = (A0 + A1·Δt)_SBAS − (A0 + A1·Δt)_GPS goes into the GEO
   clock for ranging. It is only used below 1 µs; SNT follows GPS time within
@@ -260,7 +270,8 @@ Offsets count from the bit after the velocity code.
 | 22 + 35·r … | per region: lat1 8 bits s, lon1 9 bits s, lat2 8 bits s, lon2 9 bits s [°], shape (0 triangle, 1 quadrangle) |
 
 δUDRE factor per indicator: 1, 1.1, 1.25, 1.5, 2, 3, 4, 5, 6, 8, 10, 20, 30,
-40, 50, 100.
+40, 50, 100. The same in the Wireshark SBAS dissector (ICAO Annex 10, table
+B-74), as is the shape bit (0 triangle, 1 quadrangle).
 
 - **Use:** σ_UDRE × δUDRE at the user position, from a complete set (all
   message numbers, one IODS). Of the regions that contain the user, the
@@ -291,6 +302,10 @@ The complete list for the whole project is in [references.md](references.md).
 - RTCA DO-229 (SBAS MOPS), appendix A. Not available here; field layouts
   come from the sources below and from checks against real data.
 - RTKLIB `src/sbas.c` (T. Takasu, BSD-2-Clause): IGP band tables, type 9 layout.
+- Wireshark SBAS L1 dissector (`packet-sbas_l1.c`): type 7, 10, 12 and 27
+  layouts and tables, citing ICAO Annex 10.
+- J. Sanz, J. M. Juan (gAGE/UPC), SBAS lecture slides: degradation model,
+  time-outs.
 - [Navipedia: The EGNOS SBAS Message Format Explained](https://gssc.esa.int/navipedia/index.php/The_EGNOS_SBAS_Message_Format_Explained):
   purpose of types 12 and 27, time-outs.
 - T. Walter, Stanford GPS Lab: [Satellite Based Augmentation Systems (book chapter 14)](https://web.stanford.edu/group/scpnt/gpslab/pubs/books/Chapter14SBAS.pdf):

@@ -69,12 +69,17 @@ messages would be mostly quantisation noise (0 or ±3 cm/s). Its degradation
 term ε_rrc (DO-229 A.4.5.1.2) is in the error budget all the same:
 - ε_rrc is 0 when the IODFs of the last two fast corrections follow each
   other (mod 3), that is, when no correction was missed.
+- The formula is the same as on the gAGE/UPC SBAS slides. Those slides write
+  "mod 2" for the IODF test. Since the IODF counts 0, 1, 2 (3 = alarm), that
+  would flag every step from 2 to 0 as a gap, so mod 3 is kept.
 - Otherwise ε_rrc = (a·I_fc/4 + B_rrc/Δt)·(t − t_of).
 - With IODF 3 (alarm) the rule around I_fc/2 applies.
 - For EGNOS it is 0 almost always.
 
 The fast correction time-out is 3·I_fc and the ε_er threshold 2·I_fc. I_fc
-comes from type 7 (DO-229 table A-8; EGNOS AI 15 → I_fc 6 s, so 18 s and
+comes from type 7 (DO-229 table A-8; the end points 12 and 120 s of the
+precision approach time-out are confirmed by the gAGE/UPC slides, see
+[sbas_message_types.md](sbas_message_types.md); EGNOS AI 15 → I_fc 6 s, so 18 s and
 12 s as before).
 
 Type 12: SNT − GPS = (A0 + A1·Δt) of type 12 minus that of the GPS UTC

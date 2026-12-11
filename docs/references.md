@@ -22,6 +22,7 @@ added here when they are used.
 | T. Walter, *Satellite Based Augmentation Systems*, book chapter 14, Stanford GPS Laboratory, [PDF](https://web.stanford.edu/group/scpnt/gpslab/pubs/books/Chapter14SBAS.pdf) | EGNOS GEO satellites without ranging; EGNOS type 27 as a box around Europe |
 | Navipedia (ESA), [The EGNOS SBAS Message Format Explained](https://gssc.esa.int/navipedia/index.php/The_EGNOS_SBAS_Message_Format_Explained) | Purpose of the SBAS message types, type 12 structure (UTC parameters in GPS format, then GPS time), type 27 rules (IODS, priority, time-out 86 400 s) |
 | NovAtel OEM7 documentation, [SBAS27 log](https://docs.novatel.com/OEM7/Content/Logs/SBAS27.htm) | Type 27 fields per region (two coordinates, shape 0 = triangle, 1 = square) |
+| J. Sanz, J. M. Juan (gAGE/UPC), lecture slides *Augmentation Systems*, [PDF](https://server.gage.upc.edu/TEACHING_MATERIAL/GMB2022/SLIDES/L12.Augmentation_Systems.pdf) | Check of the degradation model: σ_flt, ε_fc, ε_rrc, ε_ltc, ε_er; message time-outs; fast correction time-outs from type 7 between 12 and 120 s |
 | ICAO, [SBAS Authentication SARPs (draft)](https://www.icao.int/sites/default/files/airnavigation/CNS/Draft-SARPs.pdf) | Consulted for types 12 and 27; no field details for them |
 | R. Hatch, *The synergism of GPS code and carrier measurements*, 3rd International Geodetic Symposium on Satellite Doppler Positioning, 1982 | Carrier smoothing of the pseudoranges (Hatch filter), [stage 6C](stage6_accuracy.md) |
 | Maidenhead locator system (IARU) | Locator from position and back, plausibility check |
@@ -31,6 +32,7 @@ added here when they are used.
 | Source | Used for |
 |---|---|
 | [RTKLIB](https://github.com/tomojitakasu/RTKLIB), T. Takasu, `src/sbas.c` (BSD-2-Clause) | IGP band tables of the ionospheric grid; field layout of SBAS type 9. Read only, not run. Credited in `sbas.py`. |
+| [Wireshark](https://gitlab.com/wireshark/wireshark), SBAS L1 dissector `epan/dissectors/packet-sbas_l1.c` (GPL-2.0-or-later) | Check of field layouts and tables (it cites ICAO Annex 10, Appendix B): type 7 factors a (table B-72), δUDRE (table B-74), type 27 shape bit, type 12 layout, type 10 fields. Read only. |
 | [HackRF](https://github.com/greatscottgadgets/hackrf) tools (`hackrf_transfer`, `hackrf_info`) | Recording, only in receive mode (`-r`) |
 | NumPy, SciPy, PySide6, pyqtgraph, matplotlib | Signal processing, user interface, plots |
 

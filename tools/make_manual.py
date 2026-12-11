@@ -478,6 +478,8 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
         [c("stage6_accuracy.md"), "Kalman filter, carrier smoothing, velocity"],
         [c("stage6_galileo.md"), "Galileo E1, I/NAV, OSNMA"],
         [c("stage6_sbas.md"), "EGNOS / SBAS"],
+        [c("sbas_message_types.md"), "SBAS message types: fields, EGNOS values"],
+        [c("references.md"), "references: standards, literature, software"],
     ], [35, 65]))
     a("<p>GNSS-Lab is free software under the GNU General Public License v3.0 or later "
       "(see " + c("LICENSE") + "). It comes with no warranty. Copyright Stefan Junger · "

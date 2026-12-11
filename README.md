@@ -48,7 +48,7 @@ channels:
 | 6A | Guard against jamming and spoofing | done | `gnsslab guard` → [docs](docs/stage6_guard.md) |
 | 6C | Accuracy: Doppler velocity, carrier smoothing, Kalman filter | done | `gnsslab pos`/`live --solver` → [docs](docs/stage6_accuracy.md) |
 | 6B | Galileo E1: codes, acquisition, tracking, I/NAV, common GPS + Galileo position, OSNMA | done | `gnsslab pos --system both` → [docs](docs/stage6_galileo.md) |
-| 6D | EGNOS/SBAS: messages, fast and long-term corrections | first version | `gnsslab sbas`, `pos --sbas`, `live --sbas` → [docs](docs/stage6_sbas.md) |
+| 6D | EGNOS/SBAS: corrections, ionospheric grid, protection levels (HPL/VPL) | done | `gnsslab sbas`, `pos --sbas`, `live --sbas` → [docs](docs/stage6_sbas.md), [message types](docs/sbas_message_types.md) |
 
 > **Renamed.** Until December 2026 the project was called *GPS-Lab*. The
 > command `gpslab` still works as an alias of `gnsslab`; settings, the
@@ -171,6 +171,29 @@ gnsslab synth spoof.bin --locator JO31jf --fs 2M --duration 20 --spoofer JO31nr:
 gnsslab guard spoof.bin --fs 2M
 ```
 
+## EGNOS (SBAS)
+
+GNSS-Lab receives the European SBAS EGNOS on L1 (`gnsslab sbas`, `pos --sbas`,
+`live --sbas`, check box *EGNOS* in tab 6). It decodes these message types:
+
+- **Corrections:** fast corrections (types 2–5) and long-term corrections
+  (24/25) for GPS.
+- **Ionosphere:** the grid (18/26), which replaces the Klobuchar model.
+- **Integrity:** degradation (7/10) and service regions with δUDRE (27), used
+  for horizontal and vertical protection levels (HPL/VPL, RTCA DO-229).
+- **Time and orbits:** SBAS network time (12) and the GEO orbit (9).
+
+What EGNOS sent in our recordings:
+
+- S121 and S136 are operational. S148 sends test mode (type 0) only.
+- Type 9 has URA 15, so EGNOS offers no ranging.
+- Type 27 is one box from 20° to 72° N and 40° W to 40° E.
+- The ionospheric grid needs 2–5 minutes after the start.
+
+All message types, with fields, scale factors, observed values and how well
+each is checked: **[docs/sbas_message_types.md](docs/sbas_message_types.md)**.
+Algorithms and results: [docs/stage6_sbas.md](docs/stage6_sbas.md).
+
 ## Project structure
 
 ```
@@ -234,6 +257,11 @@ gnsslab synth demo.bin --locator JO31jf --duration 45 --count 8 --seed 2
 .venv/bin/python tools/manual_screenshots.py demo.bin shots
 .venv/bin/python tools/make_manual.py shots          # writes docs/GNSS-Lab-Manual.pdf
 ```
+
+## References
+
+All standards, literature and software that GNSS-Lab is based on are listed
+in **[docs/references.md](docs/references.md)**, with what each was used for.
 
 ## Inspiration
 

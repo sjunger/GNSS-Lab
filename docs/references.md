@@ -1,0 +1,53 @@
+# References
+
+Sources that GNSS-Lab is based on or was checked against, grouped by kind.
+For each source the list says what it was used for and where. New sources are
+added here when they are used.
+
+## Interface specifications and standards
+
+| Source | Used for | Where |
+|---|---|---|
+| **IS-GPS-200**, Navstar GPS Space Segment / Navigation User Interfaces | C/A codes (G1/G2 taps), LNAV message (subframes, parity, TOW, week), ephemeris and clock model (table 20-IV), Klobuchar ionosphere model (20.3.3.5.2.5), UTC parameters | `cacode.py`, `navigation.py`, `position.py`; [stage 1](stage1_acquisition.md), [3](stage3_navigation.md), [4](stage4_position.md) |
+| **Galileo OS SIS ICD**, European GNSS (Galileo) Open Service Signal-In-Space Interface Control Document | E1-B/C memory codes (annex C), BOC(1,1), I/NAV pages, field layout and scale factors (section 4.3), convolutional code, interleaver, CRC-24Q, GST−GPS offset (GGTO) | `galileo.py`, `inav.py`; [stage 6B](stage6_galileo.md) |
+| **Galileo OSNMA SIS ICD**, issue 1.1 | OSNMA field layout, MAC look-up table (annex C), TESLA key chain, DSM-KROOT / DSM-PKR | `osnma.py`; [stage 6B](stage6_galileo.md) |
+| **Galileo OSNMA Receiver Guidelines**, issue 1.3 | Verification steps; test vectors of annex A are in the unit tests | `osnma.py`, `tests/test_osnma.py` |
+| **RTCA DO-229** (MOPS for GPS/SBAS airborne equipment), appendices A and J | SBAS messages, corrections, degradation (ε_fc, ε_rrc, ε_ltc, ε_er, ε_iono), protection levels, ionospheric grid interpolation, type 27 regions | `sbas.py`; [stage 6D](stage6_sbas.md), [message types](sbas_message_types.md). The document itself was **not available**: field layouts come from the sources below and were checked against real data. |
+| **WGS 84** | Earth model (ellipsoid, Earth rotation rate, GM) | `navigation.py`, `position.py` |
+
+## Literature and web pages
+
+| Source | Used for |
+|---|---|
+| T. Walter, *Satellite Based Augmentation Systems*, book chapter 14, Stanford GPS Laboratory, [PDF](https://web.stanford.edu/group/scpnt/gpslab/pubs/books/Chapter14SBAS.pdf) | EGNOS GEO satellites without ranging; EGNOS type 27 as a box around Europe |
+| Navipedia (ESA), [The EGNOS SBAS Message Format Explained](https://gssc.esa.int/navipedia/index.php/The_EGNOS_SBAS_Message_Format_Explained) | Purpose of the SBAS message types, type 12 structure (UTC parameters in GPS format, then GPS time), type 27 rules (IODS, priority, time-out 86 400 s) |
+| NovAtel OEM7 documentation, [SBAS27 log](https://docs.novatel.com/OEM7/Content/Logs/SBAS27.htm) | Type 27 fields per region (two coordinates, shape 0 = triangle, 1 = square) |
+| ICAO, [SBAS Authentication SARPs (draft)](https://www.icao.int/sites/default/files/airnavigation/CNS/Draft-SARPs.pdf) | Consulted for types 12 and 27; no field details for them |
+| R. Hatch, *The synergism of GPS code and carrier measurements*, 3rd International Geodetic Symposium on Satellite Doppler Positioning, 1982 | Carrier smoothing of the pseudoranges (Hatch filter), [stage 6C](stage6_accuracy.md) |
+| Maidenhead locator system (IARU) | Locator from position and back, plausibility check |
+
+## Software
+
+| Source | Used for |
+|---|---|
+| [RTKLIB](https://github.com/tomojitakasu/RTKLIB), T. Takasu, `src/sbas.c` (BSD-2-Clause) | IGP band tables of the ionospheric grid; field layout of SBAS type 9. Read only, not run. Credited in `sbas.py`. |
+| [HackRF](https://github.com/greatscottgadgets/hackrf) tools (`hackrf_transfer`, `hackrf_info`) | Recording, only in receive mode (`-r`) |
+| NumPy, SciPy, PySide6, pyqtgraph, matplotlib | Signal processing, user interface, plots |
+
+## Inspiration
+
+- Milosch Meriac, [“Bare-metal GPS: Hello, satellite! Learning signal
+  processing in Python, all the way down to the FPGA”](https://fahrplan.events.ccc.de/congress/2026/fahrplan/event/bare-metal-gps-hello-satellite-learning-signal-pro/),
+  40C3 talk (announced description).
+
+## Own measurements
+
+Recordings with a HackRF One (PortaPack H2, TCXO) and an active GNSS antenna at
+a window in JO31jf (see the README, section *Hardware*):
+
+- 10 and 11 December 2026: EGNOS, four recordings of 6–15 minutes
+- earlier recordings for GPS, Galileo and live operation (see the stage
+  documents)
+
+The results are in the stage documents. The recordings themselves are not
+part of the repository.

@@ -13,7 +13,7 @@ Office, December 2017), see [references.md](references.md).
 | 2 | Tracking (pilot PLL, BOC DLL, 1800-chip secondary code) | done |
 | 3 | B-CNAV1 message (BCH, LDPC, interleaver, CRC, ephemeris, BGTO) | done |
 | 4 | Common GPS + Galileo + BeiDou position (time scales) | done |
-| 5 | Live operation and user interface | open |
+| 5 | Live operation and user interface | done |
 
 ## The signal
 
@@ -166,10 +166,40 @@ free sky is still to come.
 The Doppler check of all eleven satellites gives the same receiver offset
 (−528 Hz ± 0.5 Hz). The BeiDou orbits and the time scale are thus correct.
 
+## Live operation and user interface (step 5)
+
+`gnsslab live --system beidou` or `--system all` (GUI: selector next to the
+source, *BeiDou* or *GPS + Galileo + BeiDou*) takes BeiDou into live
+operation:
+
+- **Search.** The systems are searched in turn; BeiDou takes over the
+  frequency offset of the GPS search or of the position fix. It searches
+  10 ms blocks, at least 80 ms. With 50 Hz Doppler steps it is the slowest
+  search: about 20 s of computing for 80 ms and 40 PRNs, in its own process.
+  A satellite whose search result is older than 1 s is confirmed with a
+  short search of 200 ms around its Doppler first, as for Galileo: the BOC
+  DLL could otherwise lock onto a side peak.
+- **Navigation.** B-CNAV1 is decoded only when a new 18 s frame is complete
+  in the stored window (36 s). The last four frames are kept. The first frame
+  gives the time mark, the ephemeris and, with page 3, the BDT − GPS offset.
+- **Position.** The time mark moves to GPS time with 14 s and BGTO; the
+  guard checks the BeiDou orbits (MEO 27 906 km, IGSO/GEO 42 162 km).
+- **Display.** Channels as C22, C30 …; *Subframes/pages* counts the frames.
+
+The step tabs of the user interface show BeiDou in every step: search
+(bars after GPS and Galileo), tracking (data symbols in quadrature, pilot
+I/Q), navigation (frames with SOH and SOW, red = CRC error; ephemeris, BGTO
+and subframe 3 fields in the tree) and position.
+
+**Replay of the real recording** (150 s, all three systems, as fast as
+possible): 4 GPS, 4 Galileo and 3 BeiDou satellites. The BeiDou time marks
+and ephemerides came at 39 s (the first complete frame after the search),
+the first position at 33 s with GPS and Galileo. Over the last 31 solutions
+(Kalman filter): PDOP 3.0, residuals RMS 2.6 m, all plausibility checks
+passed, compute load 66 % of one core.
+
 ## Open
 
-- Live operation (`gnsslab live`) and the user interface do not handle
-  BeiDou yet (step 5).
 - BDGIM ionosphere, almanacs, UTC and EOP of subframe 3.
 - An inter-system bias for BeiDou, as for Galileo, once more satellites
   are visible.

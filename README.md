@@ -6,7 +6,7 @@
 > navigation, timing or any safety-related purpose. Interfaces and file
 > formats may change at any time.
 
-A GNSS receiver in Python (GPS L1 C/A and, since stage 6B, Galileo E1),
+A GNSS receiver in Python (GPS L1 C/A; since stage 6B Galileo E1, since stage 7 BeiDou B1C),
 built step by step, that processes IQ data
 from a **HackRF One** – from the satellite search to your own position.
 It is a learning project: every stage can be followed, visualised and tested
@@ -49,7 +49,7 @@ channels:
 | 6C | Accuracy: Doppler velocity, carrier smoothing, Kalman filter | done | `gnsslab pos`/`live --solver` → [docs](docs/stage6_accuracy.md) |
 | 6B | Galileo E1: codes, acquisition, tracking, I/NAV, common GPS + Galileo position, OSNMA | done | `gnsslab pos --system both` → [docs](docs/stage6_galileo.md) |
 | 6D | EGNOS/SBAS: corrections, ionospheric grid, protection levels (HPL/VPL) | done | `gnsslab sbas`, `pos --sbas`, `live --sbas` → [docs](docs/stage6_sbas.md), [message types](docs/sbas_message_types.md) |
-| 7 | BeiDou B1C: Weil codes, acquisition, tracking, B-CNAV1 (BCH, LDPC), common GPS + Galileo + BeiDou position | done (live and GUI open) | `gnsslab pos --system all` → [docs](docs/stage7_beidou.md) |
+| 7 | BeiDou B1C: Weil codes, acquisition, tracking, B-CNAV1 (BCH, LDPC), common GPS + Galileo + BeiDou position, live operation | done | `gnsslab pos`/`live --system all` → [docs](docs/stage7_beidou.md) |
 
 > **Renamed.** Until December 2026 the project was called *GPS-Lab*. The
 > command `gpslab` still works as an alias of `gnsslab`; settings, the
@@ -224,7 +224,8 @@ gnsslab/
   cli.py           command line `gnsslab`
   gui.py           user interface (PySide6 + pyqtgraph)
   desktop.py       desktop icons for macOS, Linux, Windows
-  resources/       app icon (PNG, ICO, ICNS), Galileo E1 code tables
+  resources/       app icon (PNG, ICO, ICNS), Galileo E1 code tables, BeiDou B1C code
+                   parameters and LDPC matrices
 install.sh / install.bat, start.sh / start.bat
 tools/             helper scripts (icon, PDF manual: manual_screenshots.py, make_manual.py)
 tests/             pytest tests (synthetic data)

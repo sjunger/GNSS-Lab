@@ -191,11 +191,13 @@ indicator below 0.3. In live operation the limit is 4 s, for files 2 s.
   week is remembered, the time of day is shown correctly even without the
   week.
 
-## Galileo
+## Galileo and BeiDou
 
 With `--system both` (GUI: selector next to the source) the live receiver
 uses Galileo E1 as well – see
-[stage 6B](stage6_galileo.md#live-operation-and-user-interface).
+[stage 6B](stage6_galileo.md#live-operation-and-user-interface). With
+`--system all` it adds BeiDou B1C – see
+[stage 7](stage7_beidou.md#live-operation-and-user-interface-step-5).
 
 ## Limits
 

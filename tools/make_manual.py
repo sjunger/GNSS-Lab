@@ -95,7 +95,7 @@ def content(shots: str) -> str:
 <h1 align="center" style="font-size: 30pt;">GNSS-Lab</h1>
 <p align="center" style="font-size: 15pt; color: {BLUE};">User manual</p>
 <p align="center">GNSS software receiver for HackRF One IQ data<br>
-GPS L1 C/A · Galileo E1 · live operation · jamming and spoofing guard · OSNMA</p>
+GPS L1 C/A · Galileo E1 · BeiDou B1C · live operation · jamming and spoofing guard · OSNMA</p>
 <p align="center" class="small">Version {__version__} · {today}</p>
 <p>&nbsp;</p>
 """)
@@ -147,6 +147,7 @@ Source code: <a href="https://github.com/sjunger/GNSS-Lab">https://github.com/sj
         ["6B", "Galileo E1 incl. OSNMA authentication", c("--system galileo|both")],
         ["6C", "Accuracy: Doppler velocity, carrier smoothing, Kalman filter", c("--solver")],
         ["6D", "EGNOS (SBAS) corrections, also live", c("sbas") + ", " + c("--sbas")],
+        ["7", "BeiDou B1C with the B-CNAV1 message, also live", c("--system beidou|all")],
     ], [10, 60, 30]))
 
     # ---------------------------------------------------------------- 2
@@ -214,6 +215,7 @@ Source code: <a href="https://github.com/sjunger/GNSS-Lab">https://github.com/sj
 gnsslab info gps_l1_60s.bin --plot              # level and spectrum
 gnsslab acq  gps_l1_60s.bin --plot              # satellite search
 gnsslab pos  gps_l1_60s.bin --system both       # GPS + Galileo position
+gnsslab pos  gps_l1_60s.bin --system all        # GPS + Galileo + BeiDou
 gnsslab live --system both                      # live with the HackRF"""))
 
     # ---------------------------------------------------------------- 5
@@ -230,7 +232,8 @@ gnsslab live --system both                      # live with the HackRF"""))
       "be an interferer.</p>")
     a(figure(shots, "tab1_recording.png", "Tab 1: level and spectrum of a recording"))
     a(PAGE + "<h3>Tab 2 · Satellite search</h3>")
-    a("<p>Searches all PRNs (GPS 1–32, Galileo E1–E36) over code phase and Doppler. "
+    a("<p>Searches all PRNs (GPS 1–32, Galileo E01–E36, BeiDou C19–C58) over code phase "
+      "and Doppler. "
       "Bar chart of the peak ratio per satellite, table with Doppler, code phase and "
       "C/N0, and the correlation surface of the selected satellite. The frequency "
       "offset of the receiver is estimated from the detections – or taken over from "
@@ -243,7 +246,7 @@ gnsslab live --system both                      # live with the HackRF"""))
     a(figure(shots, "tab3_tracking.png", "Tab 3: tracking"))
     a(PAGE + "<h3>Tab 4 · Navigation</h3>")
     a("<p>Decodes the navigation message: GPS subframes with parity, Galileo I/NAV pages "
-      "with CRC; time of week, week number, ephemeris and clock correction per "
+      "with CRC, BeiDou B-CNAV1 frames with LDPC and CRC; time of week, week number, ephemeris and clock correction per "
       "satellite.</p>")
     a(figure(shots, "tab4_navigation.png", "Tab 4: navigation message"))
     a(PAGE + "<h3>Tab 5 · Position</h3>")
@@ -254,8 +257,8 @@ gnsslab live --system both                      # live with the HackRF"""))
     a(figure(shots, "tab5_position.png", "Tab 5: position"))
     a(PAGE + "<h3>Tab 6 · Live</h3>")
     a("<p>Continuous reception from the HackRF – or replay of a recording – with "
-      "channel list, sky view and a position every second. Systems: GPS, Galileo or "
-      "both. The column <i>OSNMA/EGNOS</i> shows per Galileo satellite whether its "
+      "channel list, sky view and a position every second. Systems: GPS, Galileo, "
+      "BeiDou or a combination. The column <i>OSNMA/EGNOS</i> shows per Galileo satellite whether its "
       "ephemeris and clock are authenticated (green), a tag was wrong (red) or the "
       "operator sent the OSNMA alert (orange); for GPS satellites it shows "
       "<i>EGNOS</i> when an EGNOS correction applies (check box <i>EGNOS</i>, chapter 10). The guard shows its traffic light and the table of all "
@@ -268,13 +271,15 @@ gnsslab live --system both                      # live with the HackRF"""))
       "command; " + c("gnsslab COMMAND --help") + " lists all of them. Common to the "
       "processing commands: " + c("--fs") + " (sample rate, default 4e6), " + c("--format") +
       " (int8 for the HackRF, uint8, int16, float32), " + c("--fc") + " (centre "
-      "frequency, default 1575.42 MHz), " + c("--system gps|galileo|both") + ".</p>")
+      "frequency, default 1575.42 MHz), " + c("--system gps|galileo|beidou|both|all") +
+      " (both = GPS + Galileo, all = GPS + Galileo + BeiDou).</p>")
     cmds = [
         ("record FILE", "record with the HackRF (receive only)",
          "--duration, --lna, --vga, --amp, --no-antenna-power, --overwrite"),
         ("info FILE", "level, clipping, DC and spectrum", "--plot, --save PNG, --section"),
         ("synth FILE", "synthetic recording (file only)",
-         "--duration, --locator, --count, --galileo N, --sat, --jammer, --spoofer, --seed"),
+         "--duration, --locator, --count, --galileo N, --beidou N, --sat, --jammer, --spoofer, "
+         "--seed"),
         ("acq FILE", "stage 1: satellite search",
          "--ms, --doppler, --refine MS, --prn, --json, --plot, --surface PRN"),
         ("track FILE", "stage 2: tracking",

@@ -1500,6 +1500,9 @@ class LiveReceiver:
         system = f.get("system", "gps")
         sid = po.sat_id(system, f["prn"])
         cls, per_s = SYSTEM_INFO[system][:2]
+        if system == "b1i":
+            from .b1itracking import tracker_class
+            cls = tracker_class(f["prn"])             # GEO: D2 tracker (beta)
         period = self.fs / per_s / (1 + f["doppler"] / CARRIER.get(system, F_L1))
         m = max(0, int(np.ceil((target - f["code_start"]) / period)))
         start = ChannelStart(f["prn"], f["doppler"], f["code_start"] + m * period,
@@ -1786,7 +1789,9 @@ class LiveReceiver:
             if lc.eph is None or lc.eph.get("iode") != eph.get("iode") or \
                     lc.eph.get("toe") != eph.get("toe"):
                 lc.eph, lc.eph_source = eph, "received"
-                self.report(f"{po.sat_label(lc.prn)}: ephemeris received (AODE {eph['iode']})")
+                beta = ", D2 decoder beta – untested" if eph.get("geo") else ""
+                self.report(f"{po.sat_label(lc.prn)}: ephemeris received (AODE {eph['iode']}"
+                            f"{beta})")
 
     def _take_almanacs(self, system: str, almanacs: Dict[int, dict], week: Optional[int],
                        tow: Optional[float]) -> None:

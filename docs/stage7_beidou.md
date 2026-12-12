@@ -314,6 +314,29 @@ Ephemeris and clock are evaluated as for GPS, with the BeiDou constants
 (μ, Ω̇e), BDT = GPS − 14 s, the group delay TGD1 and, for GEOs, the extra
 rotation by −5° of the ICD.
 
+**D2 message of the GEOs – beta, untested with real signals**
+(gnsslab/d2nav.py). The GEO satellites (C01–C05, C59–C63) send D2:
+500 bit/s, one bit per 2 code periods, no NH code. Subframes have the same
+300-bit word structure, preamble and BCH coding as D1 but last 0.6 s; a frame
+of five subframes lasts 3 s. Only subframe 1 is decoded: its 10 pages
+(Pnum1, one per frame) carry health, AODC/AODE, week, clock, TGD1/2, the
+Klobuchar α/β (page 2) and the ephemeris; long fields are split over two
+pages. A complete set therefore takes 30 s; the pages may come in any order
+of the cycle (3…10, 1, 2). Subframes 2–4 (integrity and differential
+corrections for the service area) and subframe 5 are not evaluated.
+
+| | Status |
+|---|---|
+| Tracking (`B1IGeoTracker`) | bit start among 2 code periods (sign changes fall only on the bit start), PLL coherent over one bit (2 ms) |
+| Page layout | from the D2 figures of the ICD as used in common open-source receivers; **not compared with a real D2 transmission** |
+| Time mark | assumes that the SOW of a subframe-1 page is the start of its frame |
+| Tested with | the encoder in `d2nav.py` and a synthetic 36-s GEO signal (C03, 45 dB-Hz): all 10 pages without bit errors, ephemeris exact to the last bit, time mark on the code start (`tests/test_b1i.py`) |
+| Not tested | real GEO signals – from Central Europe none is received (C05 at about 14° at most; none was found in the wideband recording of 11 December 2026) |
+
+CLI (`gnsslab nav --system b1i`), live log and GUI tooltip mark GEO results
+as "beta – untested". Reports from users in Asia and the Pacific, where the
+GEOs stand high, are welcome.
+
 **Position.** B1I satellites get their own ids (500 + PRN, shown as
 "C30i"). B1I is another signal than B1C, so the solution estimates a
 third receiver bias, GPS–B1I, with the same rules as for Galileo and
@@ -536,11 +559,8 @@ like the band files (tests `tests/test_live_wide.py`).
 
 ## Open
 
-- D2 (GEO satellites on B1I, 500 bit/s) is not decoded: from Central Europe
-  only C05 stands a little above the horizon (about 14°), and a search on the
-  wideband recording of 11 December 2026 found none of the GEOs. Planned
-  for later as a **beta** feature – in Asia and the Pacific the GEOs stand
-  high, and GNSS-Lab is used there too; it would be tested with synthetic
-  D2 signals.
+- D2 (GEO satellites on B1I) is decoded as a **beta** feature, tested only
+  with synthetic signals (see above): the page layout and the time-mark
+  assumption need a real GEO recording from Asia or the Pacific.
 - The map comparison with CODE's final map (about two weeks later) instead
   of the rapid one.

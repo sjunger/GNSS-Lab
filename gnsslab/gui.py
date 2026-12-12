@@ -1952,7 +1952,8 @@ class LiveTab(QtWidgets.QWidget):
         self.wide_on.setToolTip("adds BeiDou B1I (1561.098 MHz): the HackRF runs at 20 MS/s "
                                 "between L1 and B1I, the signal is split live into both bands. "
                                 "Replay: a wideband recording (20 MS/s, 'gnsslab record "
-                                "--wide'). Needs more computing time.")
+                                "--wide'). Needs more computing time. GEO satellites (C01–C05, "
+                                "C59–C63, D2 message): beta, untested with real signals.")
         head.addWidget(self.wide_on)
         self._narrow = None                    # sample rate and centre before the checkbox
         self.wide_on.toggled.connect(self._wide_toggled)

@@ -155,12 +155,15 @@ recordings short, and process clean sections with `--skip` and
 
 ## Signals and systems
 
-### Why are the BeiDou GEO satellites (C01–C05, C59–C63) not decoded on B1I?
+### Are the BeiDou GEO satellites (C01–C05, C59–C63) decoded on B1I?
 
-They broadcast the D2 message: 500 bit/s, 2 ms bits, no Neumann-Hoffman
-code, mostly correction data for the regional service. From Central Europe
-only C05 stands a little above the horizon (about 14°); the others are below
-or just above it. The effort is not worth it for one low satellite.
+Yes, as a **beta** feature, untested with real signals. They broadcast the D2
+message: 500 bit/s, 2 ms bits, no Neumann-Hoffman code, mostly correction
+data for the regional service. GNSS-Lab decodes only the basic navigation
+data (subframe 1, 10 pages, 30 s for a complete set). From Central Europe
+only C05 stands a little above the horizon (about 14°), so the decoder could
+only be checked with synthetic signals – see docs/stage7_beidou.md. In Asia
+and the Pacific the GEOs stand high; reports from there are welcome.
 
 ### Why does BeiDou time need "+14 s"?
 

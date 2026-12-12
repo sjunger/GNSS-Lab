@@ -268,6 +268,10 @@ def find_subframes(signs: np.ndarray, periods: np.ndarray, samples: np.ndarray
 
 
 def _assemble(ch: D1Channel) -> None:
+    if b1i.is_geo(ch.prn):                         # D2 (GEO) – beta
+        from . import d2nav
+        d2nav.assemble(ch)
+        return
     by_sow = {s.sow: s for s in ch.subframes}
     for s in ch.subframes:
         if s.fra_id == 1 and s.sow + 6 in by_sow and s.sow + 12 in by_sow:
@@ -326,6 +330,9 @@ def _assemble(ch: D1Channel) -> None:
 
 
 def decode_track(tr) -> D1Channel:
+    if b1i.is_geo(tr.prn):                         # D2 (GEO) – beta, untested
+        from . import d2nav
+        return d2nav.decode_track(tr)
     from .navigation import bits_from_track
     bs = bits_from_track(tr)
     ch = D1Channel(prn=tr.prn, bits=len(bs.soft))

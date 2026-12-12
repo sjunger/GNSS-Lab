@@ -11,12 +11,14 @@ bit start. From then on every prompt is multiplied by its NH chip, so that
 the PLL can integrate coherently over up to 20 ms and the navigation bits
 are formed as for GPS.
 
-GEO satellites (D2, 500 bit/s, 2 ms bits, no NH code) are not tracked in
-PLL mode here: their message is not decoded (see docs/stage7_beidou.md).
+GEO satellites send D2 (500 bit/s, 2 ms bits, no NH code): B1IGeoTracker
+finds the bit start among 2 code periods and integrates coherently over one
+bit (2 ms). Beta – untested with real signals (gnsslab/d2nav.py).
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Optional
 
 import numpy as np
@@ -58,3 +60,32 @@ class B1ITracker(ChannelTracker):
 
     def _boundary(self, hist: np.ndarray) -> Optional[int]:
         return nh_boundary(hist)
+
+
+def d2_boundary(hist: np.ndarray, min_count: float = 30.0) -> Optional[int]:
+    """D2 bit start (code period mod 2): data changes fall on the bit start only,
+    the other position sees only noise flips."""
+    if hist.sum() < min_count:
+        return None
+    b = int(np.argmax(hist))
+    if hist[b] < 2.0 * hist[1 - b] + 5:
+        return None
+    return b
+
+
+class B1IGeoTracker(B1ITracker):
+    """B1I of a GEO satellite: D2 bits of 2 code periods, no NH code – beta."""
+    SYNC_PERIOD = 2
+    SECONDARY = None
+
+    def __init__(self, source, start, par, capacity: int = 0, window_ms=None):
+        if par.coh_ms not in (1, 2):
+            par = replace(par, coh_ms=2)        # coherent at most over one D2 bit
+        super().__init__(source, start, par, capacity, window_ms)
+
+    def _boundary(self, hist: np.ndarray) -> Optional[int]:
+        return d2_boundary(hist)
+
+
+def tracker_class(prn: int):
+    return B1IGeoTracker if b1i.is_geo(prn) else B1ITracker

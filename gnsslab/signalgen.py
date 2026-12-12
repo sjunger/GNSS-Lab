@@ -146,6 +146,26 @@ class Generator:
                 from . import d1nav
                 r = np.random.default_rng(s.seed if s.seed is not None else
                                           (None if sz.seed is None else sz.seed * 100 + s.prn))
+                from .b1i import is_geo
+                if is_geo(s.prn):                          # D2: 500 bit/s, no NH (beta)
+                    from . import d2nav
+                    n_d2 = int(np.ceil(duration * d2nav.BIT_RATE * 1.01)) + 3
+                    if s.nav_bits is not None:
+                        b = np.asarray(s.nav_bits, dtype=np.float32)
+                    elif s.nav_tow_s is not None:
+                        from .navigation import toe_for
+                        sow = (s.nav_tow_s - d1nav.BDT_GPS_S) % 604800.0
+                        fr = int(np.floor(sow / 3.0) * 3)
+                        lead = int(round((sow - fr) * 1000))       # ms since the frame start
+                        wk = s.nav_week - d1nav.BDT_WEEK_OFFSET
+                        eph = d2nav.example_ephemeris(s.prn, toe_for(fr), wk)
+                        nb = d2nav.encode_bits(eph, fr, n_d2 + lead // 2 + 2)
+                        b = (1.0 - 2.0 * nb).astype(np.float32)
+                    else:
+                        b = r.choice(np.array([-1.0, 1.0], dtype=np.float32), n_d2)
+                    self.bits.append(b)
+                    self.frame_lead.append(lead)
+                    continue
                 if s.nav_bits is not None:
                     b = np.asarray(s.nav_bits, dtype=np.float32)
                 elif s.nav_tow_s is not None:
@@ -262,8 +282,12 @@ class Generator:
         """Navigation bit (±1) transmitted at the sample positions."""
         s = self.sz.sats[i]
         idx = np.floor(self.expected_chips(i, sample)).astype(np.int64)
-        period = np.floor_divide(idx, CODE_LEN) + s.bit_offset_ms
         b = self.bits[i]
+        if s.system == "b1i":
+            from . import b1i as b1
+            ms = np.floor_divide(idx, b1.CODE_LEN) + self.frame_lead[i]
+            return b[np.floor_divide(ms, 2 if b1.is_geo(s.prn) else 20) % len(b)]
+        period = np.floor_divide(idx, CODE_LEN) + s.bit_offset_ms
         return b[np.floor_divide(period, CODES_PER_BIT) % len(b)]
 
     def block(self, start: int, n: int) -> np.ndarray:
@@ -290,8 +314,11 @@ class Generator:
             if s.system == "b1i":
                 from . import b1i as b1
                 ms = np.floor_divide(code_idx, b1.CODE_LEN) + self.frame_lead[i]
-                env = code[code_idx % b1.CODE_LEN] * b1.NH_SIGN[ms % 20] * \
-                    bits[np.floor_divide(ms, 20) % len(bits)]
+                if b1.is_geo(s.prn):                     # D2: 2-ms bits, no NH code
+                    env = code[code_idx % b1.CODE_LEN] * bits[np.floor_divide(ms, 2) % len(bits)]
+                else:
+                    env = code[code_idx % b1.CODE_LEN] * b1.NH_SIGN[ms % 20] * \
+                        bits[np.floor_divide(ms, 20) % len(bits)]
                 cycles = np.mod(self._carrier_cycles(i, tau), 1.0)
                 part = a * env * np.exp(1j * (2 * np.pi * cycles + s.carrier_phase))
                 sig += part * _window(tau, s.start_s, s.end_s)

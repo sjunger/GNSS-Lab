@@ -540,8 +540,8 @@ def track_channel(path: str, start: ChannelStart, par: TrackParams) -> Track:
         from .bdstracking import BeidouTracker
         v = BeidouTracker(reader, start, par, capacity=n_max // 10 + 5)
     elif start.system == "b1i":
-        from .b1itracking import B1ITracker
-        v = B1ITracker(reader, start, par, capacity=n_max)
+        from .b1itracking import tracker_class
+        v = tracker_class(start.prn)(reader, start, par, capacity=n_max)
     elif start.system == "sbas":
         from .sbas import SbasTracker
         v = SbasTracker(reader, start, par, capacity=n_max)

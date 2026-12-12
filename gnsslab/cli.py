@@ -702,11 +702,17 @@ def _d1_report(channels, source, args) -> None:
         print(f" C{k.prn:02d}i {k.bits:5d}  {ids or '–':19s}  {t:25s}  {k.note}")
     print("\n  One subframe = 6 s, one frame (SF1–5) = 30 s; SF1–3 ephemeris and clock, "
           "SF4/5 almanac, SF5 page 10 UTC.")
+    from .b1i import is_geo
+    if any(is_geo(k.prn) for k in channels):
+        from .d2nav import BETA_NOTE
+        print(f"  GEO (C01–C05, C59–C63): {BETA_NOTE}; only the 10 pages of subframe 1 "
+              "(3 s each) are decoded.")
     for k in channels:
         e = k.ephemeris
         if not e:
             continue
-        print(f"\n C{k.prn:02d}i: {'GEO' if e.get('geo') else 'MEO/IGSO'}, AODE {e['iode']}, "
+        print(f"\n C{k.prn:02d}i: {'GEO, D2 – BETA, untested' if e.get('geo') else 'MEO/IGSO'}, "
+              f"AODE {e['iode']}, "
               f"toe {e['toe']:.0f} s, √A {e['sqrt_a']:.3f} √m, e {e['e']:.5f}, "
               f"i0 {np.degrees(e['i0']):.2f}°, clock a0 {e['af0'] * 1e6:+.3f} µs, "
               f"TGD1 {e['tgd1'] * 1e9:+.2f} ns, health {e['health']}")

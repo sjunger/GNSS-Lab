@@ -163,3 +163,79 @@ def test_leap_seconds_from_any_system():
     assert po.leap_seconds_from([bds]) == (18, "BeiDou")
     assert po.leap_seconds_from([d1]) == (18, "BeiDou D1")
     assert po.leap_seconds_from([SimpleNamespace(system="gps", iono_utc=None)]) == (None, "")
+
+
+# --------------------------------------------------------------------------- D2 (GEO, beta)
+
+def test_d2_encode_decode_pages():
+    from gnsslab import d2nav
+    eph = d2nav.example_ephemeris(3, 352800.0, 1092)
+    bits = d2nav.encode_bits(eph, 345606, 1500 * 10)     # starts with page 3
+    subs = d2nav.find_subframes((1 - 2 * bits).astype(float), np.arange(len(bits)),
+                                np.arange(len(bits), dtype=float))
+    assert [int(s.fields["pnum"]) for s in subs] == [3, 4, 5, 6, 7, 8, 9, 10, 1, 2]
+    assert all(s.fixed == 0 and s.fra_id == 1 for s in subs)
+    ch = d1nav.D1Channel(prn=3, subframes=subs)
+    d2nav.assemble(ch)
+    e = ch.ephemeris
+    assert e is not None and e["geo"] and e["week"] == 1092 + d1nav.BDT_WEEK_OFFSET
+    for k, tol in (("sqrt_a", 2 ** -19), ("e", 2 ** -33), ("i0", 1e-9), ("omega0", 1e-9),
+                   ("cuc", 2 ** -31), ("cic", 2 ** -31), ("af1", 2 ** -50), ("af0", 2 ** -33),
+                   ("toe", 0), ("tgd1", 1e-10)):
+        assert e[k] == pytest.approx(eph[k], abs=tol), k
+    assert ch.iono["alpha0"] == pytest.approx(d1nav.EXAMPLE_IONO["alpha0"], abs=2 ** -30)
+    assert "beta" in ch.note
+    # nine pages are not enough
+    part = d1nav.D1Channel(prn=3, subframes=subs[:9])
+    d2nav.assemble(part)
+    assert part.ephemeris is None and "30 s" in part.note
+
+
+def test_d2_example_geo_is_geostationary():
+    from gnsslab import d2nav
+    for prn in (1, 3, 59):
+        eph = d1nav.position_ephemeris(d2nav.example_ephemeris(prn, 352800.0, 1092), prn)
+        x = [d1nav.satellite_position(eph, 352800.0 + dt) for dt in (0.0, 3600.0, 7200.0)]
+        lon = np.degrees(np.arctan2(x[0][1], x[0][0]))
+        assert lon == pytest.approx(d2nav.GEO_LON[prn], abs=0.5)
+        assert np.linalg.norm(x[0]) == pytest.approx(42164e3, rel=1e-3)
+        assert max(np.linalg.norm(a - x[0]) for a in x) < 50e3      # stays within 50 km
+
+
+def test_d2_boundary():
+    from gnsslab.b1itracking import d2_boundary
+    assert d2_boundary(np.array([3.0, 4.0])) is None             # too few
+    assert d2_boundary(np.array([12.0, 60.0])) == 1
+    assert d2_boundary(np.array([40.0, 30.0])) is None           # no clear position
+
+
+def test_d2_geo_tracking_and_decoding(tmp_path):
+    """Synthetic GEO C03: 2-ms bits without NH code, 10 pages of subframe 1 (beta)."""
+    from gnsslab import tracking as tk
+    from gnsslab.acquisition import acquire, load_window
+    from gnsslab.b1itracking import B1IGeoTracker
+    path = str(tmp_path / "geo.bin")
+    tow = 345700.0 + 14 - 1.3                       # BDT 345698.7, frame start 345699
+    sats = [sg.SatSignal(prn=3, system="b1i", doppler=80, code_phase=700.3, cn0=45,
+                         nav_tow_s=tow)]
+    sz = sg.Scenario(fs=4e6, fc=b1i.F_CARRIER, ppm=0.5, seed=7, sats=sats)
+    sg.generate_file(path, sz, 36.0)
+    par = b1i.acq_params(4e6, prns=[3], doppler_max=3000)
+    iq, start = load_window(path, "int8", 4e6, par.ms, 100)
+    res = acquire(iq, par, start)
+    assert [k.prn for k in res.found()] == [3]
+    starts = tk.starts_from_acq(res.as_dict())
+    trs = tk.track_all(path, starts, tk.TrackParams(fs=4e6), processes=1)
+    tr = trs[0]
+    assert tr.bit_boundary in (0, 1)
+    ch = d1nav.decode_track(tr)
+    assert ch.ephemeris is not None, ch.note
+    assert ch.ephemeris["geo"] and ch.ephemeris["nav"] == "D2 (beta)"
+    assert all(s.fixed == 0 for s in ch.subframes)
+    tm = ch.time_mark()
+    g = sg.Generator(sz, 100)
+    chips = g.expected_chips(0, tm["sample"])
+    assert min(chips % 2046, 2046 - chips % 2046) < 0.05        # a code start
+    # transmit time of that code start (generator: code periods since nav_tow_s) = time mark
+    assert tm["tow_s"] - tow == pytest.approx(round(chips / 2046) * 1e-3, abs=1e-6)
+    assert isinstance(B1IGeoTracker.SYNC_PERIOD, int) and B1IGeoTracker.SYNC_PERIOD == 2

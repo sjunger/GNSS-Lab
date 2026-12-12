@@ -372,13 +372,38 @@ B-CNAV1 page 1 or D1 subframe 5 page 10 (BDT − UTC + 14 s). The output names
 the source. The EOP (polar motion, UT1 − UTC) stay display-only: a receiver
 that works in WGS-84/CGCS2000 and GPS time does not need them.
 
-**BDGIM against an ionosphere map (open point 8).** `tools/bdgim_vs_ionex.py`
-reads an IONEX map and compares the BDGIM vertical TEC on its grid. Against
-the CODE map (predicted, 11 December 2026, 14–17 UTC) with the α values of
-the recording of that day: over Europe (35–70° N, 10° W–30° E) BDGIM lies
-2.8 TECU below the map, RMS 3.4 TECU (≈ 0.5 m on L1). Globally between 60° S
-and 60° N: −2.9 TECU, RMS 5.9 TECU. BDGIM is designed to correct roughly three quarters of
-the delay; a residual of a few TECU is within that.
+**Broadcast ionosphere models against an ionosphere map (open point 8).**
+`tools/iono_vs_ionex.py` reads an IONEX map and compares the vertical TEC of
+each broadcast model on its grid, for the map epochs within ±2 h of the
+reception (`tools/bdgim_vs_ionex.py` does the same for BDGIM alone). The
+reference is CODE's rapid map for 11 December 2026, computed after the fact
+from about 120 dual-frequency stations; the parameters are those received on
+that day (reception 17:20 UTC): BDGIM from B-CNAV1 page 1, Klobuchar from
+D1 subframe 1 and NeQuick G's ai0–ai2 from I/NAV word 5 of the wideband
+recording ([stage 6](stage6_galileo.md)), GPS Klobuchar from the ephemeris
+cache of that evening's live runs (subframe 4 page 18 comes only every
+12.5 minutes, the recording is 4 minutes long). The header of an IGS
+station's navigation file for that day (BKG archive) carries the same
+values for GPS and Galileo. Model minus map, mean and RMS in TECU
+(1 TECU ≈ 0.16 m on L1):
+
+| Region, 16–19 UTC | map mean | Klobuchar GPS | Klobuchar D1 | BDGIM | NeQuick G |
+|---|---|---|---|---|---|
+| Europe (35–70° N, 10° W–30° E) | 6.7 | +12.2 / 13.6 | +7.0 / 7.9 | −1.7 / 2.3 | +1.7 / 3.1 |
+| 60° S–60° N (every 2nd grid point) | 20.9 | +1.1 / 8.9 | −1.7 / 7.2 | −2.1 / 5.3 | −0.1 / 6.1 |
+
+In the European evening the map shows only 5–8 TECU; Klobuchar still has
+its daytime cosine there (it peaks at 14:00 local time and stays above the
+night value for at least ±5 h) on top of its constant 5 ns ≈ 9 TECU, so it
+overestimates by more than the whole delay. BDGIM follows the map to
+0.4 m RMS, NeQuick G to 0.5 m. Globally, where the day side dominates,
+Klobuchar is unbiased but scatters with 1.2–1.4 m RMS; BDGIM (0.9 m) and
+NeQuick G (1.0 m, without bias) are clearly better. Against CODE's predicted
+map of the day before the numbers hardly change (Europe: BDGIM −1.6 / 2.5,
+NeQuick G +1.8 / 3.2; global: BDGIM −2.7 / 6.0, NeQuick G −0.8 / 7.0): for
+this day the prediction was good. An
+earlier version of this section compared at 14–17 UTC, three hours before
+the actual reception, and gave −2.8 / 3.4 TECU for BDGIM over Europe.
 
 ## Dropped samples (gaps)
 
@@ -499,4 +524,5 @@ like the band files (tests `tests/test_live_wide.py`).
 
 - D2 (GEO satellites on B1I, 500 bit/s) is not decoded: from Central Europe
   only C05 stands a little above the horizon.
-- The comparison with a final (rapid) IONEX map instead of the predicted one.
+- The map comparison with CODE's final map (about two weeks later) instead
+  of the rapid one.

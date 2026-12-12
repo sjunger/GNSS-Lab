@@ -485,6 +485,11 @@ grid and the twelve CCIR files are in gnsslab/data/nequick, unchanged.
 * **Real recording** (11 December 2026, 17:21 UTC): ai0 130.0, ai1 −0.262,
   ai2 −0.0073 → Az 93 sfu at μ 56°. E34 at 25° elevation: 20.5 TECU =
   3.3 m (Klobuchar with its default values: 6.4 m); residual of E34 +0.9 m.
+* **Against an ionosphere map:** vertical TEC from these coefficients compared
+  with CODE's rapid map of the same day, 16–19 UTC: over Europe +1.7 TECU,
+  RMS 3.1 TECU (0.5 m on E1); between 60° S and 60° N −0.1 TECU, RMS
+  6.1 TECU. Klobuchar of the same day: +12.2 / 13.6 TECU over Europe
+  (`tools/iono_vs_ionex.py`, details in [stage 7](stage7_beidou.md)).
 
 ## OSNMA – authenticated navigation data (step 6)
 

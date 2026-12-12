@@ -69,11 +69,13 @@ B-CNAV1) or the EGNOS grid.
 
 ### How good is BDGIM compared with a real ionosphere map?
 
-Compared with a CODE global ionosphere map (11 December 2026,
-35–70° N, −10…30° E): BDGIM lies on average 2.8 TECU below the map,
-RMS 3.4 TECU – about 0.5 m on L1. The tool `tools/bdgim_vs_ionex.py`
-repeats the comparison for any IONEX file (see
-[stage 7](stage7_beidou.md)).
+Compared with CODE's rapid global ionosphere map (11 December 2026,
+16–19 UTC, 35–70° N, −10…30° E): BDGIM lies on average 1.7 TECU below the
+map, RMS 2.3 TECU – about 0.4 m on L1; Galileo's NeQuick G lies 1.7 TECU
+above it, RMS 3.1 TECU (0.5 m). Klobuchar from the same day overestimates
+the European evening by 12 TECU (GPS) and 7 TECU (BeiDou D1).
+The tool `tools/iono_vs_ionex.py` repeats the comparison for any IONEX file
+(see [stage 7](stage7_beidou.md)).
 
 ### What happens during a solar storm?
 

@@ -99,9 +99,29 @@ rows of subframe 2 and one of subframe 3 in turn, read by columns).
 - **LDPC.** The codes are systematic: the first half of the code word is the
   message. The parity-check matrices of the ICD are stored in
   `gnsslab/resources/beidou_bcnav1_ldpc.txt`. The receiver computes the
-  syndrome over GF(64) with p(x) = 1 + x + x⁶. If it is not zero, it tries
-  flipping up to three of the 12 least reliable bits. The CRC-24Q decides in
-  the end. The encoder (H2⁻¹·H1 by Gauss–Jordan over GF(64)) reproduces both
+  syndrome over GF(64) with p(x) = 1 + x + x⁶. If it is not zero, it
+  decodes by **belief propagation over GF(64)** (FFT-BP,
+  `bcnav1.ldpc_decode`), the method the ICD suggests:
+  - bit LLRs 2·A·y/σ² from the soft symbols (amplitude and noise from their
+    moments), and from them a probability for each of the 64 symbols;
+  - at the check nodes each message is permuted by its matrix element and
+    Walsh–Hadamard transformed. In this domain the XOR convolution of the
+    sum constraint becomes a product;
+  - at most 40 iterations; it stops once the parity check holds.
+
+  If BP does not converge, the older search follows: flipping up to three of
+  the 12 least reliable bits. The CRC-24Q decides in the end.
+
+  Simulated frame error rate (AWGN, 40 code words per point):
+
+  | Code | Flip search needs | BP still decodes at |
+  |---|---|---|
+  | LDPC(200,100), subframe 2 | Es/N0 ≈ 7–8 dB | −1 dB (17 % FER at −2 dB) |
+  | LDPC(96,48), B2a | Es/N0 ≈ 7 dB | −1 dB (20 % FER at −2 dB) |
+
+  That is a gain of about 8 dB. With 100 symbols/s (B1C) the subframe 2 then
+  decodes down to about 19 dB-Hz instead of about 27 dB-Hz. Decoding is no
+  longer the limit; tracking is. A code word takes 1–10 ms. The encoder (H2⁻¹·H1 by Gauss–Jordan over GF(64)) reproduces both
   encoding examples of the ICD annex bit for bit, which checks the matrices
   and the field arithmetic.
 - **Subframe 3** (step 6) is decoded completely; see the section below.

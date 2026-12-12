@@ -66,6 +66,10 @@ def test_frames_decode_with_errors_and_inverted_polarity():
     frames, failed = bcnav2.decode_frames(soft)
     sows = [bcnav2.parse_message(b)["sow"] for _, b in frames]
     assert sows == [345582, 345585, 345588, 345591] and failed == 0
+    # strong noise (Eb/N0 ≈ 4 dB): many wrong symbols per frame, LDPC (BP) corrects them
+    soft = -1.0 * sym[:2400].astype(np.float64) + rng.normal(0, 0.65, 2400)
+    frames, _ = bcnav2.decode_frames(soft)
+    assert [bcnav2.parse_message(b)["sow"] for _, b in frames] == [345582, 345585, 345588, 345591]
 
 
 def test_ephemeris_and_clock():

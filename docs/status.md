@@ -56,6 +56,7 @@ recordings work too.
 | Ephemeris cache, almanac and search prediction | ✅ | GPS, Galileo, BeiDou, GLONASS |
 | Ionosphere: Klobuchar, NeQuick G, BDGIM | ✅ | BDGIM and NeQuick from L5-band messages 🧪 |
 | Radar view (deviation from an exact position) | ✅ | |
+| LDPC decoding (B1C, B2a): belief propagation over GF(64) | 🧪 | about 8 dB better than the earlier flip search (simulation). Real B1C frames were already error-free before |
 | Inter-system biases (Galileo, BeiDou, B1I, GLONASS, E5a, B2a) | ✅ / 🧪 | E5a and B2a 🧪. With few satellites the EKF converges slowly (see stage 10) |
 
 ## Open
@@ -74,5 +75,3 @@ recordings work too.
 * **Second HackRF:** two bands at the same time, e.g. L1 and L5 for
   ionosphere-free dual-frequency positions. An option only, no hardware
   bought.
-* **LDPC:** B1C and B2a repair up to three wrong symbols per block with a
-  simple search. A proper belief-propagation decoder would correct more.

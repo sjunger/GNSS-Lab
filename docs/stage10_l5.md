@@ -200,8 +200,10 @@ SOW (18, in 3-s units – the BDT of the frame's first chip, the time mark),
 B-CNAV1 with its own 48 × 96 parity-check matrix; the ICD's encoding example
 (annex) is reproduced bit for bit by `tests/test_b2a.py`. The preamble also
 gives the polarity of the Costas loop. As in B-CNAV1, code words that fail
-the parity check are repaired by flipping up to three of the twelve least
-reliable bits; the CRC decides.
+the parity check are decoded by belief propagation over GF(64) (see stage 7).
+That works down to Es/N0 ≈ −1 dB, i.e. about 22 dB-Hz at 200 symbols/s;
+flipping the twelve least reliable bits needed about 7 dB more. The CRC
+decides.
 
 | Type | Content |
 |---|---|

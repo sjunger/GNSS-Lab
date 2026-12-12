@@ -204,15 +204,99 @@ def ldpc_encode(bits: np.ndarray) -> np.ndarray:
     return np.concatenate([np.asarray(bits, dtype=np.int8), chk.astype(np.int8)])
 
 
-def _repair(soft: np.ndarray, n: int, max_flips: int = 3) -> Optional[np.ndarray]:
-    """Bit flipping on the least reliable bits until the parity check holds.
+# ---------------------------------------------------------------------------
+# LDPC decoding: belief propagation over GF(64) (FFT-BP)
+# ---------------------------------------------------------------------------
+_BITS = (np.arange(64)[:, None] >> np.arange(5, -1, -1)) & 1          # [64, 6], MSB first
 
-    Tries the single, then pairs, then triples of the 12 least reliable bits
-    (hard decision first). Returns the corrected bits or None.
+
+@lru_cache(maxsize=1)
+def _hadamard() -> np.ndarray:
+    """64 × 64 Walsh-Hadamard matrix: the Fourier transform of the group (GF(64), +).
+    Adding symbols is XOR, so the distribution of a sum of independent symbols
+    is the XOR convolution of theirs – a product after this transform."""
+    k = np.arange(64)
+    pc = np.vectorize(lambda x: bin(x).count("1"))(k[:, None] & k[None, :])
+    return np.where(pc % 2, -1.0, 1.0)
+
+
+@lru_cache(maxsize=4)
+def _graph(n: int) -> tuple:
+    """Tanner graph of H: edge arrays (variable, row) and the permutations
+    a → h·a and a → h⁻¹·a of every edge's coefficient h."""
+    idx, el = parity_matrix(n)
+    var = idx.reshape(-1)
+    h = el.reshape(-1)
+    a = np.arange(64)
+    mul = gf_mul(h[:, None], a[None, :])                      # [E, 64]: h·a
+    inv = np.array([_gf_inv(int(x)) for x in h])
+    div = gf_mul(inv[:, None], a[None, :])                    # [E, 64]: h⁻¹·a
+    return var, mul, div, idx.shape
+
+
+def symbol_llr(soft: np.ndarray) -> np.ndarray:
+    """Bit LLRs log P(0)/P(1) of BPSK soft symbols (+ = logic 0) of any scale:
+    amplitude and noise from the moments, LLR = 2·A·y/σ²."""
+    y = np.asarray(soft, dtype=np.float64)
+    a = float(np.mean(np.abs(y)))
+    var = max(float(np.mean(y * y)) - a * a, 1e-3 * a * a, 1e-30)
+    return 2.0 * a * y / var
+
+
+def ldpc_decode(soft: np.ndarray, n: int, iterations: int = 40) -> Optional[np.ndarray]:
+    """Belief propagation over GF(64) for the 64-ary LDPC codes of B-CNAV1
+    (n = 200, 88) and B-CNAV2 (n = 96), as suggested by the ICDs (B1C 6.2.3,
+    B2a 6.2.2: "belief propagation or extended min-sum").
+
+    Messages are probability vectors over the 64 symbols. A check node holds
+    Σ h_j·x_j = 0: each incoming message is permuted by its h_j, transformed
+    (Walsh-Hadamard), the product over the other edges taken and transformed
+    back. A variable node multiplies its channel prior with the other
+    incoming messages (in the log domain). Stops as soon as the hard decision
+    passes the parity check. Returns the bits of the code word or None."""
+    llr = symbol_llr(soft).reshape(-1, 6)
+    if llr.shape[0] != n:
+        raise ValueError(f"{llr.shape[0]} symbols for an LDPC code of length {n}")
+    prior = -llr @ _BITS.T.astype(np.float64)                 # log P(a) up to a constant [n, 64]
+    hard = np.argmax(prior, axis=1)
+    if not syndrome(hard, n).any():
+        return _BITS[hard].reshape(-1).astype(np.int8)
+    var, mul, div, (rows, deg) = _graph(n)
+    wh = _hadamard()
+    e_idx = np.arange(var.size)[:, None]
+    q = prior[var]                                            # log messages variable → check
+    for _ in range(iterations):
+        p = np.exp(q - q.max(axis=1, keepdims=True))
+        p /= p.sum(axis=1, keepdims=True)
+        f = (p[e_idx, div] @ wh).reshape(rows, deg, 64)       # permuted by h, transformed
+        out = np.empty_like(f)
+        for j in range(deg):                                  # product over the other edges
+            others = [i for i in range(deg) if i != j]
+            out[:, j] = np.prod(f[:, others], axis=1)
+        r = (out.reshape(-1, 64) @ wh) / 64.0                 # back: distribution of h_j·x_j
+        r = np.maximum(r[e_idx, mul], 1e-30)                  # un-permute: of x_j
+        lr = np.log(r / r.sum(axis=1, keepdims=True))
+        total = prior.copy()
+        np.add.at(total, var, lr)
+        hard = np.argmax(total, axis=1)
+        if not syndrome(hard, n).any():
+            return _BITS[hard].reshape(-1).astype(np.int8)
+        q = total[var] - lr
+    return None
+
+
+def _repair(soft: np.ndarray, n: int, max_flips: int = 3) -> Optional[np.ndarray]:
+    """Correct a 64-ary LDPC code word: belief propagation (ldpc_decode), and if
+    it does not converge, bit flipping on the least reliable bits until the
+    parity check holds (single, then pairs, then triples of the 12 least
+    reliable bits). Returns the corrected bits or None.
     """
     hard = (soft < 0).astype(np.int8)
     if not syndrome(bits_to_gf(hard), n).any():
         return hard
+    bits = ldpc_decode(soft, n)
+    if bits is not None:
+        return bits
     weak = np.argsort(np.abs(soft))[:12]
     from itertools import combinations
     for m in range(1, max_flips + 1):

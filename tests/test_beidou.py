@@ -504,3 +504,20 @@ def test_solution_estimates_b1i_bias():
     assert sol.isb_bds_m == pytest.approx(-40.0, abs=0.05)
     assert np.linalg.norm(sol.ecef - rx) < 0.1
     assert sol.isb_b1i_m == pytest.approx(7.5, abs=0.05)
+
+
+def test_ldpc_belief_propagation_at_2_db():
+    """FFT-BP over GF(64) corrects noisy code words of all three lengths (B1C
+    subframes 2/3, B2a) at Eb/N0 = 2 dB, where the hard decision has dozens of
+    wrong bits and the flip search of the 12 weakest bits cannot help."""
+    rng = np.random.default_rng(5)
+    sigma = np.sqrt(1.0 / (2 * 0.5 * 10 ** 0.2))          # rate 1/2, Eb/N0 2 dB
+    for n in (200, 88, 96):
+        ok = 0
+        for _ in range(10):
+            word = bcnav1.ldpc_encode(rng.integers(0, 2, 3 * n))
+            soft = 7.3 * ((1.0 - 2.0 * word) + rng.normal(0, sigma, word.size))   # any scale
+            assert ((soft < 0) != word).sum() > 20
+            bits = bcnav1.ldpc_decode(soft, n)
+            ok += bits is not None and (bits == word).all()
+        assert ok >= 9, (n, ok)

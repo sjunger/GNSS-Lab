@@ -139,6 +139,8 @@ class Track:
             return label(self.prn)
         if self.system == "l5":
             return f"G{self.prn:02d} L5"
+        if self.system == "e5a":
+            return f"E{self.prn:02d} E5a"
         return f"E{self.prn:02d}" if self.system == "galileo" else f"PRN {self.prn}"
 
     def __len__(self):
@@ -553,6 +555,9 @@ def track_channel(path: str, start: ChannelStart, par: TrackParams) -> Track:
     elif start.system == "l5":
         from .l5tracking import L5Tracker
         v = L5Tracker(reader, start, par, capacity=n_max)
+    elif start.system == "e5a":
+        from .e5atracking import E5aTracker
+        v = E5aTracker(reader, start, par, capacity=n_max)
     elif start.system == "sbas":
         from .sbas import SbasTracker
         v = SbasTracker(reader, start, par, capacity=n_max)

@@ -71,7 +71,9 @@ class SatSignal:
                                    # nav_tow_s (GPS second of week) or random bits, NH code;
                                    # "l5" (GPS L5, 1176.45 MHz, stage 10): code_phase in chips
                                    # of the 10230-chip code, I5 with CNAV symbols from
-                                   # nav_tow_s or random symbols and NH10, Q5 pilot with NH20
+                                   # nav_tow_s or random symbols and NH10, Q5 pilot with NH20;
+                                   # "e5a" (Galileo E5a, 1176.45 MHz, stage 10): E5a-I with
+                                   # F/NAV symbols (nav_tow_s = GST) and CS20, E5a-Q with CS100
 
 
 @dataclass
@@ -113,7 +115,7 @@ class Scenario:
 
 
 def carrier_of(system: str, prn: int = 0) -> float:
-    if system == "l5":
+    if system in ("l5", "e5a"):
         from .l5 import F_L5
         return F_L5
     if system == "glonass":                       # FDMA: prn = channel id k + 8
@@ -126,7 +128,7 @@ def carrier_of(system: str, prn: int = 0) -> float:
 
 
 def chip_rate_of(system: str) -> float:
-    if system == "l5":
+    if system in ("l5", "e5a"):
         from .l5 import F_CHIP as F_L5_CHIP
         return F_L5_CHIP
     if system == "glonass":
@@ -206,6 +208,20 @@ class Generator:
                 elif s.nav_tow_s is not None:
                     # lead: ms since the start of the message at sample 0
                     b, lead = cnav.encode_symbols(s.prn, s.nav_week, s.nav_tow_s, n_sym)
+                else:
+                    r = np.random.default_rng(None if sz.seed is None else sz.seed * 100 + s.prn)
+                    b = r.choice(np.array([-1.0, 1.0], dtype=np.float32), n_sym)
+                self.bits.append(b)
+                self.frame_lead.append(lead)
+                continue
+            if s.system == "e5a":                         # 20-ms F/NAV symbols (stage 10)
+                from . import fnav
+                n_sym = int(np.ceil(duration * 50 * 1.01)) + 3
+                if s.nav_bits is not None:
+                    b = np.asarray(s.nav_bits, dtype=np.float32)
+                elif s.nav_tow_s is not None:
+                    # lead: ms since the start of the page at sample 0
+                    b, lead = fnav.encode_symbols(s.prn, s.nav_week, s.nav_tow_s, n_sym)
                 else:
                     r = np.random.default_rng(None if sz.seed is None else sz.seed * 100 + s.prn)
                     b = r.choice(np.array([-1.0, 1.0], dtype=np.float32), n_sym)
@@ -296,9 +312,12 @@ class Generator:
             elif s.system == "l5":
                 from .l5 import code as l5_code
                 self.codes.append((l5_code(s.prn, "I"), l5_code(s.prn, "Q")))
+            elif s.system == "e5a":
+                from .e5a import code as e5a_code, secondary_q
+                self.codes.append((e5a_code(s.prn, "I"), e5a_code(s.prn, "Q"), secondary_q(s.prn)))
             else:
                 raise ValueError(f"unknown system {s.system!r} "
-                                 "(gps, galileo, beidou, b1i, glonass, l5)")
+                                 "(gps, galileo, beidou, b1i, glonass, l5, e5a)")
         # jammers: own random generator so that the base noise stays unchanged
         self.rng_jam = np.random.default_rng(None if sz.seed is None else sz.seed + 7919)
 
@@ -370,6 +389,17 @@ class Generator:
                 i5 = code[0][ci] * l5m.NH10_SIGN[ms % 10] * bits[np.floor_divide(ms, 10) % len(bits)]
                 q5 = code[1][ci] * l5m.NH20_SIGN[ms % 20]
                 env = (i5 + 1j * q5) / np.sqrt(2)
+                cycles = np.mod(self._carrier_cycles(i, tau), 1.0)
+                part = a * env * np.exp(1j * (2 * np.pi * cycles + s.carrier_phase))
+                sig += part * _window(tau, s.start_s, s.end_s)
+                continue
+            if s.system == "e5a":
+                from . import e5a as e5
+                ms = np.floor_divide(code_idx, e5.CODE_LEN) + self.frame_lead[i]
+                ci = code_idx % e5.CODE_LEN
+                ei = code[0][ci] * e5.CS20_SIGN[ms % 20] * bits[np.floor_divide(ms, 20) % len(bits)]
+                eq = code[1][ci] * code[2][ms % 100]
+                env = (ei + 1j * eq) / np.sqrt(2)
                 cycles = np.mod(self._carrier_cycles(i, tau), 1.0)
                 part = a * env * np.exp(1j * (2 * np.pi * cycles + s.carrier_phase))
                 sig += part * _window(tau, s.start_s, s.end_s)

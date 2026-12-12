@@ -102,9 +102,12 @@ class AcqParams:
         if self.system == "l5":
             from . import l5
             return l5
+        if self.system == "e5a":
+            from . import e5a
+            return e5a
         if self.system != "gps":
             raise ValueError(f"unknown system {self.system!r} "
-                             "(gps, galileo, beidou, b1i, glonass, l5)")
+                             "(gps, galileo, beidou, b1i, glonass, l5, e5a)")
         return None
 
     @property
@@ -520,9 +523,45 @@ def acquire(iq: np.ndarray, par: AcqParams, start_sample: int = 0,
         doppler_profile={p: raw["profile"][i] for i, p in enumerate(prns)},
         start_sample=start_sample, surfaces=raw["surfaces"],
     )
+    if par.system in ("l5", "e5a"):
+        aligned_doppler(res, iq[:par.ms * samples_per_ms(par.fs)])
     check_plausibility(res, offset_hz, offset_source, offset_prior)
     res.compute_time = time.time() - t0
     return res
+
+
+def aligned_doppler(res: AcqResult, iq: np.ndarray, span: float = 750.0,
+                    step: float = 25.0) -> None:
+    """Fine Doppler for codes with a secondary code on every 1-ms period
+    (L5, E5a): their sign may flip inside a search block that does not start
+    at the code start, which shifts and widens the Doppler peak (up to some
+    hundred Hz). Here the blocks start at the found code start, so no flip
+    falls inside; the powers of the 1-ms correlations (both components) are
+    summed over a fine Doppler grid around the first estimate."""
+    p = res.params
+    m = p._module()
+    fs = p.fs
+    n = samples_per_ms(fs)
+    t = np.arange(n) / fs
+    for k in res.channels:
+        if not k.detected:
+            continue
+        rep = np.conj(m.replicas(k.prn, fs, n))                     # [2, n]
+        cp = int(round(k.code_phase_samples)) % n
+        blocks = [iq[cp + j * n:cp + (j + 1) * n] for j in range((iq.size - cp) // n)][:p.ms]
+        if len(blocks) < 2:
+            continue
+        grid = k.doppler + np.arange(-span, span + step / 2, step)
+        power = np.zeros(grid.size)
+        for j, x in enumerate(blocks):
+            # the code Doppler over a few ms is far below a sample: ignored
+            ph = np.exp(-2j * np.pi * np.outer(grid, t + (cp + j * n) / fs))   # [g, n]
+            c = (ph * x[None, :]) @ rep.T                                       # [g, 2]
+            power += (np.abs(c) ** 2).sum(axis=1)
+        best = float(grid[int(np.argmax(power))])
+        if res.offset_hz is not None:
+            k.sat_doppler += best - k.doppler
+        k.doppler = best
 
 
 def refine(res: AcqResult, iq: np.ndarray, ms: int) -> List[int]:

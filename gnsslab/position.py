@@ -242,19 +242,22 @@ B1I_ID = 500          # BeiDou Cn on B1I = B1I_ID + n (stage 7 step 7) – anoth
 GLO_ID = 600          # GLONASS FDMA channel k = GLO_ID + k + 8 (stage 9)
 GLO_SLOT_ID = 700     # GLONASS orbital slot n (almanac only) = GLO_SLOT_ID + n
 L5_ID = 800           # GPS PRN n on L5 = L5_ID + n (stage 10) – own band, own measurement
+E5A_ID = 900          # Galileo En on E5a = E5A_ID + n (stage 10), in the L5 band
 # GNSS whose receiver bias against GPS can be estimated, and the field that holds it
-ISB_SYSTEMS = ("galileo", "beidou", "b1i", "glonass")
+ISB_SYSTEMS = ("galileo", "beidou", "b1i", "glonass", "e5a")
 ISB_FIELD = {"galileo": "isb_m", "beidou": "isb_bds_m", "b1i": "isb_b1i_m",
-             "glonass": "isb_glo_m"}
+             "glonass": "isb_glo_m", "e5a": "isb_e5a_m"}
 
 
 def sat_id(system: str, prn: int) -> int:
     return {"galileo": GAL_ID, "sbas": SBAS_ID, "beidou": BDS_ID,
-            "b1i": B1I_ID, "glonass": GLO_ID, "l5": L5_ID}.get(system, 0) + prn
+            "b1i": B1I_ID, "glonass": GLO_ID, "l5": L5_ID, "e5a": E5A_ID}.get(system, 0) + prn
 
 
 def sat_label(i: int) -> str:
     """Readable name of a satellite id: 'E11', 'G05', 'S121', 'C30' or 'R+03'."""
+    if i > E5A_ID:
+        return f"E{i - E5A_ID:02d} E5a"
     if i > L5_ID:
         return f"G{i - L5_ID:02d} L5"
     if i > GLO_SLOT_ID:
@@ -292,10 +295,16 @@ def is_glonass(i: int) -> bool:
 
 
 def is_l5(i: int) -> bool:
-    return i > L5_ID
+    return L5_ID < i < E5A_ID
+
+
+def is_e5a(i: int) -> bool:
+    return i > E5A_ID
 
 
 def system_of(i: int) -> str:
+    if is_e5a(i):
+        return "e5a"
     if is_l5(i):
         return "l5"
     if is_glonass(i):
@@ -313,7 +322,7 @@ def bgto_s(bgto: Optional[dict], tow: float) -> float:
 
 
 def carrier_hz(sat: int) -> float:
-    if is_l5(sat):
+    if is_l5(sat) or is_e5a(sat):
         from .l5 import F_L5
         return F_L5
     if is_glonass(sat):
@@ -442,11 +451,14 @@ def channels_from(tracks: Sequence, nav_channels: Sequence,
     out, notes = [], []
     nk = {(getattr(k, "system", "gps"), k.prn): k for k in nav_channels}
     ggto = next((k.ggto for k in nav_channels if getattr(k, "ggto", None)), None)
+    # E5a and E1 broadcast the same GGTO (F/NAV page 4 and I/NAV word 10)
     bgto = next((k.bgto[1] for k in nav_channels if 1 in (getattr(k, "bgto", None) or {})), None)
     tau_gps = next((k.tau_gps for k in nav_channels if getattr(k, "system", "") == "glonass"
                     and getattr(k, "tau_gps", None) is not None), None)
-    if any(getattr(k, "system", "gps") == "galileo" for k in nav_channels) and ggto is None:
-        notes.append("no GPS–Galileo time offset received (word 10) – GGTO set to 0")
+    if any(getattr(k, "system", "gps") in ("galileo", "e5a") for k in nav_channels) \
+            and ggto is None:
+        notes.append("no GPS–Galileo time offset received (I/NAV word 10, F/NAV page 4) "
+                     "– GGTO set to 0")
     if any(getattr(k, "system", "gps") == "b1i" for k in nav_channels) and bgto is None:
         notes.append("B1I: no GPS–BeiDou time offset (BGTO comes from B1C) – set to 0; "
                      "the GPS–B1I bias takes it up")
@@ -475,6 +487,8 @@ def channels_from(tracks: Sequence, nav_channels: Sequence,
         if system == "galileo":
             tow -= ggto_s(ggto, tow)
             period_s = 0.004
+        elif system == "e5a":                        # GST, 1-ms code periods
+            tow -= ggto_s(ggto, tow)
         elif system == "beidou":                     # time mark already + 14 s
             tow -= bgto_s(bgto, tow)
             period_s = 0.010
@@ -511,6 +525,7 @@ class Solution:
     isb_m: Optional[float] = None           # estimated GPS–Galileo inter-system bias × c [m]
     isb_bds_m: Optional[float] = None       # estimated GPS–BeiDou inter-system bias × c [m]
     isb_b1i_m: Optional[float] = None       # estimated GPS–BeiDou B1I bias × c [m]
+    isb_e5a_m: Optional[float] = None       # estimated GPS L5–Galileo E5a bias × c [m]
     integrity: Optional[dict] = None        # stage 6D: EGNOS protection levels (HPL/VPL)
 
     @property
@@ -553,6 +568,7 @@ class Corrections:
     isb_bds_m: float = 0.0    # bias added to BeiDou pseudoranges when not estimated [m]
     isb_b1i_m: float = 0.0    # bias added to BeiDou B1I pseudoranges when not estimated [m]
     isb_glo_m: float = 0.0    # bias added to GLONASS pseudoranges when not estimated [m]
+    isb_e5a_m: float = 0.0    # bias added to Galileo E5a pseudoranges when not estimated [m]
     bdgim: Optional[dict] = None              # stage 7: BDGIM α1–α9 (BeiDou ionosphere)
     b1i_iono: Optional[dict] = None           # stage 7 step 7: BeiDou Klobuchar (D1)
     nequick: Optional[dict] = None            # Galileo ai0, ai1, ai2 for NeQuick G
@@ -629,7 +645,7 @@ def sat_model(eph: dict, tsv: float, x: np.ndarray, corr: "Corrections", iono: d
                 week = eph.get("week") or 0
                 delay += bdgim_delay(corr.bdgim, lla[0], lla[1], az, el,
                                      mjd_from_gps(week, t_tx + travel), f_sig)
-            elif corr.nequick and system == "galileo":
+            elif corr.nequick and system in ("galileo", "e5a"):
                 from .nequick import delay_for
                 delay += delay_for(corr.nequick, lla, ecef_to_lla(sat),
                                    eph.get("week") or 0, t_tx + travel, f_sig)
@@ -711,7 +727,7 @@ def _estimate_isb(meas: List[Tuple[int, float]], corr: Corrections) -> Tuple[boo
         use = {e: cnt[e] >= 1 and n - cnt[e] >= 1 for e in ISB_SYSTEMS}
     elif corr.isb == "auto":
         use = {e: cnt[e] >= 2 and n - cnt[e] >= 2 for e in ISB_SYSTEMS}
-        for e in ("b1i", "beidou", "galileo"):
+        for e in ("e5a", "b1i", "beidou", "galileo"):
             if n < 5 + sum(use.values()):
                 use[e] = False
     else:
@@ -768,7 +784,8 @@ def solve(meas: List[Tuple[int, float]], ephs: Dict[int, dict], t_rx: float,
         return Solution(t_rx=t_rx, sample=sample, ecef=x, clock_m=b, sats=[p for p, _ in meas],
                         residuals=res, az_el=az_el, dop=_dop(h, x), rejected=rejected,
                         iterations=it, isb_m=bias.get("galileo"),
-                        isb_bds_m=bias.get("beidou"), isb_b1i_m=bias.get("b1i"))
+                        isb_bds_m=bias.get("beidou"), isb_b1i_m=bias.get("b1i"),
+                        isb_e5a_m=bias.get("e5a"))
     return None
 
 
@@ -999,7 +1016,7 @@ def signal_time(eph: dict, rx: np.ndarray, t_rx: float, iono: Optional[dict] = N
             if eph.get("system") == "glonass":           # model scaled to the channel
                 from .glonass import carrier
                 k *= (1575.42e6 / carrier(eph["prn"])) ** 2
-            elif eph.get("system") == "l5":
+            elif eph.get("system") in ("l5", "e5a"):
                 from .l5 import F_L5
                 k *= (1575.42e6 / F_L5) ** 2
             travel += k
@@ -1012,7 +1029,8 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
                          mask_deg: float = 15.0, max_sats: int = 7, cn0=(38.0, 45.0),
                          seed: int = 1, atmosphere: bool = True,
                          velocity_enu: Sequence[float] = (0.0, 0.0, 0.0),
-                         b1i_sats: int = 0, glonass: bool = False, l5: bool = False):
+                         b1i_sats: int = 0, glonass: bool = False, l5: bool = False,
+                         e5a: bool = False):
     """Signal scenario whose code phases, Dopplers and navigation data match a
     receiver at (lat, lon, height) and the example ephemerides.
 
@@ -1027,6 +1045,9 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
     b1i_sats adds up to that many BeiDou B1I satellites (MEO/IGSO, example D1
     ephemerides); their signals lie on 1561.098 MHz – generate them with a
     Scenario of fc = b1i.F_CARRIER (separate band file).
+
+    l5 / e5a (stage 10): the L5 band at 1176.45 MHz with GPS L5 (CNAV) and/or
+    Galileo E5a (F/NAV, example Galileo orbits); max_sats counts per system.
     """
     from .constants import F_CHIP, F_L1
     from .signalgen import SatSignal, Scenario
@@ -1040,10 +1061,19 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
         _, az, el = signal_time(eph, rx, t_start, atmosphere=False)
         if el >= mask_deg:
             candidates.append((el, prn, eph))
-    if l5:                          # stage 10: L5 band only (same satellites, CNAV)
-        from . import cnav
-        candidates = [(el, prn, cnav.example_ephemeris(prn, toe, week))
-                      for el, prn, _ in candidates]
+    if l5 or e5a:                   # stage 10: L5 band (GPS L5 and/or Galileo E5a)
+        from . import cnav, fnav
+        from .inav import GST_WEEK_OFFSET
+        gps = sorted(candidates, key=lambda c: -c[0])[:max_sats] if l5 else []
+        candidates = [(el, prn, cnav.example_ephemeris(prn, toe, week)) for el, prn, _ in gps]
+        if e5a:
+            gal = []
+            for prn in range(1, 37):
+                eph = fnav.example_ephemeris(prn, toe, week - GST_WEEK_OFFSET)
+                _, az, el = signal_time(eph, rx, t_start, atmosphere=False)
+                if el >= mask_deg:
+                    gal.append((el, prn, eph))
+            candidates += sorted(gal, key=lambda c: -c[0])[:max_sats]
     if glonass:                     # stage 9: GLONASS band only (example slots 1–24)
         from . import gnav
         candidates = []
@@ -1052,8 +1082,9 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
             _, az, el = signal_time(eph, rx, t_start, atmosphere=False)
             if el >= mask_deg:
                 candidates.append((el, k + 8, eph))
-    candidates.sort(reverse=True)
-    candidates = candidates[:max_sats]
+    candidates.sort(key=lambda c: -c[0])
+    if not (l5 or e5a):
+        candidates = candidates[:max_sats]
     if b1i_sats:
         from . import b1i, d1nav
         toe_b = nav.toe_for((t_start - d1nav.BDT_GPS_S) % nav.WEEK_S)
@@ -1085,10 +1116,11 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
                                   carrier_phase=float(rng.uniform(0, 2 * math.pi)),
                                   nav_tow_s=0.001 * m, nav_week=week, slot=eph["slot"]))
             continue
-        if eph.get("system") == "l5":                  # CNAV placed from the transmit time
+        if eph.get("system") in ("l5", "e5a"):         # CNAV / F/NAV from the transmit time
             from . import l5 as l5m
             f = l5m.F_L5
-            sats.append(SatSignal(prn=prn, system="l5", doppler=h1 * f, doppler_rate=2 * h2 * f,
+            sats.append(SatSignal(prn=prn, system=eph["system"], doppler=h1 * f,
+                                  doppler_rate=2 * h2 * f,
                                   code_phase=l5m.F_CHIP * (0.001 * m - c0),
                                   cn0=float(rng.uniform(*cn0)),
                                   carrier_phase=float(rng.uniform(0, 2 * math.pi)),
@@ -1112,7 +1144,7 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
     if glonass:
         from .glonass import F_CENTER
         return Scenario(fs=fs, ppm=ppm, seed=seed, sats=sats, fc=F_CENTER), rx
-    if l5:
+    if l5 or e5a:
         from .l5 import F_L5
         return Scenario(fs=fs, ppm=ppm, seed=seed, sats=sats, fc=F_L5), rx
     return Scenario(fs=fs, ppm=ppm, seed=seed, sats=sats), rx

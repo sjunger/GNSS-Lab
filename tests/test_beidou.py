@@ -444,9 +444,9 @@ def test_solution_estimates_beidou_bias():
     gps = [m for m in meas if po.system_of(m[0]) == "gps"][:3]
     gal = [m for m in meas if po.is_galileo(m[0])][:2]
     bds = [m for m in meas if po.is_beidou(m[0])][:2]
-    assert po._estimate_isb(gps + gal + bds, po.Corrections()) == (True, True, False, False)
-    assert po._estimate_isb(gps[:2] + gal + bds, po.Corrections()) == (True, False, False, False)
-    assert po._estimate_isb(gps + bds + gal[:1], po.Corrections()) == (False, True, False, False)
+    assert po._estimate_isb(gps + gal + bds, po.Corrections()) == (True, True, False, False, False)
+    assert po._estimate_isb(gps[:2] + gal + bds, po.Corrections()) == (True, False, False, False, False)
+    assert po._estimate_isb(gps + bds + gal[:1], po.Corrections()) == (False, True, False, False, False)
 
 
 # --------------------------------------------------------------------------- search prediction

@@ -485,11 +485,23 @@ three more limits, now handled:
 - **Signal jumps.** About every 6 minutes all channels dropped at once while
   the level stayed – the sample stream jumped (240 µs plus whole ms, as in
   the gaps of the recordings), without an overrun report from
-  hackrf_transfer. When at least three channels and half of all are lost
-  within 5 s, the receiver now re-acquires each of them at its known
-  Doppler and keeps its ephemeris (`signal jump: …` in the messages); the
-  time mark returns with the next subframe. Details that a replay with a
-  synthetic jump (3.24 ms skipped, `test_signal_jump_recovery`) brought out:
+  hackrf_transfer. The receiver now treats this as a data gap:
+  - **Early detection:** every 0.2 s it checks whether at least three
+    channels, and half of all, have just faded (C/N0 below 30 dB-Hz and
+    more than 10 dB under their own level). A 40-ms search for the strongest
+    of them at its known Doppler decides: found with at least 33 dB-Hz, the
+    signal is there and only the trackers sit on the wrong code phase – a
+    gap. Not found, it is a real shadow, and the trackers keep coasting.
+    As a fallback, three channels lost within 5 s count too.
+  - **All channels:** a gap shifts every channel, also one that happens to
+    keep tracking (a gap of whole code periods) – its time mark would be
+    off by the gap. So every satellite is re-acquired at its known Doppler
+    and keeps its ephemeris; the time mark returns with the next subframe.
+  - **Guard:** the gap is a note, not a finding, with two thresholds (see
+    [stage 6 guard](stage6_guard.md)).
+
+  Details that a replay with a synthetic jump (3.24 ms skipped,
+  `test_signal_jump_recovery`) brought out:
   - The Doppler comes from the last second at full level – the weak phase
     before a declared loss can last several seconds, and the loop wanders
     off in it. The search only supplies the code phase: from 1-ms blocks
@@ -502,10 +514,12 @@ three more limits, now handled:
     history are restarted: the clock jumped, and continuing the filter gave
     a first position 480 km off.
 
-  With the jump at 7 s every satellite is back before the next subframe and
-  the positions are again within 3–4 m. A channel that misses that subframe
-  is left out until the one after; with only four satellites in the
-  meantime the error grew to 20–60 m (geometry, no redundancy).
+  Result for jumps at 7 s and at 10 s: the gap is seen 0.2–0.5 s after the
+  jump, all five satellites are back within another 0.2 s and catch the
+  next subframe, the positions are within 2–4 m again, and the guard stays
+  green. Before the early detection the losses were only declared after
+  2–5 s; a satellite then often missed the next subframe, and with four
+  satellites in the meantime the error grew to 20–60 m.
 - **Diagnostics.** Overruns, blocks dropped because the receiver fell
   behind, and signal that is shorter than the wall clock are reported the
   moment they happen.
@@ -523,6 +537,10 @@ like the band files (tests `tests/test_live_wide.py`).
 ## Open
 
 - D2 (GEO satellites on B1I, 500 bit/s) is not decoded: from Central Europe
-  only C05 stands a little above the horizon.
+  only C05 stands a little above the horizon (about 14°), and a search on the
+  wideband recording of 11 December 2026 found none of the GEOs. Planned
+  for later as a **beta** feature – in Asia and the Pacific the GEOs stand
+  high, and GNSS-Lab is used there too; it would be tested with synthetic
+  D2 signals.
 - The map comparison with CODE's final map (about two weeks later) instead
   of the rapid one.

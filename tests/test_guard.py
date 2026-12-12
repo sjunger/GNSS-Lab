@@ -367,3 +367,67 @@ def test_cn0_drop_needs_three_satellites():
     for t in range(40, 45):
         g.channels(float(t), {1: 30.0, 8: 22.0})
     assert g.p["cn0_drop"].level == 0 and "not judged" in g.p["cn0_drop"].text
+
+
+# --------------------------------------------------------------------------- data gaps
+def _steady(g, here, t0, t1, clock0=1000.0, jump_m=0.0):
+    rng = np.random.default_rng(int(t0))
+    for t in range(t0, t1):
+        g.solution(float(t), _S(here + rng.normal(0, 3, 3), clock0 + 105.0 * t + jump_m,
+                                T_START + t))
+
+
+def test_data_gap_is_a_note_not_a_finding():
+    """A short gap in the sample stream (HackRF USB) loses every satellite at once
+    and steps the receiver clock: no jamming and no spoofing finding as long as
+    the satellites come back within the grace time and the step is small."""
+    f = po.maidenhead_square("JO31jf")
+    here = po.lla_to_ecef(f["lat"] + 0.005, f["lon"], 80.0)
+    notes = []
+    g = gd.Guard(2e6, message=lambda t, m: notes.append(m))
+    values = {3: 44.0, 8: 41.0, 14: 43.0, 22: 39.0, 27: 42.0}
+    for t in range(0, 40):
+        g.channels(float(t), values)
+    _steady(g, here, 0, 40)
+    # gap at 40 s: losses of all five, re-acquired 0.3 s later
+    g.data_gap(40.0, list(values), "channels faded at once")
+    for prn in values:
+        g.loss(40.1, prn)                       # a late loss report belongs to the gap
+        g.gap_recovered(40.3, prn)
+    # first solution again 6 s later; the clock stepped by 3.24 ms (the missing piece)
+    step = 3.24e-3 * 299792458.0
+    for t in range(41, 60):
+        g.channels(float(t), {p: c - 9.0 if t < 43 else c for p, c in values.items()})
+    _steady(g, here, 46, 70, jump_m=step)
+    assert all(p.level == 0 for k, p in g.p.items() if k != "level" and k != "spectrum"), \
+        [(k, p.text) for k, p in g.p.items() if p.level]
+    assert g.traffic_light()["level"] == 0
+    text = "\n".join(notes)
+    assert "Note: data gap – 5 satellites" in text
+    assert "stepped by 3.240 ms" in text and "bridged – all 5 satellites back" in text
+    assert g.state()["gaps"] == [{"t": 40.0, "sats": 5, "back": 5,
+                                  "clock_ms": pytest.approx(3.24), "open": False}]
+
+
+def test_data_gap_without_return_counts_as_losses():
+    """If the satellites do not come back within the grace time it was more than a
+    gap (shadow, jammer): the losses count as usual."""
+    g = gd.Guard(2e6)
+    g.data_gap(10.0, [3, 8, 14], "channels lost at once")
+    g.gap_recovered(10.5, 3)
+    g.channels(15.0, {3: 40.0})
+    assert g.p["losses"].level == 0
+    g.channels(21.0, {3: 40.0})                 # grace time over, 8 and 14 missing
+    g.loss(21.5, 22)
+    assert g.p["losses"].level == 1 and "3 satellites lost" in g.p["losses"].text
+
+
+def test_clock_step_beyond_the_gap_threshold_stays_an_alarm():
+    """A clock step of more than gap_clock_ms after a gap is not explained by it."""
+    f = po.maidenhead_square("JO31jf")
+    here = po.lla_to_ecef(f["lat"] + 0.005, f["lon"], 80.0)
+    g = gd.Guard(2e6)
+    _steady(g, here, 0, 40)
+    g.data_gap(40.0, [3, 8, 14, 22], "channels faded at once")
+    _steady(g, here, 46, 50, jump_m=0.2 * 299792458.0)        # 200 ms
+    assert g.p["clock"].level == 2 and g.state()["gaps"][0]["clock_ms"] is None

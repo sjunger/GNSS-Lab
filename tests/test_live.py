@@ -242,18 +242,15 @@ def test_coarse_gps_time_before_first_fix():
     assert rx._gps_time_of(0.0) is None
 
 
-JUMP_AT = 7.0           # s: after the first fix, early enough for every channel to catch
-                        # the next subframe (12.6 s) again
-
-
 class _WithJump(live.FileSource):
-    """Replays the file but silently skips 3.24 ms at JUMP_AT – like the HackRF, which
+    """Replays the file but silently skips 3.24 ms at jump_at – like the HackRF, which
     now and then loses USB data without an overrun report (240 µs + whole ms)."""
+    jump_at = 7.0
 
     def _run(self):
         raw = np.memmap(self.path, dtype=self.fmt.dtype, mode="r")
         total = raw.size // 2
-        jump, skip = int(JUMP_AT * self.fs), int(3.24e-3 * self.fs)
+        jump, skip = int(self.jump_at * self.fs), int(3.24e-3 * self.fs)
         pos = 0
         while pos < total and not self._stop.is_set():
             if pos == jump:
@@ -263,10 +260,12 @@ class _WithJump(live.FileSource):
             pos += n
 
 
-def test_signal_jump_recovery(live_file, tmp_path):
-    """Silent sample jump: every channel loses lock at once; the receiver recognises
-    the jump, re-acquires each satellite at its known Doppler with its ephemeris and
-    computes correct positions again."""
+@pytest.mark.parametrize("jump_at", [7.0, 10.0])
+def test_signal_jump_recovery(live_file, tmp_path, jump_at):
+    """Silent sample jump: the receiver sees the channels fade at once, confirms with
+    a quick search that the signal is still there, re-acquires every satellite at
+    its known Doppler with its ephemeris and computes correct positions again.
+    The guard only notes the gap – no jamming or spoofing finding."""
     path, sz, rx = live_file
     eph = str(tmp_path / "eph.json")
     c = live.EphemerisCache(eph)
@@ -274,20 +273,26 @@ def test_signal_jump_recovery(live_file, tmp_path):
         e = nv.example_ephemeris(s.prn, nv.toe_for(T_START), WEEK)
         e["week"] = WEEK
         c.remember(s.prn, e)
-    q = _WithJump(path, sz.fs, speed=0, reference_time=_gps_unix(T_START + 10))
+    q = _WithJump(path, sz.fs, speed=0, reference_time=_gps_unix(T_START))
+    q.jump_at = jump_at
     msgs = []
     r = live.LiveReceiver(q, live.LiveParams(fs=sz.fs, cache=eph, wait_for_search=True,
                                              research_every_s=1000),
                           message=msgs.append)
     z = r.run()
     text = "\n".join(msgs)
-    assert r.jumps == 1 and "signal jump:" in text, text
+    assert r.jumps == 1 and "faded at once" in text, text
+    assert z["data_gaps"][0]["t"] < jump_at + 1.0          # seen within a second
     assert text.count("back after the jump") == 5, text
-    assert "no bit boundary" not in text, text
-    assert "not found again" not in text
+    assert "no bit boundary" not in text and "not found again" not in text, text
     assert len(z["channels"]) == 5 and not z["lost"], text
-    # no position from channels that already lost the signal, none from the old clock
+    # the guard: a note, no finding
+    assert "Guard suspicious" not in text and "Guard alarm" not in text, text
+    assert "Note: data gap" in text and "bridged – all 5 satellites back" in text, text
+    assert z["guard"]["level"] == 0
+    # no position from channels that already lost the signal, none from the old clock;
+    # every satellite catches the next subframe
     assert max(np.linalg.norm(s.ecef - rx) for s in r.solutions) < 10.0, text
-    after = [s for s in r.solutions if s.t_gps - T_START > JUMP_AT + 5]
-    assert len(after) >= 4, text
+    after = [s for s in r.solutions if s.t_gps - T_START > jump_at + 7]
+    assert len(after) >= 4 and all(len(s.sats) == 5 for s in after), text
     assert r.estimator.restarts == 2           # first fix and after the jump

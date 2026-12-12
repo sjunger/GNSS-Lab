@@ -1344,6 +1344,14 @@ def cmd_live(args):
         print(f"hackrf_transfer: {over} overruns (samples lost on USB"
               + (f", longest {longest} bytes" if longest else "")
               + ") – every one is a jump in the signal")
+    if z.get("data_gaps"):
+        gl = z["data_gaps"]
+        clock = {round(g["t"], 1): g["clock_ms"] for g in (z.get("guard") or {}).get("gaps", [])
+                 if g.get("clock_ms") is not None}
+        print(f"Data gaps in the stream: {len(gl)}, bridged by re-acquisition (a note, no "
+              f"guard finding): " + ", ".join(
+                  f"{g['t']:.0f} s" + (f" ({clock[round(g['t'], 1)]:.2f} ms)"
+                                       if round(g['t'], 1) in clock else "") for g in gl))
     if hasattr(source, "split_time"):
         print(f"Wideband split: {100 * source.split_time / max(z['runtime_s'], 1e-9):.0f} % "
               f"of one core (own process), {source.splitter.filled} dropped input samples "

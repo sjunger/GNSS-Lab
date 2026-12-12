@@ -2145,6 +2145,13 @@ class LiveTab(QtWidgets.QWidget):
         if z["dropped_s"] or z["gaps_s"]:
             red = _color("red")
             parts.append(f"<span style='color:{red}'>dropped {z['dropped_s']:.1f} s</span>")
+        if z.get("data_gaps"):
+            gl = z["data_gaps"]
+            times = ", ".join(f"{g['t']:.0f} s" for g in gl)
+            tip = ("samples missing in the stream (HackRF USB), satellites re-acquired – "
+                   "no guard finding: " + times)
+            parts.append(f"<span style='color:{_color('grey')}' title='{tip}'>{len(gl)} data "
+                         f"gap{'s' if len(gl) > 1 else ''} bridged ({times})</span>")
         if z["search_running"]:
             parts.append("satellite search running")
         if z.get("finished"):

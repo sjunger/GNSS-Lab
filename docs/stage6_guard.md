@@ -99,6 +99,33 @@ pattern only become suspicious after a detected jamming has started, they
 count as a **consequence of the jamming** and not as spoofing. The traffic
 light then shows “Jamming … – measurements corrupted by it”.
 
+### Data gaps are a note, not a finding
+
+The HackRF occasionally loses a few milliseconds of samples on the USB link
+without reporting it (live tests: about every 6 minutes). Every satellite
+then loses its code phase at the same moment, and the receiver clock steps
+by the length of the missing piece. Without special handling that looks
+like jamming (clustered losses, common C/N0 drop) and like spoofing (clock
+jump of several ms, Doppler/orbit off for a moment).
+
+The receiver recognises such a gap ([stage 7](stage7_beidou.md)) and tells
+the guard. The guard then applies two thresholds (`GuardParams`):
+
+| Threshold | Default | Within it | Beyond it |
+|---|---|---|---|
+| `gap_grace_s` | 10 s | the satellites of the gap are back: their losses do not count | the missing ones count as normal losses |
+| `gap_clock_ms` | 50 ms | the first clock step after the gap is the gap itself | the clock check judges as usual (alarm) |
+
+While a gap is open (and 5 s after) the common-C/N0 and Doppler/orbit checks
+pause. The log gets notes instead of findings, for example
+“Note: data gap – 5 satellites lost the code phase at once …”,
+“Note: receiver clock stepped by 3.240 ms with the data gap …” and
+“Note: data gap at 482.3 s bridged – all 12 satellites back”. The live tab
+shows them in grey in the status line (“2 data gaps bridged (482 s, 831 s)”),
+the end of `gnsslab live` lists them. The position-jump check is not
+affected: a gap moves the clock, not the position. A gap is only accepted
+while the level stays unchanged – with a rising level it is a jammer.
+
 ## Traffic light
 
 | Colour | Meaning |

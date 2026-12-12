@@ -116,6 +116,12 @@ class GuardParams:
     doppler_hz: Sequence[float] = (30.0, 80.0)
     time_s: Sequence[float] = (5.0, 30.0)
     orbit_m: Sequence[float] = (200.0, 5000.0)
+    # short data gaps (samples missing in the stream, e.g. HackRF USB losses that
+    # hackrf_transfer does not report): the satellites of a gap must be back
+    # within gap_grace_s, and the receiver clock may move by at most gap_clock_ms
+    # with it – then the gap is only a note, no finding
+    gap_grace_s: float = 10.0
+    gap_clock_ms: float = 50.0
 
 
 def orbit_kind(eph: dict) -> Optional[str]:
@@ -181,7 +187,13 @@ class Guard:
         self.freq = np.fft.fftshift(np.fft.fftfreq(self.par.fft, 1 / fs))
         # C/N0 per PRN: (t, cn0)
         self._cn0: Dict[int, deque] = {}
-        self._losses: deque = deque(maxlen=64)
+        self._losses: deque = deque(maxlen=64)       # (t, prn)
+        # data gaps: one dict per gap (t, sats, back, clock_ms, until)
+        self.gaps: List[dict] = []
+        self._gap: Optional[dict] = None             # gap whose satellites are still missing
+        self._clock_since = -1e30                    # clock check only with epochs from here
+        self._clock_gap: Optional[dict] = None       # gap whose clock step is still to be seen
+        self._quiet_until = -1e30                    # C/N0 drop and Doppler check paused
         # solutions
         self._pos: deque = deque(maxlen=120)        # (t, ecef, clock_m, pdop)
         self._deviating = 0
@@ -234,6 +246,73 @@ class Guard:
             p.level, p.text = level, text
             if old == 2 or level == 0:
                 self._event(t, f"Guard: {p.name} {LEVELS[level]} again")
+
+    # ---- data gaps -----------------------------------------------------------
+    def data_gap(self, t: float, prns: Sequence[int], how: str = "") -> None:
+        """The receiver found a gap in the sample stream: these satellites lost
+        their code phase at once and are being re-acquired. Their losses are no
+        jamming indication as long as they come back within gap_grace_s."""
+        g = self._gap
+        if g is not None and t <= g["until"]:
+            g["sats"] |= set(prns)
+        else:
+            g = self._gap = {"t": t, "sats": set(prns), "back": set(), "clock_ms": None,
+                             "until": t + self.par.gap_grace_s, "how": how}
+            self.gaps.append(g)
+            self._clock_gap = g
+            self._event(t, f"Note: data gap – {len(g['sats'])} satellites lost the code "
+                           f"phase at once, level unchanged ({how or 'samples missing'}); "
+                           f"no finding while they come back within "
+                           f"{self.par.gap_grace_s:.0f} s")
+        # their losses do not count
+        self._losses = deque(((tt, p) for tt, p in self._losses
+                              if not (p in g["sats"] and tt >= g["t"] - 6.0)), maxlen=64)
+        self._quiet_until = max(self._quiet_until, g["until"] + 5.0)
+        if self.p["losses"].level:
+            n = sum(1 for tt, _ in self._losses if t - tt <= self.par.losses_s)
+            if n < self.par.losses:
+                p = self.p["losses"]
+                p.level, p.text = 0, "no clustered losses (data gap)"
+
+    def gap_recovered(self, t: float, prn: int) -> None:
+        g = self._gap
+        if g is not None and prn in g["sats"]:
+            g["back"].add(prn)
+
+    def _gap_expired(self, t: float) -> None:
+        """At the end of the grace time: satellites that did not come back count as
+        normal losses (then it was more than a gap – shadowing or a jammer)."""
+        g = self._gap
+        if g is None or t <= g["until"]:
+            return
+        self._gap = None
+        missing = sorted(g["sats"] - g["back"])
+        if missing:
+            for prn in missing:
+                self._losses.append((t, prn))
+            self._event(t, f"Note: after the data gap at {g['t']:.1f} s, {len(missing)} of "
+                           f"{len(g['sats'])} satellites not back within "
+                           f"{self.par.gap_grace_s:.0f} s – counted as losses")
+        else:
+            self._event(t, f"Note: data gap at {g['t']:.1f} s bridged – all "
+                           f"{len(g['sats'])} satellites back")
+
+    def _gap_clock(self, t: float, error_m: float) -> bool:
+        """First solution after a gap: a clock step up to gap_clock_ms is the gap
+        itself (the samples are missing, the receiver time jumps by their
+        duration). Returns True if the step is explained."""
+        g = self._clock_gap
+        if g is None:
+            return False
+        self._clock_gap = None
+        ms = error_m / 299792.458
+        if ms <= self.par.gap_clock_ms:
+            g["clock_ms"] = ms
+            self._clock_since = t
+            self._event(t, f"Note: receiver clock stepped by {ms:.3f} ms with the data gap "
+                           f"at {g['t']:.1f} s – the length of the missing piece")
+            return True
+        return False
 
     def _event(self, t: float, text: str) -> None:
         self.events.append(f"{t:7.1f} s  {text}")
@@ -295,6 +374,7 @@ class Guard:
     # ---- C/N0 and losses ---------------------------------------------------
     def channels(self, t: float, cn0: Dict[int, float]) -> None:
         """Once per second: current C/N0 [dB-Hz] per tracked satellite."""
+        self._gap_expired(t)
         for prn, c in cn0.items():
             if c is not None and math.isfinite(c):
                 self._cn0.setdefault(prn, deque(maxlen=180)).append((t, float(c)))
@@ -315,7 +395,9 @@ class Guard:
         self.history["cn0"].append((t, mean))
         # common drop: with fewer than 3 satellites one fading or lost signal
         # would already look "common" – not judged
-        if 0 < len(drop) < 3:
+        if t <= self._quiet_until:
+            pass                     # data gap: the re-acquired channels start afresh
+        elif 0 < len(drop) < 3:
             self._set(t, "cn0_drop", 0, f"not judged (only {len(drop)} satellite"
                                         f"{'s' if len(drop) > 1 else ''})")
         elif len(drop) >= 3:
@@ -348,14 +430,18 @@ class Guard:
                 self._set(t, "cn0_pattern", 0, f"{values.min():.0f}–{highest:.0f} dB-Hz, "
                                                f"spread {spread:.1f} dB")
         if not self.p["losses"].active or self.p["losses"].level:
-            n = sum(1 for x in self._losses if t - x <= self.par.losses_s)
+            n = sum(1 for x, _ in self._losses if t - x <= self.par.losses_s)
             self._set(t, "losses", 1 if n >= self.par.losses else 0,
                       f"{n} satellites lost within {self.par.losses_s:.0f} s"
                       if n >= self.par.losses else "no clustered losses")
 
     def loss(self, t: float, prn: int) -> None:
-        self._losses.append(t)
-        n = sum(1 for x in self._losses if t - x <= self.par.losses_s)
+        g = self._gap
+        if g is not None and t <= g["until"]:
+            g["sats"].add(prn)             # lost during a data gap: part of it
+            return
+        self._losses.append((t, prn))
+        n = sum(1 for x, _ in self._losses if t - x <= self.par.losses_s)
         if n >= self.par.losses:
             space = self._space_cause()
             cause = "level rose – jammer" if self.p["level"].level else \
@@ -428,9 +514,23 @@ class Guard:
                 self._set(t, "jump", 2, f"position jumped by {d:.0f} m{weak}")
             else:
                 self._set(t, "jump", 0, f"stable (deviation {d:.0f} m{weak})")
-            # clock: linear prediction
-            tt = np.array([a for a, _, _ in earlier])
-            uu = np.array([c for _, _, c in earlier])
+        # clock: linear prediction. The first solution after a data gap is compared
+        # with the clock before the gap: a step up to gap_clock_ms is the gap itself.
+        if self._clock_gap is not None:
+            g0 = self._clock_gap["t"]
+            pre = [(tt, c) for tt, _, c, _ in self._pos if g0 - 60 <= tt < g0]
+            if len(pre) >= 10:
+                tt = np.array([a for a, _ in pre])
+                uu = np.array([c for _, c in pre])
+                k = np.polyfit(tt - t, uu, 1)
+                self._gap_clock(t, abs(sol.clock_m - k[1]))
+            else:
+                self._clock_gap = None             # too little before the gap: start afresh
+                self._clock_since = t
+        clock = [(tt, c) for tt, _, c in earlier if tt >= self._clock_since]
+        if len(clock) >= 10:
+            tt = np.array([a for a, _ in clock])
+            uu = np.array([c for _, c in clock])
             k = np.polyfit(tt - t, uu, 1)
             error = abs(sol.clock_m - k[1])
             sigma = float(np.std(uu - np.polyval(k, tt - t)))
@@ -443,8 +543,8 @@ class Guard:
             else:
                 self._set(t, "clock", 0, f"steady (drift {k[0] / 299.792458:+.3f} µs/s)")
         self._pos.append((t, x, float(sol.clock_m), pdop))
-        # Doppler versus orbit (every 5 solutions)
-        if channels and self._n_sol % 5 == 1:
+        # Doppler versus orbit (every 5 solutions; paused after a data gap)
+        if channels and self._n_sol % 5 == 1 and t > self._quiet_until:
             dk = po.doppler_check(channels, sol)
             if dk is not None and len(dk["satellites"]) >= 4:
                 s = dk["spread_hz"]
@@ -559,6 +659,8 @@ class Guard:
         z["events"] = list(self.events[-50:])
         z["highest"] = max(p.max_level for p in self.p.values())
         z["space_weather"] = self.space.summary() if self.space is not None else None
+        z["gaps"] = [{"t": g["t"], "sats": len(g["sats"]), "back": len(g["back"]),
+                      "clock_ms": g["clock_ms"], "open": g is self._gap} for g in self.gaps]
         return z
 
 

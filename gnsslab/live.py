@@ -958,6 +958,8 @@ class LiveReceiver:
         self._reacq: List[dict] = []
         self._jump_until = -1.0
         self.jumps = 0
+        self._next_fade = 0
+        self.data_gaps: List[dict] = []          # (t, satellites) of every bridged gap
         self._wall0: Optional[float] = None
         self._short_seen = 0.0
         self._full_noted = False
@@ -1028,6 +1030,7 @@ class LiveReceiver:
             self._overruns()
             self._behind()
             self._losses()
+            self._fade_check()
             self._reacquire()
             self._guard_step()
             self._check_search()
@@ -1093,20 +1096,28 @@ class LiveReceiver:
         if self._search is None:
             self.next_search = min(self.next_search, self.ring.end + int(1.0 * self.fs))
 
+    def _loss_entry(self, sid: int, lc: "LiveChannel") -> Optional[dict]:
+        """What a re-acquisition needs of a lost channel (None if it never tracked
+        properly)."""
+        v = lc.tracker
+        nn = v.k - v.k0
+        dop = _doppler_before_fade(v.data["cn0"][:nn], v.data["f_carrier"][:nn],
+                                   lc.periods_per_s) if nn > 0 else None
+        if dop is None or v.bit_boundary is None:
+            return None
+        return {"t": self.ring.end / self.fs, "sid": sid, "prn": v.prn, "system": lc.system,
+                "doppler": dop, "eph": lc.eph, "eph_source": lc.eph_source, "week": lc.week}
+
     def _losses(self) -> None:
         lost = []
+        lost_sids = []
         for prn, lc in list(self.channels.items()):
             if lc.tracker.active:
                 continue
             del self.channels[prn]
-            v = lc.tracker
-            nn = v.k - v.k0
-            dop = _doppler_before_fade(v.data["cn0"][:nn], v.data["f_carrier"][:nn],
-                                       lc.periods_per_s) if nn > 0 else None
-            if dop is not None and v.bit_boundary is not None:     # was tracking properly
-                lost.append({"t": self.ring.end / self.fs, "sid": prn, "prn": v.prn,
-                             "system": lc.system, "doppler": dop, "eph": lc.eph,
-                             "eph_source": lc.eph_source, "week": lc.week})
+            x = self._loss_entry(prn, lc)
+            if x is not None:                                      # was tracking properly
+                lost.append(x)
             self.lost[prn] = lc.tracker.status
             # diagnosis: C/N0 shortly before the loss and before that
             v = lc.tracker
@@ -1125,13 +1136,16 @@ class LiveReceiver:
             if level is not None:
                 info += f"; level {level:.1f} dBFS"
             self.report(f"{sat_text(prn)}: {lc.tracker.status}" + (f" ({info})" if info else ""))
-            if self.guard:
-                self.guard.loss(self.ring.end / self.fs, prn)
+            lost_sids.append(prn)
             # search for lost satellites again soon
             if self._search is None:
                 self.next_search = min(self.next_search, self.ring.end + int(1.0 * self.fs))
         if lost:
             self._jump_check(lost)
+        if self.guard:
+            # reported after the jump check: losses in a data gap are no finding
+            for sid in lost_sids:
+                self.guard.loss(self.ring.end / self.fs, sid)
 
     # ---- guard (stage 6A) --------------------------------------------------
     def _guard_step(self) -> None:
@@ -1510,16 +1524,71 @@ class LiveReceiver:
         t = self.ring.end / self.fs
         self._recent_losses = [x for x in self._recent_losses if t - x["t"] <= 5.0] + lost
         n_lost = len(self._recent_losses)
-        if self._jump_until < t and n_lost >= 3 and \
+        level_rose = bool(self.guard and self.guard.p["level"].level)
+        if self._jump_until < t and n_lost >= 3 and not level_rose and \
                 n_lost >= 0.5 * (n_lost + len(self.channels)):
-            self._jump_until = t + 10.0
-            self.jumps += 1
-            self.report(f"signal jump: {n_lost} channels lost at once (level unchanged) – "
-                        f"samples missing in the stream; re-acquiring at the known Doppler")
-            self._reacq.extend(self._recent_losses)
-            self.estimator.restart()             # its clock and smoothing are from before
+            self._gap_start(t, list(self._recent_losses),
+                            f"{n_lost} channels lost at once")
         elif self._jump_until >= t:
             self._reacq.extend(lost)
+            if self.guard:
+                self.guard.data_gap(t, [x["sid"] for x in lost])
+
+    def _gap_start(self, t: float, entries: List[dict], how: str) -> None:
+        """A gap in the sample stream: re-acquire every satellite at its known
+        Doppler, restart the position filter, tell the guard. A gap shifts every
+        channel – also one that happens to keep tracking (a gap of whole code
+        periods) carries a time mark that is off by the length of the gap."""
+        for sid, lc in list(self.channels.items()):
+            x = self._loss_entry(sid, lc)
+            del self.channels[sid]
+            self.lost[sid] = "data gap – re-acquiring"
+            if x is not None:
+                entries.append(x)
+        self._jump_until = t + 10.0
+        self.jumps += 1
+        self.data_gaps.append({"t": t, "sats": len(entries)})
+        self.report(f"signal jump: {how} (level unchanged) – samples missing in the stream; "
+                    f"re-acquiring all {len(entries)} satellites at the known Doppler")
+        self._reacq.extend(entries)
+        self.estimator.restart()                 # its clock and smoothing are from before
+        if self.guard:
+            self.guard.data_gap(t, [x["sid"] for x in entries], how)
+
+    def _fade_check(self) -> None:
+        """Early sign of a gap: several channels lose their signal within the same
+        moment while the level stays. If a quick search still finds the strongest
+        of them at its Doppler, the signal is there and only the trackers sit on
+        the wrong code phase – a gap in the stream. Then all faded channels are
+        re-acquired at once instead of after the 2–5 s until each loss is
+        declared (by then the next subframe, and with it the time mark, is
+        often missed). A real shadow fails the probe and is left to the trackers."""
+        if self.ring.end < self._next_fade:
+            return
+        self._next_fade = self.ring.end + int(0.2 * self.fs)
+        t = self.ring.end / self.fs
+        settled, faded = 0, []
+        for sid, lc in self.channels.items():
+            v = lc.tracker
+            n = v.k - v.k0
+            if v.bit_boundary is None or n < 2 * lc.periods_per_s:
+                continue
+            settled += 1
+            if _faded(v.data["cn0"][:n], lc.periods_per_s):
+                faded.append((sid, lc))
+        if len(faded) < 3 or len(faded) < 0.5 * settled:
+            return
+        if self.guard and self.guard.p["level"].level:
+            return                               # level rose: a jammer, not a gap
+        entries = [x for sid, lc in faded if (x := self._loss_entry(sid, lc)) is not None]
+        if len(entries) < 3:
+            return
+        probe = max(entries, key=lambda x: x["system"] in ("gps", "b1i"))   # 40-ms search
+        f = self._refresh({"prn": probe["prn"], "system": probe["system"],
+                           "doppler": probe["doppler"], "cn0": 0.0}, quiet=True, span=100.0)
+        if f is None or f["cn0"] < 33.0:
+            return                               # no signal: shadow – trackers coast
+        self._gap_start(t, [], f"{len(entries)} channels faded at once")
 
     def _reacquire(self) -> None:
         """One satellite per step (an acquisition takes 0.1–0.3 s)."""
@@ -1540,6 +1609,8 @@ class LiveReceiver:
             if x.get("eph") is not None:
                 lc.eph, lc.eph_source, lc.week = x["eph"], x["eph_source"], x["week"]
             self.report(f"{name}: back after the jump ({f['cn0']:.0f} dB-Hz)")
+            if self.guard:
+                self.guard.gap_recovered(self.ring.end / self.fs, x["sid"])
             return
 
     # ---- navigation data ---------------------------------------------------
@@ -1983,6 +2054,7 @@ class LiveReceiver:
             "source": self.source.name,
             "level_dbfs": self.source.info.get("dbfs"),
             "dropped_s": self.source.dropped / self.fs,
+            "data_gaps": [dict(g) for g in self.data_gaps],
             "gaps_s": self.ring.gaps / self.fs,
             "backlog_s": self.source.backlog / self.fs,
             "load": self.load(),

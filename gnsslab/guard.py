@@ -74,6 +74,23 @@ ORBITS = {
                ("BeiDou IGSO/GEO orbit", 42_162.2e3, 500e3, 0.0, 0.05)),
 }
 
+# signals of the L5 band: the orbits of their system
+ORBIT_SYSTEM = {"l5": "gps", "e5a": "galileo", "b2a": "beidou"}
+
+
+def semi_major_axis(eph: dict) -> Optional[float]:
+    """a [m] from sqrt_a, or from delta_a of a GPS CNAV ephemeris (A_REF + ΔA)."""
+    try:
+        if eph.get("sqrt_a") is not None:
+            return float(eph["sqrt_a"]) ** 2
+        if eph.get("delta_a") is not None:
+            from .cnav import A_REF
+            return A_REF + float(eph["delta_a"])
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
 # These spoofing checks also trigger when a jammer corrupts the measurements.
 # If they only become suspicious after a jamming onset, they count as its
 # consequence.
@@ -129,11 +146,12 @@ def orbit_kind(eph: dict) -> Optional[str]:
 
     Judged by semi-major axis and eccentricity, not by the radius at one
     moment: an elliptical orbit is a real orbit too."""
-    try:
-        a, e = float(eph["sqrt_a"]) ** 2, float(eph["e"])
-    except (KeyError, TypeError, ValueError):
+    a, e = semi_major_axis(eph), eph.get("e")
+    if a is None or e is None:
         return None
-    for name, a0, tol, e_min, e_max in ORBITS.get(eph.get("system", "gps"), ORBITS["gps"]):
+    e = float(e)
+    system = ORBIT_SYSTEM.get(eph.get("system", "gps"), eph.get("system", "gps"))
+    for name, a0, tol, e_min, e_max in ORBITS.get(system, ORBITS["gps"]):
         if abs(a - a0) <= tol and e_min <= e <= e_max:
             return name
     return None
@@ -570,7 +588,7 @@ class Guard:
         name = f"PRN {prn}" if po.system_of(prn) == "gps" else po.sat_label(prn)
         orbit = orbit_kind(eph)
         if orbit is None:
-            a, e = float(eph["sqrt_a"]) ** 2, float(eph["e"])
+            a, e = semi_major_axis(eph) or 0.0, float(eph.get("e") or 0.0)
             self._set(t, "ephemeris", 2, f"{name}: orbit with semi-major axis {a / 1e3:.0f} km "
                                          f"and eccentricity {e:.3f} – impossible")
             return

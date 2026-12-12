@@ -183,7 +183,8 @@ receiver integrates – see docs/stage9_glonass.md.
 
 GPS L5, Galileo E5a and BeiDou B2a share the carrier 1176.45 MHz, so one
 recording (`gnsslab record --band l5`, 20 MS/s) holds all three, and
-`gnsslab pos FILE --system l5+e5a+b2a` computes a joint position. The
+`gnsslab pos FILE --system l5+e5a+b2a` computes a joint position, live
+too (`gnsslab live --system l5+e5a+b2a`, 10 MS/s). The
 signals have ten times the chip rate of L1 C/A (sharper code, better against
 multipath) and secondary codes on every 1-ms code period. The antenna used
 for development covers only 1561–1602 MHz: real L5 signals need a

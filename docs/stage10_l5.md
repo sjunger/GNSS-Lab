@@ -14,7 +14,7 @@ file.
 | 4 | L5-only position, command line | done |
 | 5 | Galileo E5a: codes, CS20 symbol sync, F/NAV, E5a-only and joint L5 + E5a position | done |
 | 6 | BeiDou B2a: codes, 00010 symbol sync, B-CNAV2 (LDPC), B2a-only and joint position | done |
-| 7 | Live operation and user interface | open |
+| 7 | Live operation and user interface | done |
 | 8 | Real signals | open – needs a multi-band antenna |
 
 Only synthetic signals so far: the antenna used for development covers
@@ -243,6 +243,48 @@ gives 0.2 ns. With BDGIM and NeQuick instead of Klobuchar the residuals grow
 to about 2 m: the synthetic file models the ionosphere of all satellites
 with Klobuchar.
 
+## Live operation and user interface
+
+`gnsslab live --system l5+e5a+b2a` (or one system alone, or two of them)
+runs the HackRF at **10 MS/s on 1176.45 MHz with a 9 MHz filter**. That is
+half the rate of the `record --band l5` plan. 10 MS/s keeps enough of the
+main lobe of the 10.23 Mchip/s codes and halves the tracking load: at
+20 MS/s a channel costs about twice as much. A replay
+(`--file`) takes the rate from the recording's description, so 20 MS/s
+files work too. `--wide`, `--sbas` and `--fc` are refused: the band has its
+own recording.
+
+- **Search.** The three systems take turns: 20 ms first, then 200 ms. E5a
+  and B2a take over the frequency offset of the GPS L5 search (scaled to
+  the carrier). The load limiter counts a channel at 10 MS/s as 2.5 times
+  one at 4 MS/s.
+- **Navigation.** Each window (36 s) is decoded with `cnav`, `fnav` or
+  `bcnav2`. The messages are kept per channel by their absolute code
+  period, about 100 s of them, and assembled again after every window. An
+  E5a ephemeris needs pages 1–4 (40 s), more than one window holds, so it
+  only comes together this way.
+- **Time.** L5 gives GPS time; E5a gives GST, converted with GGTO from
+  F/NAV page 4; B2a gives BDT, converted with BGTO from B-CNAV2.
+  BDGIM (B2a), NeQuick G (E5a) and the GPS CNAV ionosphere (type 30) are
+  taken as they arrive.
+- **Guard.** It judges the orbits of the L5-band ephemerides by their
+  system. GPS CNAV gives ΔA against the reference 26 559 710 m instead of
+  √A.
+
+In the user interface choose one of the **L5 band** entries as system:
+all three, GPS L5, Galileo E5a or BeiDou B2a (tabs 2–5 and live). The step
+tabs show the messages per satellite: CNAV message types, F/NAV pages or
+B-CNAV2 frames, with their fields in the tree.
+
+Synthetic replay (55 s, 5 L5, 5 E5a and 2 B2a satellites, 10 MS/s, as fast
+as possible): the B2a ephemerides came after 13 s and L5 after 20 s. The
+first position came after 20.8 s. 34 solutions with 7 satellites had
+residuals of 0.2 m RMS and PDOP 3.0, at a compute load of 85 % of one
+core. E5a alone delivered all five ephemerides after 42 s. In the joint
+run, page 1 began just after the start of tracking and was lost. The next
+page 1 comes 50 s later, after the end of the 55 s file: with real signals
+an E5a ephemeris takes 40–90 s depending on where the subframe stands.
+
 ## Usage
 
 ```bash
@@ -265,6 +307,10 @@ gnsslab pos band3.bin --system l5+e5a+b2a
 # recording at the antenna (multi-band antenna needed; receive only)
 gnsslab record l5_60s.bin --band l5 --duration 60
 gnsslab pos l5_60s.bin --system l5+e5a+b2a
+
+# live: replay of a band file, or the HackRF at 10 MS/s on 1176.45 MHz
+gnsslab live --file band3.bin --system l5+e5a+b2a --speed 0
+gnsslab live --system l5+e5a+b2a
 ```
 
 Without `--fs` the commands take the sample rate from `NAME.rec.json` or

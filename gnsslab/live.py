@@ -69,6 +69,13 @@ from .b1itracking import B1ITracker
 from . import glonass as glo
 from . import gnav
 from .glotracking import GlonassTracker
+from . import l5 as l5_mod
+from . import e5a as e5a_mod
+from . import b2a as b2a_mod
+from . import bcnav2, cnav, fnav
+from .l5tracking import L5Tracker
+from .e5atracking import E5aTracker
+from .b2atracking import B2aTracker
 
 C = po.C
 EPH_VALID_S = 7200.0                 # use an ephemeris ±2 h around t_oe
@@ -80,9 +87,19 @@ SYSTEM_INFO = {
     "beidou": (BeidouTracker, 100, bds.PRNS, "BeiDou", 80),
     "b1i": (B1ITracker, 1000, b1i_mod.PRNS, "BeiDou B1I", 20),   # needs a WideSource
     "glonass": (GlonassTracker, 1000, glo.PRNS, "GLONASS", 1),   # own band (stage 9)
+    # L5 band at 1176.45 MHz (stage 10): one recording, three systems
+    "l5": (L5Tracker, 1000, l5_mod.PRNS, "GPS L5", 20),
+    "e5a": (E5aTracker, 1000, e5a_mod.PRNS, "Galileo E5a", 20),
+    "b2a": (B2aTracker, 1000, b2a_mod.PRNS, "BeiDou B2a", 20),
 }
+L5_BAND = ("l5", "e5a", "b2a")
 # other systems: F_L1; GLONASS: the band centre (each channel is ±4 MHz from it)
-CARRIER = {"b1i": b1i_mod.F_CARRIER, "glonass": glo.F_CENTER}
+CARRIER = {"b1i": b1i_mod.F_CARRIER, "glonass": glo.F_CENTER,
+           "l5": l5_mod.F_L5, "e5a": l5_mod.F_L5, "b2a": l5_mod.F_L5}
+# live sample rate of the L5 band: 10 MS/s keeps the main lobe of the 10.23-Mchip/s
+# codes well enough (synthetic tests) and halves the tracking load of 20 MS/s
+L5_LIVE_FS = 10e6
+L5_LIVE_FILTER = 9e6
 
 
 def search_ms(system: str, ms: int) -> int:
@@ -104,7 +121,7 @@ def _health_text(eph: dict) -> str:
 def sat_text(i: int) -> str:
     """Satellite name in messages: 'PRN 5' for GPS, 'E11' for Galileo, 'C30'/'C30i' for BeiDou."""
     return po.sat_label(i) if po.system_of(i) in ("galileo", "beidou", "b1i", "glonass") \
-        else f"PRN {i}"
+        + L5_BAND else f"PRN {i}"
 
 
 # ---------------------------------------------------------------------------
@@ -782,6 +799,9 @@ def search_job(iq: np.ndarray, start: int, fs: float, prns: Sequence[int],
             par = b1i_mod.acq_params(fs, ms=ms, prns=list(prns))
         elif system == "glonass":
             par = glo.acq_params(fs, ms=ms, prns=list(prns))
+        elif system in L5_BAND:
+            par = {"l5": l5_mod, "e5a": e5a_mod, "b2a": b2a_mod}[system].acq_params(
+                fs, ms=ms, prns=list(prns))
         else:
             par = AcqParams(fs=fs, ms=ms, prns=list(prns))
         res = acquire(iq, par, start_sample=start, offset_hz=offset_hz,
@@ -867,6 +887,8 @@ class LiveChannel:
     d1: Dict[int, "d1nav.D1Subframe"] = field(default_factory=dict)  # B1I: by absolute period
     glo_strings: int = 0                           # GLONASS: strings in the window
     glo_have: list = field(default_factory=list)   # … and their numbers m
+    l5msgs: Dict[int, object] = field(default_factory=dict)   # L5 band: by absolute period
+    l5note: str = ""                               # L5 band: state of the ephemeris
     time_mark: Optional[tuple] = None              # (absolute code period, transmit time)
     eph: Optional[dict] = None
     eph_source: str = ""
@@ -902,6 +924,10 @@ class LiveChannel:
     @property
     def glonass(self) -> bool:
         return self.system == "glonass"
+
+    @property
+    def l5band(self) -> bool:
+        return self.system in L5_BAND
 
     @property
     def periods_per_s(self) -> int:
@@ -1109,7 +1135,8 @@ class LiveReceiver:
         sig = sum(a for a, _ in self._last)
         if load is None or sig < 5.0 or load < 0.75 * MAX_LOAD:
             return None
-        return max(0, int((MAX_LOAD - load) / LOAD_PER_CHANNEL))
+        per = LOAD_PER_CHANNEL * self.fs / 4e6            # tracking cost grows with fs
+        return max(0, int((MAX_LOAD - load) / per))
 
     def _overruns(self) -> None:
         """hackrf_transfer counts dropped USB transfers ("overruns"). The stream
@@ -1465,7 +1492,8 @@ class LiveReceiver:
                 and self.ring.end - last.sample <= 10.0 * self.fs:
             return -last.drift_mps / C * F_L1 * scale, "the clock drift of the position fix", \
                 False
-        if system in ("galileo", "beidou", "b1i") and self.gps_offset_hz is not None:
+        if system in ("galileo", "beidou", "b1i", "e5a", "b2a") \
+                and self.gps_offset_hz is not None:
             return self.gps_offset_hz * scale, "the GPS search", False
         prior = self.par.offset_prior
         if prior and prior.get("offset_hz") is not None:
@@ -1482,9 +1510,10 @@ class LiveReceiver:
             if res.get("prior_rejected"):
                 self.report("stored frequency offset does not fit the detections – "
                             "estimated from this search")
-            if res.get("system", "gps") == "gps" and res.get("offset_reliable") \
-                    and res.get("offset_hz") is not None:
-                self.gps_offset_hz = float(res["offset_hz"])
+            if res.get("system", "gps") in ("gps", "l5") and res.get("offset_reliable") \
+                    and res.get("offset_hz") is not None:            # kept at the L1 scale
+                self.gps_offset_hz = float(res["offset_hz"]) * F_L1 / \
+                    CARRIER.get(res.get("system", "gps"), F_L1)
         target = max(self.ring.begin, self.ring.end - int(0.2 * self.fs))
         room = self._room()
         found = sorted(res["found"], key=lambda f: -f["cn0"])
@@ -1517,7 +1546,7 @@ class LiveReceiver:
         A narrow span (Doppler known to a few Hz) gets finer steps."""
         from .acquisition import AcqParams, acquire
         system = f.get("system", "gps")
-        ms = 40 if system in ("gps", "b1i", "glonass") else 200
+        ms = 40 if system in ("gps", "b1i", "glonass") + L5_BAND else 200
         iq, start = self._ring(system).latest(ms * samples_per_ms(self.fs))
         kw = dict(ms=ms, prns=[f["prn"]], doppler_center=f["doppler"], doppler_max=span)
         fine = span <= 100.0
@@ -1529,6 +1558,9 @@ class LiveReceiver:
             par = b1i_mod.acq_params(self.fs, doppler_step=25.0 if fine else 125.0, **kw)
         elif system == "glonass":
             par = glo.acq_params(self.fs, doppler_step=25.0 if fine else 125.0, **kw)
+        elif system in L5_BAND:
+            par = {"l5": l5_mod, "e5a": e5a_mod, "b2a": b2a_mod}[system].acq_params(
+                self.fs, doppler_step=25.0 if fine else 125.0, **kw)
         else:
             par = AcqParams(fs=self.fs, doppler_step=25.0 if fine else 125.0, **kw)
         try:
@@ -1681,6 +1713,9 @@ class LiveReceiver:
                 continue
             if lc.glonass:
                 self._navigation_glonass(lc)
+                continue
+            if lc.l5band:
+                self._navigation_l5band(lc)
                 continue
             tr = lc.tracker.track(copy=False)
             nk = nv.decode_channel(tr, self.source.reference_time)
@@ -1897,6 +1932,103 @@ class LiveReceiver:
                 self.report(f"{po.sat_label(lc.sid)}: ephemeris received (slot {eph['slot']}, "
                             f"tb {eph['tb'] / 60:.0f} min)")
 
+    # messages kept per channel (about 100 s): CNAV 6 s, F/NAV pages 10 s, B-CNAV2 3 s
+    L5_KEEP = {"l5": 16, "e5a": 10, "b2a": 32}
+
+    def _navigation_l5band(self, lc: LiveChannel) -> None:
+        """GPS L5 (CNAV), Galileo E5a (F/NAV) and BeiDou B2a (B-CNAV2): decode the
+        stored window and collect the messages over several windows – an E5a
+        ephemeris needs pages 1–4 (40 s), more than one window holds."""
+        tr = lc.tracker.track(copy=False)
+        system = lc.system
+        name = po.sat_label(lc.prn)
+        if system == "l5":
+            items = cnav.decode_track(tr).messages
+        elif system == "e5a":
+            items = [p for p in fnav.decode_track(tr).pages if p.crc_ok]
+        else:
+            items = bcnav2.decode_track(tr).frames
+        for m in items:
+            lc.l5msgs.setdefault(m.period, m)
+        for key in sorted(lc.l5msgs)[:-self.L5_KEEP[system]]:
+            del lc.l5msgs[key]
+        msgs = [lc.l5msgs[k] for k in sorted(lc.l5msgs)]
+        if system == "l5":
+            acc = cnav.CnavChannel(prn=tr.prn, messages=msgs)
+            cnav.assemble(acc)
+            week = acc.week
+            if acc.iono and (self.iono is None or self._iono_source == "cache"):
+                self.iono = dict(acc.iono, dt_ls=self._leap_seconds())
+                self._iono_source = "received"
+                self.report(f"ionosphere parameters received ({name}, CNAV type 30)")
+        elif system == "e5a":
+            acc = fnav.FnavChannel(prn=tr.prn, pages=msgs)
+            fnav._assign_time(acc)
+            fnav.assemble(acc)
+            week = None if acc.week is None else acc.week + inav.GST_WEEK_OFFSET
+            if acc.iono and self.nequick is None:
+                from . import nequick
+                if nequick.available():
+                    self.nequick = {k: acc.iono[k] for k in ("ai0", "ai1", "ai2")}
+                    self.report(f"Galileo ionosphere (NeQuick G) received ({name})")
+            if acc.utc and acc.utc.get("dt_ls") is not None:
+                self.leap_other = int(acc.utc["dt_ls"])
+            if acc.ggto and acc.ggto != self.ggto:
+                if self.ggto is None:
+                    self.report(f"GPS–Galileo time offset received ({name}: "
+                                f"{acc.ggto['a0g'] * 1e9:+.1f} ns)")
+                self.ggto = acc.ggto
+        else:
+            acc = bcnav2.Bcnav2Channel(prn=tr.prn, frames=msgs)
+            bcnav2.assemble(acc)
+            week = None if acc.week is None else acc.week + bcnav2.BDT_WEEK_OFFSET
+            if acc.iono and acc.iono != self.bdgim:
+                if self.bdgim is None:
+                    self.report(f"BeiDou ionosphere (BDGIM) received ({name})")
+                self.bdgim = {k: v for k, v in acc.iono.items() if k.startswith("alpha")}
+            if acc.utc and acc.utc.get("dt_ls") is not None and self.leap_other is None:
+                self.leap_other = int(acc.utc["dt_ls"]) + po.BDT_GPS_LEAP_S
+            g = acc.bgto.get(1)                             # GNSS id 1 = GPS
+            if g and g != self.bgto:
+                if self.bgto is None:
+                    self.report(f"GPS–BeiDou time offset received ({name}: "
+                                f"{g['a0'] * 1e9:+.1f} ns)")
+                self.bgto = g
+        lc.l5note = acc.note
+        tm = acc.time_mark()
+        if tm is not None:
+            if lc.time_mark is None:
+                scale = {"l5": "GPS", "e5a": "GST", "b2a": "BDT"}[system]
+                t = tm["tow_s"] - (bcnav2.BDT_GPS_S if system == "b2a" else 0.0)
+                self.report(f"{name}: time mark ({scale} {t % nv.WEEK_S:.0f} s)")
+            # GPS L5: GPS time; E5a: GST; B2a: BDT + 14 s (converted in _position)
+            lc.time_mark = (tm["period"], tm["tow_s"])
+        if week is not None:
+            lc.week = week
+        eph = acc.ephemeris
+        if eph is not None:
+            if eph.get("week") is None:
+                eph["week"] = lc.week or self._week()
+            iod = eph.get("iodnav", eph.get("iode", eph.get("toe")))
+            old_iod = None if lc.eph is None else \
+                lc.eph.get("iodnav", lc.eph.get("iode", lc.eph.get("toe")))
+            if lc.eph is None or lc.eph_source != "received" or old_iod != iod:
+                lc.eph, lc.eph_source = eph, "received"
+                self.report(f"{name}: ephemeris received (t_oe {eph['toe']:.0f} s)")
+                if self.guard:
+                    old = self.cached.get(lc.prn)
+                    if old is not None and abs(nv._time_diff(eph["toe"], old["toe"])) > \
+                            EPH_VALID_S:
+                        old = None
+                    self.guard.ephemeris(self.ring.end / self.fs, lc.prn, eph, old)
+                if self.par.cache:
+                    self.cache.remember(lc.prn, eph)
+        elif lc.eph is None and lc.prn in self.cached and lc.time_mark is not None:
+            e = self.cached[lc.prn]
+            if abs(nv._time_diff(lc.time_mark[1], e["toe"])) <= EPH_VALID_S:
+                lc.eph, lc.eph_source = e, "cache"
+                self.report(f"{name}: ephemeris from the cache")
+
     def _glonass_clock_mark(self, ch) -> Optional[dict]:
         """Time of the first string without string 1: string m starts 2(m − 1) s
         after a frame start, and frames start every 30 s of GLONASS time. The
@@ -2057,9 +2189,9 @@ class LiveReceiver:
             fresh = d["sample"] > d["sample"][-1] - 0.5 * self.fs
             ok = (d["mode"] == MODE_PLL) & (np.isfinite(d["cn0"]) | fresh)
             tow, period_s = lc.time_mark[1], 1.0 / lc.periods_per_s
-            if lc.galileo:
+            if lc.galileo or lc.system == "e5a":
                 tow -= po.ggto_s(self.ggto, tow)                 # GST -> GPS time
-            elif lc.beidou or lc.b1i:
+            elif lc.beidou or lc.b1i or lc.system == "b2a":
                 tow -= po.bgto_s(self.bgto, tow)                 # BDT + 14 s -> GPS time
             eph = lc.eph
             if self.sbas is not None and lc.gps and "prn" not in eph:
@@ -2136,6 +2268,10 @@ class LiveReceiver:
             state = "unhealthy – not used"
         elif lc.eph is not None and lc.time_mark is not None:
             state = "ready"
+        elif lc.l5band:
+            what = {"l5": "a message (6 s)", "e5a": "a page (10 s)", "b2a": "a frame (3 s)"}
+            state = (lc.l5note or "ephemeris") if lc.l5msgs else \
+                f"PLL, waiting for {what[lc.system]}"
         elif lc.glonass:
             state = (f"ephemeris (strings {lc.glo_have})" if lc.glo_have else
                      "PLL, searching time marks (2 s)")
@@ -2167,7 +2303,8 @@ class LiveReceiver:
             "doppler": float(d["f_carrier"][n - 1]) if n else None,
             "lock": float(lock[-1]) if lock.size else None,
             "subframes": len(lc.pages) if lc.galileo else
-            (len(lc.frames) if lc.beidou else len(lc.d1) if lc.b1i else len(lc.subframes)),
+            (len(lc.frames) if lc.beidou else len(lc.d1) if lc.b1i else
+             len(lc.l5msgs) if lc.l5band else len(lc.subframes)),
             "ephemeris": lc.eph_source if lc.eph is not None else "",
             "az": az_el[0] if az_el else None, "el": az_el[1] if az_el else None,
             "used": bool(last and lc.prn in last.sats),
@@ -2232,6 +2369,8 @@ class LiveReceiver:
                 "names": [po.sat_label(i) for i in last.sats],
                 "isb_m": last.isb_m,
                 "isb_bds_m": last.isb_bds_m,
+                "isb_e5a_m": last.isb_e5a_m,
+                "isb_b2a_m": last.isb_b2a_m,
                 "space_weather": None if self.space is None else self.space.summary(),
                 "integrity": last.integrity,
             }

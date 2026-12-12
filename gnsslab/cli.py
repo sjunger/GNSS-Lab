@@ -1716,6 +1716,18 @@ def cmd_live(args):
                      "no --wide, --sbas, --fs or --fc")
         args.fs, args.fc = glo.FS_BAND, glo.F_CENTER
         glo_band = dict(fs=glo.FS_BAND, fc=glo.F_CENTER, bandwidth=glo.FILTER_HZ)
+    if _l5_band(args.system):                    # stage 10: L5 band, 1176.45 MHz
+        from .l5 import F_L5
+        if args.wide or args.sbas or args.fc != F_L1:
+            sys.exit(f"--system {args.system} sets the band itself (1176.45 MHz) – "
+                     "no --wide, --sbas or --fc")
+        if args.file:
+            _glonass_file_defaults(args)          # sample rate from the file's description
+        elif args.fs == 4e6:
+            args.fs = live.L5_LIVE_FS
+        args.fc = F_L5
+        glo_band = dict(fs=args.fs, fc=F_L5, bandwidth=live.L5_LIVE_FILTER
+                        if args.fs <= 12e6 else 20e6)
     if args.file:
         _check_file(args.file)
         source = live.FileSource(args.file, wideband.WIDE_FS if args.wide else args.fs,
@@ -1737,7 +1749,7 @@ def cmd_live(args):
         if args.capture:
             print(f"Raw data is captured to: {args.capture}")
     systems = {"both": ("gps", "galileo"), "all": ("gps", "galileo", "beidou")} \
-        .get(args.system, (args.system,))
+        .get(args.system, _l5_band(args.system) or (args.system,))
     if args.wide:
         source = live.WideSource(source)
         systems = tuple(systems) + ("b1i",)
@@ -2461,11 +2473,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-iono", action="store_true", help="without ionosphere correction")
     p.add_argument("--no-tropo", action="store_true", help="without troposphere correction")
     p.add_argument("--reference", default="JO31jf", help="locator for the check ('' = none)")
-    p.add_argument("--system", choices=("gps", "galileo", "beidou", "both", "all", "glonass"),
+    p.add_argument("--system", choices=("gps", "galileo", "beidou", "both", "all", "glonass")
+                   + L5_BAND + L5_COMBOS,
                    default="gps",
                    help="satellite systems (default gps; both = GPS + Galileo, stage 6B; "
                         "all = GPS + Galileo + BeiDou, stage 7; glonass = GLONASS L1OF "
-                        "alone on its own band, 10 MS/s at 1601.71875 MHz, stage 9)")
+                        "alone on its own band, 10 MS/s at 1601.71875 MHz, stage 9; "
+                        "l5, e5a, b2a or combined such as l5+e5a+b2a = the L5 band, "
+                        "10 MS/s at 1176.45 MHz, stage 10)")
     p.add_argument("--wide", action="store_true",
                    help="wideband mode: 20 MS/s at 1568.259 MHz (HackRF or a wideband "
                         "recording with --file), split live into L1 and B1I – adds BeiDou B1I")

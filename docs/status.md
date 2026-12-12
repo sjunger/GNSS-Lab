@@ -1,0 +1,78 @@
+# Test status of all bands and modes
+
+What was tested for each signal, in each mode, and with which signals. As
+of 12 December 2026 (stage 10). Receive only: test signals are only ever
+written to files, never transmitted.
+
+**Modes:**
+
+* **File:** the step-by-step commands `gnsslab acq / track / nav / pos` on a
+  recording.
+* **Live (replay):** `gnsslab live --file …`, a recording replayed through
+  the live receiver.
+* **Live (HackRF):** `gnsslab live` at the antenna, in real time.
+* **GUI:** the step tabs 2–5 and the live tab 6.
+
+**Marks:**
+
+* ✅ tested with real signals.
+* 🧪 tested with synthetic signals only (`gnsslab synth`, automated tests).
+* ⏳ not tested yet.
+* – not available in this mode.
+
+## Bands and signals
+
+| Band (centre, rate) | Signal | File | Live (replay) | Live (HackRF) | GUI | Real signals: what was seen |
+|---|---|---|---|---|---|---|
+| L1 (1575.42 MHz, 4 MS/s) | GPS L1 C/A | ✅ | ✅ | ✅ | ✅ | many recordings and live runs at a window antenna; positions with 4–6 satellites |
+| L1 | Galileo E1 (I/NAV) | ✅ | ✅ | ✅ | ✅ | ephemerides of all satellites within 60 s; joint GPS + Galileo position |
+| L1 | Galileo OSNMA | ✅ | ✅ | ✅ (partly) | ✅ | offline: 12/12 TESLA keys, 13/13 tags correct. Live with only one OSNMA satellite the root key was not completed. Signature of the root key: needs public key 2 |
+| L1 | BeiDou B1C (B-CNAV1) | ✅ | ✅ | ✅ | ✅ | 3 satellites, all frames without symbol errors, all CRCs valid |
+| L1 | EGNOS (SBAS L1) | ✅ | ✅ | ✅ | ✅ | S121: 877 of 898 messages with valid CRC (15 min) |
+| wide (1568.259 MHz, 20 MS/s) | BeiDou B1I D1 | ✅ | ✅ | ✅ | ✅ | live with GPS, Galileo, B1C and B1I: 10 satellites, PDOP 2.7 |
+| wide | BeiDou B1I D2 (GEOs) | 🧪 | 🧪 | ⏳ | 🧪 | beta, untested with real signals |
+| glonass (1601.71875 MHz, 10 MS/s) | GLONASS L1OF | ✅ (partly) | ✅ (partly) | ⏳ | ✅ (partly) | 3 satellites decoded without bit errors, ephemeris and almanac. No position yet: needs a fourth satellite |
+| l5 (1176.45 MHz, 10/20 MS/s) | GPS L5 (CNAV) | 🧪 | 🧪 | ⏳ | 🧪 | – (needs a multi-band antenna) |
+| l5 | Galileo E5a (F/NAV) | 🧪 | 🧪 | ⏳ | 🧪 | – (needs a multi-band antenna) |
+| l5 | BeiDou B2a (B-CNAV2) | 🧪 | 🧪 | ⏳ | 🧪 | – (needs a multi-band antenna) |
+| e5b (1207.14 MHz) | Galileo E5b, BeiDou B2b, B2I | – | – | – | – | band plan only (`gnsslab bands`, `record --band e5b`) |
+| l2 (1227.60 MHz) | GPS L2C | – | – | – | – | band plan only |
+| g2 (1245.78 MHz) | GLONASS L2OF | – | – | – | – | band plan only |
+| b3 (1268.52 MHz) | BeiDou B3I | – | – | – | – | band plan only |
+| e6 (1278.75 MHz) | Galileo E6 (HAS) | – | – | – | – | band plan only |
+
+Live (HackRF) in the L5 band runs at 10 MS/s with a 9 MHz filter. That is
+half the rate of the `record --band l5` plan and halves the tracking load. A
+replay takes the rate from the recording's description, so 20 MS/s
+recordings work too.
+
+## Functions across the bands
+
+| Function | Tested with | Notes |
+|---|---|---|
+| Position (Kalman filter, carrier smoothing, Doppler velocity) | ✅ | L1 systems and B1I; L5 band 🧪 |
+| Guard (jamming, spoofing, plausibility) | ✅ / 🧪 | real: CW lines, sample gaps, clock jumps. Spoofers only synthetic (from files, never transmitted) |
+| Space weather | ✅ | download of public indices, ΔTEC and ROTI from a 118 s recording |
+| Ephemeris cache, almanac and search prediction | ✅ | GPS, Galileo, BeiDou, GLONASS |
+| Ionosphere: Klobuchar, NeQuick G, BDGIM | ✅ | BDGIM and NeQuick from L5-band messages 🧪 |
+| Radar view (deviation from an exact position) | ✅ | |
+| Inter-system biases (Galileo, BeiDou, B1I, GLONASS, E5a, B2a) | ✅ / 🧪 | E5a and B2a 🧪. With few satellites the EKF converges slowly (see stage 10) |
+
+## Open
+
+* **Real L5-band signals:** GPS L5, Galileo E5a and BeiDou B2a need a
+  multi-band antenna (e.g. SparkFun SPK6618H, option only, no hardware
+  bought). Live at the antenna (⏳) waits for that.
+* **GLONASS:** a position from real signals needs a fourth visible
+  satellite (recording outdoors). Live in real time with 8 or more channels
+  is still to be tested.
+* **BeiDou B1I D2:** untested with real signals (beta).
+* **OSNMA:** root key signature (public key 2) and the live root key with
+  more than one OSNMA satellite.
+* **Other bands:** GPS L2C, Galileo E5b/E6, BeiDou B2b/B3I, GLONASS G2 –
+  band plans only, processing is a future stage.
+* **Second HackRF:** two bands at the same time, e.g. L1 and L5 for
+  ionosphere-free dual-frequency positions. An option only, no hardware
+  bought.
+* **LDPC:** B1C and B2a repair up to three wrong symbols per block with a
+  simple search. A proper belief-propagation decoder would correct more.

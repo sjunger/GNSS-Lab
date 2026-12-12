@@ -114,3 +114,46 @@ def test_search_tracking_and_frames(tmp_path):
         tm = ch.time_mark()
         assert (tm["tow_s"] - bcnav2.BDT_GPS_S) % 3 == 0
         assert 0.06 < tm["sample"] / fs - (tm["tow_s"] - t0) < 0.1      # travel time
+
+
+def test_live_receiver_b2a(tmp_path, monkeypatch):
+    """Live replay of one B2a satellite: search, B-CNAV2 frames collected over the
+    windows, time mark (BDT, kept as GPS time + 0) and the ephemeris of types 10/11 + 30."""
+    from gnsslab import live, signalgen as sg
+    fs, dur, t0 = 8e6, 20.0, 345598.5
+    f = po.maidenhead_square("JN58")
+    sz, _ = po.scenario_from_orbits(f["lat"], f["lon"], 75.0, t0, dur, fs=fs,
+                                    max_sats=1, seed=4, ppm=0.5, b2a=True, cn0=(46, 46))
+    prn = sz.sats[0].prn
+    path = str(tmp_path / "b2a_live.bin")
+    sg.generate_file(path, sz, dur)
+    info = live.SYSTEM_INFO["b2a"]
+    monkeypatch.setitem(live.SYSTEM_INFO, "b2a", info[:2] + ([prn, 50],) + info[3:])
+    msgs = []
+    q = live.FileSource(path, fs, speed=0)
+    r = live.LiveReceiver(q, live.LiveParams(fs=fs, systems=("b2a",), wait_for_search=True,
+                                             min_sats=1, guard=True, spaceweather=False),
+                          message=msgs.append)
+    z = r.run()
+    text = "\n".join(msgs)
+    name = f"C{prn:02d} B2a"
+    assert f"new {name}" in text and f"{name}: time mark (BDT" in text, text
+    assert f"{name}: ephemeris received" in text, text
+    assert "Guard alarm" not in text, text
+    lc = r.channels[po.sat_id("b2a", prn)]
+    assert lc.eph["system"] == "b2a" and lc.week is not None
+    assert (lc.time_mark[1] - bcnav2.BDT_GPS_S) % 3 == 0
+    k = next(c for c in z["channels"] if c["name"] == name)
+    assert k["system"] == "b2a" and k["subframes"] >= 4
+
+
+def test_guard_knows_l5_band_orbits():
+    """The guard judges L5-band ephemerides by their system's orbits; GPS CNAV
+    gives ΔA instead of √A."""
+    from gnsslab import cnav, guard
+    assert guard.orbit_kind({"system": "l5", "delta_a": 0.0, "e": 0.01}) == "GPS orbit"
+    assert guard.orbit_kind({"system": "e5a", "sqrt_a": 5440.6, "e": 0.0}) == "Galileo orbit"
+    assert guard.orbit_kind({"system": "b2a", "sqrt_a": 27_906.1e3 ** 0.5, "e": 0.0}) == \
+        "BeiDou MEO orbit"
+    assert guard.orbit_kind({"system": "l5", "e": 0.01}) is None
+    assert guard.semi_major_axis({"delta_a": 10.0}) == cnav.A_REF + 10.0

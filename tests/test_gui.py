@@ -434,3 +434,42 @@ def test_gui_takes_centre_from_recording(app, tmp_path):
     w.file_changed()
     assert w.fs.value() == 20.0 and abs(w.fc.value() - 1568.259) < 1e-6
     w.close()
+
+
+def test_gui_live_l5_band(app, tmp_path):
+    """System choice 'L5 band': a 10 MS/s recording on 1176.45 MHz, GPS L5 and
+    Galileo E5a channels appear under their names."""
+    from PySide6 import QtCore
+    from gnsslab import gui
+    from gnsslab.gui import MainWindow
+    from gnsslab.l5 import F_L5
+    path = str(tmp_path / "l5band.bin")
+    sz = Scenario(fs=10e6, fc=F_L5, ppm=0.5, seed=7, sats=[
+        SatSignal(prn=4, system="l5", doppler=1200, code_phase=1000, cn0=48),
+        SatSignal(prn=11, system="e5a", doppler=-900, code_phase=7000.5, cn0=48)])
+    generate_file(path, sz, 2.5)
+    i = next(n for n, (_, s) in enumerate(gui.STEP_SYSTEMS) if s == ("l5", "e5a", "b2a"))
+    assert gui._sat_text("e5a", 11) == "E11 E5a" and gui._sat_text("l5", 4) == "G04 L5"
+    assert gui._band_offset("l5", F_L5) == 0.0 and gui._band_offset("b2a", 1575.42e6) == 0.0
+    settings = QtCore.QSettings(str(tmp_path / "test.ini"), QtCore.QSettings.IniFormat)
+    w = MainWindow(settings)
+    w.file.setText(path)
+    w.file_changed()
+    w.fs.setValue(10.0)
+    lt = w.live_tab
+    lt.source.setCurrentIndex(2)
+    lt.systems.setCurrentIndex(i)
+    lt.wide_on.setChecked(False)
+    lt.start()
+    t = time.time()
+    while lt.worker is not None and time.time() - t < 300:
+        app.processEvents()
+        time.sleep(0.01)
+    for _ in range(10):
+        app.processEvents()
+    assert lt.worker is None
+    names = sorted(lt.table.item(r, 0).text() for r in range(lt.table.rowCount()))
+    assert names == ["E11 E5a", "G04 L5"], names
+    log = w.log_view.toPlainText()
+    assert "satellite search GPS L5" in log and "satellite search BeiDou B2a" in log
+    w.close()

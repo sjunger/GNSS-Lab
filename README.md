@@ -54,7 +54,7 @@ channels:
 | 7 | BeiDou B1C: Weil codes, acquisition, tracking, B-CNAV1 (BCH, LDPC), common GPS + Galileo + BeiDou position, live operation; BDGIM ionosphere, GPS–BeiDou bias, almanacs of all systems and a search prediction; BeiDou B1I (1561.098 MHz) from a 20 MS/s wideband recording, D1 message, D2 of the GEOs with the corrections and ionosphere grid over China (beta, untested), also live (`--wide`) | done | `gnsslab pos`/`live --system all`, `record --wide`, `split`, `pos --b1i`, `live --wide` → [docs](docs/stage7_beidou.md) |
 | 8 | Space weather: Kp, solar wind, X-ray flares and F10.7 as context of recordings, positions, live operation and the guard; ionosphere weighting in the Kalman filter; own measurements: S4, ΔTEC/ROTI from code minus carrier, B1C/B1I carrier pair | done | `gnsslab spaceweather`, `iono`, `pos`/`live` → [docs](docs/stage8_spaceweather.md) |
 | 9 | GLONASS L1OF: 14 FDMA channels, 511-chip code, meander and time marks, strings with Hamming code, state-vector orbit (Runge-Kutta, PZ-90.02), GLONASS-only position from its own band recording (10 MS/s at 1601.71875 MHz), also live; almanac and search prediction, hot start from the computer clock; real signals decoded without bit errors (position from real signals still needs a fourth visible satellite) | done | `gnsslab record --glonass`, `pos`/`live --system glonass` → [docs](docs/stage9_glonass.md) |
-| 10 | L5 band (1176.45 MHz): GPS L5 (IS-GPS-705J: I5/Q5 codes, NH10, CNAV), Galileo E5a (OS SIS ICD 2.1: E5a codes, CS20, F/NAV pages) and BeiDou B2a (BDS-SIS-ICD-B2a-1.0: Gold codes, 00010 and Weil secondary codes, B-CNAV2 with LDPC(96,48)) – tracking of the data components with secondary-code symbol sync, positions from each system alone or all three from one band recording; tested with synthetic signals – real ones need a multi-band antenna. Live and user interface to follow | in progress | `gnsslab synth --l5 --e5a --b2a`, `pos --system l5+e5a+b2a` → [docs](docs/stage10_l5.md) |
+| 10 | L5 band (1176.45 MHz): GPS L5 (IS-GPS-705J: I5/Q5 codes, NH10, CNAV), Galileo E5a (OS SIS ICD 2.1: E5a codes, CS20, F/NAV pages) and BeiDou B2a (BDS-SIS-ICD-B2a-1.0: Gold codes, 00010 and Weil secondary codes, B-CNAV2 with LDPC(96,48)) – tracking of the data components with secondary-code symbol sync, positions from each system alone or all three from one band recording, also live (10 MS/s) and in the user interface; tested with synthetic signals – real ones need a multi-band antenna | done | `gnsslab synth --l5 --e5a --b2a`, `pos`/`live --system l5+e5a+b2a` → [docs](docs/stage10_l5.md) |
 
 Planned and possible extensions:
 
@@ -325,6 +325,12 @@ gnsslab synth demo.bin --locator JO31jf --duration 45 --count 8 --seed 2
 .venv/bin/python tools/manual_screenshots.py demo.bin shots
 .venv/bin/python tools/make_manual.py shots          # writes docs/GNSS-Lab-Manual.pdf
 ```
+
+## Test status
+
+Which band and signal was tested in which mode (file, live replay, live with
+the HackRF, user interface), with real or only synthetic signals, and what is
+still open: **[docs/status.md](docs/status.md)**.
 
 ## FAQ
 

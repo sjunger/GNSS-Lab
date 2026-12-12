@@ -409,7 +409,9 @@ gnsslab guard spoof.bin --fs 2M"""))
       "(the data components, with secondary-code symbol sync), decodes CNAV, F/NAV and "
       "B-CNAV2 and computes a joint position with the receiver biases L5–E5a and L5–B2a "
       "(shown as G13 L5, E08 E5a, C19 B2a). An ephemeris needs about 40 s of signal "
-      "(B2a: about 20 s). So far tested with synthetic signals " + c("gnsslab synth FILE "
+      "(B2a: about 20 s). " + c("gnsslab live --system l5+e5a+b2a") + " does the same "
+      "live at 10 MS/s (in tab 6: one of the systems <i>L5 band</i>). "
+      "So far tested with synthetic signals " + c("gnsslab synth FILE "
       "--l5 --e5a --b2a --locator JN58 --fs 10M") + ": the antenna used here covers only "
       "1561–1602 MHz, real L5 signals need a multi-band antenna.</p>")
     a("<p><b>Search prediction.</b> Live, the receiver keeps the almanacs of all three "
@@ -539,6 +541,7 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
         [c("stage8_spaceweather.md"), "space weather: Kp, solar wind, flares"],
         [c("stage9_glonass.md"), "GLONASS L1OF: FDMA, strings, orbit integration"],
         [c("stage10_l5.md"), "L5 band: GPS L5 (CNAV), Galileo E5a (F/NAV), BeiDou B2a (B-CNAV2)"],
+        [c("status.md"), "test status of all bands and modes: tested, synthetic, open"],
         [c("faq.md"), "FAQ: weather, ionosphere, reception set-up, accuracy"],
         [c("references.md"), "references: standards, literature, software"],
     ], [35, 65]))

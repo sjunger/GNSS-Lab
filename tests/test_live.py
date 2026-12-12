@@ -240,3 +240,54 @@ def test_coarse_gps_time_before_first_fix():
     assert abs(rx._gps_time_of(tr.data["sample"][899] + 501 * 4000.0) - 475800.075) < 1e-9
     rx.channels = {}
     assert rx._gps_time_of(0.0) is None
+
+
+JUMP_AT = 7.0           # s: after the first fix, early enough for every channel to catch
+                        # the next subframe (12.6 s) again
+
+
+class _WithJump(live.FileSource):
+    """Replays the file but silently skips 3.24 ms at JUMP_AT – like the HackRF, which
+    now and then loses USB data without an overrun report (240 µs + whole ms)."""
+
+    def _run(self):
+        raw = np.memmap(self.path, dtype=self.fmt.dtype, mode="r")
+        total = raw.size // 2
+        jump, skip = int(JUMP_AT * self.fs), int(3.24e-3 * self.fs)
+        pos = 0
+        while pos < total and not self._stop.is_set():
+            if pos == jump:
+                pos += skip                  # missing in the stream, sample counter not
+            n = min(self.block, total - pos, jump - pos if pos < jump else total)
+            self._deliver(live.raw_to_iq(np.asarray(raw[2 * pos:2 * (pos + n)]), self.fmt))
+            pos += n
+
+
+def test_signal_jump_recovery(live_file, tmp_path):
+    """Silent sample jump: every channel loses lock at once; the receiver recognises
+    the jump, re-acquires each satellite at its known Doppler with its ephemeris and
+    computes correct positions again."""
+    path, sz, rx = live_file
+    eph = str(tmp_path / "eph.json")
+    c = live.EphemerisCache(eph)
+    for s in sz.sats:
+        e = nv.example_ephemeris(s.prn, nv.toe_for(T_START), WEEK)
+        e["week"] = WEEK
+        c.remember(s.prn, e)
+    q = _WithJump(path, sz.fs, speed=0, reference_time=_gps_unix(T_START + 10))
+    msgs = []
+    r = live.LiveReceiver(q, live.LiveParams(fs=sz.fs, cache=eph, wait_for_search=True,
+                                             research_every_s=1000),
+                          message=msgs.append)
+    z = r.run()
+    text = "\n".join(msgs)
+    assert r.jumps == 1 and "signal jump:" in text, text
+    assert text.count("back after the jump") == 5, text
+    assert "no bit boundary" not in text, text
+    assert "not found again" not in text
+    assert len(z["channels"]) == 5 and not z["lost"], text
+    # no position from channels that already lost the signal, none from the old clock
+    assert max(np.linalg.norm(s.ecef - rx) for s in r.solutions) < 10.0, text
+    after = [s for s in r.solutions if s.t_gps - T_START > JUMP_AT + 5]
+    assert len(after) >= 4, text
+    assert r.estimator.restarts == 2           # first fix and after the jump

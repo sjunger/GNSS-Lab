@@ -390,6 +390,14 @@ class Estimator:
         self.initialized = False
         self.diverged = 0
 
+    def restart(self) -> None:
+        """After a jump in the sample stream: filter, carrier smoothing and the
+        code-minus-carrier history all belong to the time before – start afresh
+        (the oscillator estimate itself stays valid)."""
+        self.reset()
+        self.hatch.state.clear()
+        self._prev = {}
+
     def _update_lo(self, channels: Sequence[po.Channel], s: float, t_rx: float,
                    max_gap: float) -> None:
         """Common code-minus-carrier rate of all satellites -> oscillator error."""

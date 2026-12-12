@@ -255,6 +255,38 @@ class Source:
         return self.q.qsize() * self.block
 
 
+def _doppler_before_fade(cn0: np.ndarray, f_carrier: np.ndarray, per_s: int
+                         ) -> Optional[float]:
+    """Doppler of a lost channel from its last second at full level: once the signal
+    is gone the loop wanders off, and the weak phase before a declared loss can
+    last several seconds."""
+    ok = np.isfinite(cn0)
+    if ok.sum() < per_s:
+        return None
+    level = float(np.percentile(cn0[ok], 75))
+    good = np.flatnonzero(ok & (cn0 >= level - 6.0))
+    end = int(good[-1]) + 1
+    fc = f_carrier[max(0, end - per_s):end]
+    fc = fc[np.isfinite(fc)]
+    return float(np.median(fc)) if fc.size else None
+
+
+def _faded(cn0: np.ndarray, per_s: int) -> bool:
+    """C/N0 just fell far below the channel's own level (below 30 dB-Hz and more than
+    10 dB under the median of the 10 s before): the loop no longer follows the
+    signal – after a sample jump for up to 2 s until the loss is declared. Its
+    pseudorange would pull the position by hundreds of metres. A steadily weak
+    signal does not count."""
+    recent = cn0[-int(0.5 * per_s):]
+    recent = recent[np.isfinite(recent)]
+    before = cn0[-int(11 * per_s):-int(1 * per_s)]
+    before = before[np.isfinite(before)]
+    if not recent.size or before.size < per_s:
+        return False
+    now = float(np.median(recent))
+    return now < 30.0 and float(np.median(before)) - now > 10.0
+
+
 class FileSource(Source):
     """Replays a recording: speed=1 in real time, speed=0 as fast as possible."""
     name = "File replay"
@@ -1069,7 +1101,8 @@ class LiveReceiver:
             del self.channels[prn]
             v = lc.tracker
             nn = v.k - v.k0
-            dop = float(v.data["f_carrier"][nn - 1]) if nn > 0 else None
+            dop = _doppler_before_fade(v.data["cn0"][:nn], v.data["f_carrier"][:nn],
+                                       lc.periods_per_s) if nn > 0 else None
             if dop is not None and v.bit_boundary is not None:     # was tracking properly
                 lost.append({"t": self.ring.end / self.fs, "sid": prn, "prn": v.prn,
                              "system": lc.system, "doppler": dop, "eph": lc.eph,
@@ -1418,22 +1451,24 @@ class LiveReceiver:
         self.report(f"search done ({res['compute_time']:.1f} s): "
                     + (("new " + ", ".join(new)) if new else "no new satellites"))
 
-    def _refresh(self, f: dict, quiet: bool = False) -> Optional[dict]:
+    def _refresh(self, f: dict, quiet: bool = False, span: float = 250.0) -> Optional[dict]:
         """Re-acquire one satellite in the latest signal around its known Doppler
-        (±250 Hz): GPS and B1I over 40 ms, Galileo and BeiDou B1C over 200 ms."""
+        (±span Hz): GPS and B1I over 40 ms, Galileo and BeiDou B1C over 200 ms.
+        A narrow span (Doppler known to a few Hz) gets finer steps."""
         from .acquisition import AcqParams, acquire
         system = f.get("system", "gps")
         ms = 40 if system in ("gps", "b1i") else 200
         iq, start = self._ring(system).latest(ms * samples_per_ms(self.fs))
-        kw = dict(ms=ms, prns=[f["prn"]], doppler_center=f["doppler"], doppler_max=250.0)
+        kw = dict(ms=ms, prns=[f["prn"]], doppler_center=f["doppler"], doppler_max=span)
+        fine = span <= 100.0
         if system == "galileo":
-            par = gal.acq_params(self.fs, doppler_step=62.5, **kw)
+            par = gal.acq_params(self.fs, doppler_step=25.0 if fine else 62.5, **kw)
         elif system == "beidou":
             par = bds.acq_params(self.fs, doppler_step=25.0, **kw)
         elif system == "b1i":
-            par = b1i_mod.acq_params(self.fs, doppler_step=125.0, **kw)
+            par = b1i_mod.acq_params(self.fs, doppler_step=25.0 if fine else 125.0, **kw)
         else:
-            par = AcqParams(fs=self.fs, doppler_step=125.0, **kw)
+            par = AcqParams(fs=self.fs, doppler_step=25.0 if fine else 125.0, **kw)
         try:
             k = acquire(iq, par, start_sample=start).channels[0]
         except (ValueError, IndexError):
@@ -1482,6 +1517,7 @@ class LiveReceiver:
             self.report(f"signal jump: {n_lost} channels lost at once (level unchanged) – "
                         f"samples missing in the stream; re-acquiring at the known Doppler")
             self._reacq.extend(self._recent_losses)
+            self.estimator.restart()             # its clock and smoothing are from before
         elif self._jump_until >= t:
             self._reacq.extend(lost)
 
@@ -1492,11 +1528,14 @@ class LiveReceiver:
             if x["sid"] in self.channels:
                 continue
             f = self._refresh({"prn": x["prn"], "system": x["system"], "doppler": x["doppler"],
-                               "cn0": 0.0}, quiet=True)
+                               "cn0": 0.0}, quiet=True, span=100.0)
             name = po.sat_label(x["sid"])
             if f is None:
                 self.report(f"{name}: not found again after the jump – left to the search")
                 return
+            # the search's Doppler (1-ms blocks) is good to some ten Hz only, the one
+            # from before the jump to a few Hz: the search gives the code phase
+            f["doppler"] = x["doppler"]
             lc = self._start_channel(f, max(self.ring.begin, self.ring.end - int(0.2 * self.fs)))
             if x.get("eph") is not None:
                 lc.eph, lc.eph_source, lc.week = x["eph"], x["eph_source"], x["week"]
@@ -1813,6 +1852,8 @@ class LiveReceiver:
                 continue
             # C/N0 is filled in blocks (Galileo: every 400 ms, backwards): the newest
             # periods may still be empty
+            if _faded(d["cn0"], lc.periods_per_s):
+                continue                       # just lost the signal: code phase meaningless
             fresh = d["sample"] > d["sample"][-1] - 0.5 * self.fs
             ok = (d["mode"] == MODE_PLL) & (np.isfinite(d["cn0"]) | fresh)
             tow, period_s = lc.time_mark[1], 1.0 / lc.periods_per_s

@@ -463,7 +463,24 @@ three more limits, now handled:
   hackrf_transfer. When at least three channels and half of all are lost
   within 5 s, the receiver now re-acquires each of them at its known
   Doppler and keeps its ephemeris (`signal jump: …` in the messages); the
-  time mark returns with the next subframe.
+  time mark returns with the next subframe. Details that a replay with a
+  synthetic jump (3.24 ms skipped, `test_signal_jump_recovery`) brought out:
+  - The Doppler comes from the last second at full level – the weak phase
+    before a declared loss can last several seconds, and the loop wanders
+    off in it. The search only supplies the code phase: from 1-ms blocks
+    its Doppler is good to some ten Hz, and a start that far off left a
+    channel without bit sync.
+  - A channel whose C/N0 just fell below 30 dB-Hz and more than 10 dB under
+    its own level is left out of the position: without that, the 4–5 s
+    between the jump and the declared loss gave positions 0.5–1.3 km off.
+  - The Kalman filter, the carrier smoothing and the code-minus-carrier
+    history are restarted: the clock jumped, and continuing the filter gave
+    a first position 480 km off.
+
+  With the jump at 7 s every satellite is back before the next subframe and
+  the positions are again within 3–4 m. A channel that misses that subframe
+  is left out until the one after; with only four satellites in the
+  meantime the error grew to 20–60 m (geometry, no redundancy).
 - **Diagnostics.** Overruns, blocks dropped because the receiver fell
   behind, and signal that is shorter than the wall clock are reported the
   moment they happen.

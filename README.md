@@ -59,7 +59,7 @@ Planned and possible extensions:
 | Item | Content | Status |
 |---|---|---|
 | – | GLONASS position from real signals: the first recording (through a window) decoded three satellites without bit errors; a position needs a fourth – recording outdoors. | open |
-| – | Other bands: GPS L2C/L5, Galileo E5a/E5b/E6, BeiDou B2a/B2b/B3I, GLONASS G2. The HackRF tunes to them, but only one band at a time, and the antenna used here covers only 1561–1602 MHz (GLONASS channels +1 … +6 lie just above) – a multi-band antenna would be needed. Benefit: dual-frequency, ionosphere-free positions. | open, needs hardware |
+| – | Other bands: GPS L2C/L5, Galileo E5a/E5b/E6, BeiDou B2a/B2b/B3I, GLONASS G2. Recording plans exist (`gnsslab bands`, `record --band`); the signal processing does not yet. The HackRF tunes to them, but only one band at a time, and the antenna used here covers only 1561–1602 MHz (GLONASS channels +1 … +6 lie just above) – a multi-band antenna would be needed. Benefit: dual-frequency, ionosphere-free positions. | open, needs hardware |
 | – | Second HackRF: two bands at the same time (e.g. L1 + B1I wideband and GLONASS, or L1 and L5 with a multi-band antenna and a splitter). The clocks would be coupled (CLKOUT → CLKIN, 10 MHz) and the start triggered in hardware, so that both streams share one time base. | possible option, no hardware bought |
 | – | Multi-band antenna, e.g. SparkFun SPK6618H (survey antenna, 1150–1300 and 1520–1610 MHz: GPS L1/L2/L5, GLONASS G1/G2, Galileo E1/E5a/E5b/E6, BeiDou B1/B2/B3; LNA 38 dB, noise figure ≤ 1.8 dB, 3–5.5 V ≤ 48 mA – within the HackRF bias tee, but only just; TNC connector, 5/8" thread). It would cover all GLONASS G1 channels and the other bands; HackRF gain would have to be lowered (LNA 16–24 dB). Dual-frequency positions also need the second HackRF. | possible option, no hardware bought |
 
@@ -128,7 +128,7 @@ The **user interface** guides you through the stages in six tabs:
 hardware. The program remembers its settings and the last file opened.
 
 The **command line** offers the same functions and is suited for scripts:
-`gnsslab record | live | guard | info | synth | acq | track | trackplot | nav | pos`
+`gnsslab record | bands | live | guard | info | synth | acq | track | trackplot | nav | pos`
 (each with `--help`).
 
 ## Recording with the HackRF
@@ -147,6 +147,26 @@ hackrf`), and **only with `-r` (receive)**. Commands with a transmit option
 (`-t`, `-c`, `-x`, `-R`) are rejected before the start. A PortaPack must be in
 HackRF mode. The antenna power (bias tee, 3.3 V) supplies an active antenna.
 For ephemerides (stages 3/4) record at least 40 s, better 60 s (480 MB at 4 MS/s).
+
+**Bands.** `gnsslab bands` lists the frequency plans GNSS-Lab knows, and
+`gnsslab record --band NAME` (in the user interface: **Band**) sets sample rate,
+centre and filter for one of them:
+
+| Band | Centre | Rate | Signals | Status |
+|---|---|---|---|---|
+| `l1` | 1575.42 MHz | 4 MS/s | GPS L1 C/A, Galileo E1, BeiDou B1C, EGNOS | processed |
+| `wide` | 1568.259 MHz | 20 MS/s | L1 band + BeiDou B1I (then `gnsslab split`) | processed |
+| `glonass` | 1601.71875 MHz | 10 MS/s | GLONASS L1OF | processed |
+| `l5` | 1176.45 MHz | 20 MS/s | GPS L5, Galileo E5a, BeiDou B2a | record only |
+| `e5b` | 1207.14 MHz | 20 MS/s | Galileo E5b, BeiDou B2b/B2I | record only |
+| `l2` | 1227.6 MHz | 4 MS/s | GPS L2C | record only |
+| `g2` | 1245.78 MHz | 10 MS/s | GLONASS L2OF | record only |
+| `b3` | 1268.52 MHz | 20 MS/s | BeiDou B3I | record only |
+| `e6` | 1278.75 MHz | 12 MS/s | Galileo E6 (HAS) | record only |
+
+"Record only": the recording and the level check (`gnsslab info`, which names
+the band) work; acquisition, tracking and navigation for these signals are
+future stages. All bands below 1561 MHz need a multi-band antenna.
 
 The equivalent command by hand:
 
@@ -236,6 +256,7 @@ gnsslab/
   b1i.py           stage 7: BeiDou B1I Gold codes, Neumann-Hoffman code
   b1itracking.py   stage 7: B1I tracking (GPS channel, bit start from the NH pattern)
   d1nav.py         stage 7: BeiDou D1 (BCH(15,11), subframes, ephemeris, almanac, UTC)
+  bands.py         frequency plans of all GNSS bands (record --band, bands) and their status
   glonass.py       stage 9: GLONASS L1OF channels (FDMA), 511-chip code, channel shift
   glotracking.py   stage 9: GLONASS tracking (GPS channel on the channel carrier, meander sync)
   gnav.py          stage 9: GLONASS strings (time marks, relative code, Hamming), ephemeris,

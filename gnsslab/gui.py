@@ -517,7 +517,18 @@ class RecordTab(QtWidgets.QWidget):
         self.r_bias = QtWidgets.QCheckBox("Antenna power 3.3 V")
         self.r_bias.setChecked(str(settings.value("record/bias", "true")) == "true")
         self.r_bias.setToolTip("bias tee for an active GPS antenna")
-        for name, w, tip in (("Duration", self.r_duration,
+        from . import bands
+        self.r_band = QtWidgets.QComboBox()
+        self.r_band.addItem("as in the row above", None)
+        for b in bands.BANDS.values():
+            self.r_band.addItem(f"{b.name}: {b.title}" + ("" if b.status == "done"
+                                                         else " (record only)"), b.name)
+        self.r_band.activated.connect(self._band_chosen)
+        for name, w, tip in (("Band", self.r_band,
+                              "sets sample rate, centre and filter of the row above "
+                              "(gnsslab bands); bands outside 1561–1602 MHz need a "
+                              "multi-band antenna"),
+                             ("Duration", self.r_duration,
                               "for ephemerides at least 40 s, better 60 s"),
                              ("LNA [dB]", self.r_lna, "IF gain, 0–40 dB"),
                              ("VGA [dB]", self.r_vga, "baseband gain, 0–62 dB")):
@@ -549,12 +560,34 @@ class RecordTab(QtWidgets.QWidget):
         h.addWidget(self.r_button)
         return box
 
+    def _band_chosen(self):
+        from . import bands
+        name = self.r_band.currentData()
+        if name is None:
+            return
+        b = bands.get(name)
+        self.main.fs.setValue(b.fs_hz / 1e6)
+        self.main.fc.setValue(b.fc_hz / 1e6)
+        sigs = ", ".join(s.name for s in b.signals)
+        self.r_status.setText(f"{b.title}: {sigs}. "
+                              + ("" if b.status == "done" else "Recording and level check only – "
+                                 "the processing is a future stage. ")
+                              + ("" if b.in_antenna_range() else "Needs a multi-band antenna."))
+
+    def _band_filter(self):
+        """Baseband filter of the chosen band, if the row above still matches it."""
+        from . import bands
+        b = bands.for_frequency(self.main.fc.value() * 1e6)
+        if b is not None and abs(b.fs_hz / 1e6 - self.main.fs.value()) < 1e-6:
+            return b.filter_hz
+        return None
+
     def record_params(self):
         return hackrf.RecordParams(
             duration=self.r_duration.value(), fs=self.main.fs.value() * 1e6,
             fc=self.main.fc.value() * 1e6, lna=int(self.r_lna.currentText()),
             vga=int(self.r_vga.currentText()), amp=self.r_amp.isChecked(),
-            antenna_power=self.r_bias.isChecked())
+            antenna_power=self.r_bias.isChecked(), bandwidth=self._band_filter())
 
     def record_button(self):
         if self.proc is not None:
@@ -2509,7 +2542,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.format.setCurrentText(self.settings.value("format", "int8"))
         self.format.setToolTip("int8 = HackRF (hackrf_transfer), uint8 = RTL-SDR")
         self.fs = _number_field(float(self.settings.value("fs_mhz", 4.0)), 1.1, 40, 3, 0.5, "MS/s")
-        self.fc = _number_field(float(self.settings.value("fc_mhz", 1575.42)), 1500, 1700, 6,
+        self.fc = _number_field(float(self.settings.value("fc_mhz", 1575.42)), 1100, 1700, 6,
                                 0.001, "MHz")
         fl.addWidget(self.file, 1)
         fl.addWidget(open_button)

@@ -86,9 +86,16 @@ def _glonass_file_defaults(args) -> None:
 def cmd_info(args):
     from . import iq as iqm
     _check_file(args.file)
+    meta = _rec_meta(args.file)
+    if args.fs == 4e6 and args.fc == F_L1 and meta.get("fs") and meta.get("fc"):
+        args.fs, args.fc = float(meta["fs"]), float(meta["fc"])     # from NAME.rec.json
     n_total = iqm.sample_count(args.file, args.format)
     duration = n_total / args.fs
+    from . import bands
+    band = bands.for_frequency(args.fc)
     print(f"File:         {args.file}")
+    if band is not None:
+        print(f"Band:         {band.name} – {band.title}")
     print(f"Format:       {args.format}, {args.fs/1e6:g} MS/s, centre {args.fc/1e6:.6f} MHz")
     print(f"Length:       {n_total} samples = {duration:.2f} s")
     if n_total == 0:
@@ -1620,11 +1627,42 @@ def cmd_guard(args):
 
 # --------------------------------------------------------------------------- record
 
+def cmd_bands(args):
+    from . import bands
+    head = ["band", "description", "centre MHz", "MS/s", "filter MHz", "covers MHz", "status", ""]
+    rows = bands.table()
+    w = [max(len(r[i]) for r in rows + [head]) for i in range(len(head))]
+    for r in [head] + rows:
+        print("  ".join(v.ljust(w[i]) for i, v in enumerate(r)).rstrip())
+    print("\nSignals:")
+    for b in bands.BANDS.values():
+        for s in b.signals:
+            mark = "✓" if s.status == "done" else "·"
+            print(f"  {mark} {s.name:<46} {b.name:<8} {s.note}")
+    print("\n✓ processed (acquisition … position)   · record and check only "
+          "(gnsslab record --band NAME, gnsslab info) – processing is a future stage."
+          "\nReceive only: nothing is ever transmitted.")
+
+
 def cmd_record(args):
     from . import hackrf
     if os.path.exists(args.output) and not args.overwrite:
         sys.exit(f"{args.output} already exists (--overwrite to replace it).")
     bw = args.bandwidth
+    if args.band:
+        from . import bands
+        if args.wide or args.glonass or args.fs != 4e6 or args.fc != F_L1:
+            sys.exit("--band sets --fs and --fc itself (see 'gnsslab bands')")
+        try:
+            b = bands.get(args.band)
+        except ValueError as e:
+            sys.exit(str(e))
+        args.fs, args.fc, bw = b.fs_hz, b.fc_hz, bw or b.filter_hz
+        print(f"Band {b.name}: {b.title} – "
+              + ", ".join(f"{s.name} ({'processed' if s.status == 'done' else 'record only'})"
+                          for s in b.signals))
+        if not b.in_antenna_range():
+            print("  note: outside 1561–1602 MHz – needs a multi-band antenna")
     if args.glonass:
         from . import glonass as glo
         if args.wide or args.fs != 4e6 or args.fc != F_L1:
@@ -2097,8 +2135,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--glonass", action="store_true",
                    help="GLONASS L1OF band (stage 9): 10 MS/s at 1601.71875 MHz, 9 MHz "
                         "filter (20 MB/s) – then gnsslab pos FILE --system glonass")
+    p.add_argument("--band", default=None,
+                   help="frequency plan of a band (l1, wide, glonass, l5, e5b, l2, g2, b3, e6 – "
+                        "see 'gnsslab bands'); sets --fs, --fc and the filter")
     p.add_argument("--overwrite", action="store_true", help="replace an existing file")
     p.set_defaults(func=cmd_record)
+
+    p = sub.add_parser("bands", help="list the frequency bands: recording plan and what "
+                                     "GNSS-Lab processes")
+    p.set_defaults(func=cmd_bands)
 
     p = sub.add_parser("spaceweather",
                        help="stage 8: space weather (Kp, solar wind, X-rays) – fetch, show")

@@ -252,3 +252,28 @@ def test_inter_channel_bias_diagnosis():
     assert z["channels"]["+4"] == pytest.approx(1.7)
     assert z["slope_m_per_channel"] == pytest.approx(0.4, abs=0.05)
     assert po.glonass_channel_bias([SimpleNamespace(residuals={5: 1.0})]) is None
+
+
+# --------------------------------------------------------------------------- band plans
+
+def test_band_plans_cover_their_signals():
+    from gnsslab import bands
+    for b in bands.BANDS.values():
+        lo, hi = b.span_hz
+        assert b.fs_hz <= 20e6                        # HackRF limit
+        if b.filter_hz:
+            assert b.filter_hz <= b.fs_hz
+        for s in b.signals:
+            if b.name in ("glonass", "g2"):           # FDMA: all channels −7 … +6
+                step = 562.5e3 if b.name == "glonass" else 437.5e3
+                f_lo, f_hi = s.carrier_hz - 7 * step, s.carrier_hz + 6 * step
+                assert lo < f_lo - s.chip_rate_hz and f_hi + s.chip_rate_hz < hi
+            else:   # main lobe ±chip rate; 10.23-Mchip/s signals: HackRF's ±10 MHz is the
+                    # limit (98 % of the main lobe); wide: ±1.8 MHz after the split
+                half = min(s.chip_rate_hz, 1.8e6 if b.name == "wide" else b.fs_hz / 2)
+                assert lo <= s.carrier_hz - half and s.carrier_hz + half <= hi, (b.name, s.name)
+    assert bands.get("glonass").fc_hz == glo.F_CENTER
+    assert bands.for_frequency(1176.45e6).name == "l5"
+    assert bands.get("l1").in_antenna_range() and not bands.get("l5").in_antenna_range()
+    with pytest.raises(ValueError):
+        bands.get("l3")

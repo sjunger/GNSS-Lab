@@ -53,13 +53,14 @@ channels:
 | 7 | BeiDou B1C: Weil codes, acquisition, tracking, B-CNAV1 (BCH, LDPC), common GPS + Galileo + BeiDou position, live operation; BDGIM ionosphere, GPS–BeiDou bias, almanacs of all systems and a search prediction; BeiDou B1I (1561.098 MHz) from a 20 MS/s wideband recording, D1 message, D2 of the GEOs with the corrections and ionosphere grid over China (beta, untested), also live (`--wide`) | done | `gnsslab pos`/`live --system all`, `record --wide`, `split`, `pos --b1i`, `live --wide` → [docs](docs/stage7_beidou.md) |
 | 8 | Space weather: Kp, solar wind, X-ray flares and F10.7 as context of recordings, positions, live operation and the guard; ionosphere weighting in the Kalman filter; own measurements: S4, ΔTEC/ROTI from code minus carrier, B1C/B1I carrier pair | done | `gnsslab spaceweather`, `iono`, `pos`/`live` → [docs](docs/stage8_spaceweather.md) |
 | 9 | GLONASS L1OF: 14 FDMA channels, 511-chip code, meander and time marks, strings with Hamming code, state-vector orbit (Runge-Kutta, PZ-90.02), GLONASS-only position from its own band recording (10 MS/s at 1601.71875 MHz), also live; almanac and search prediction, hot start from the computer clock; real signals decoded without bit errors (position from real signals still needs a fourth visible satellite) | done | `gnsslab record --glonass`, `pos`/`live --system glonass` → [docs](docs/stage9_glonass.md) |
+| 10 | GPS L5 (IS-GPS-705J): I5/Q5 codes, NH10/NH20, tracking of I5 with NH symbol sync, CNAV (Viterbi, CRC-24Q, types 10/11/30), L5-only position from its own band recording (1176.45 MHz); tested with synthetic signals – real ones need a multi-band antenna. Galileo E5a and BeiDou B2a, live and user interface to follow | in progress | `gnsslab synth --l5`, `pos --system l5` → [docs](docs/stage10_l5.md) |
 
 Planned and possible extensions:
 
 | Item | Content | Status |
 |---|---|---|
 | – | GLONASS position from real signals: the first recording (through a window) decoded three satellites without bit errors; a position needs a fourth – recording outdoors. | open |
-| – | Other bands: GPS L2C/L5, Galileo E5a/E5b/E6, BeiDou B2a/B2b/B3I, GLONASS G2. Recording plans exist (`gnsslab bands`, `record --band`); the signal processing does not yet. The HackRF tunes to them, but only one band at a time, and the antenna used here covers only 1561–1602 MHz (GLONASS channels +1 … +6 lie just above) – a multi-band antenna would be needed. Benefit: dual-frequency, ionosphere-free positions. | open, needs hardware |
+| – | Other bands: GPS L2C/L5, Galileo E5a/E5b/E6, BeiDou B2a/B2b/B3I, GLONASS G2. Recording plans exist (`gnsslab bands`, `record --band`); GPS L5 is processed (stage 10), the others not yet. The HackRF tunes to them, but only one band at a time, and the antenna used here covers only 1561–1602 MHz (GLONASS channels +1 … +6 lie just above) – a multi-band antenna would be needed. Benefit: dual-frequency, ionosphere-free positions. | open, needs hardware |
 | – | Second HackRF: two bands at the same time (e.g. L1 + B1I wideband and GLONASS, or L1 and L5 with a multi-band antenna and a splitter). The clocks would be coupled (CLKOUT → CLKIN, 10 MHz) and the start triggered in hardware, so that both streams share one time base. | possible option, no hardware bought |
 | – | Multi-band antenna, e.g. SparkFun SPK6618H (survey antenna, 1150–1300 and 1520–1610 MHz: GPS L1/L2/L5, GLONASS G1/G2, Galileo E1/E5a/E5b/E6, BeiDou B1/B2/B3; LNA 38 dB, noise figure ≤ 1.8 dB, 3–5.5 V ≤ 48 mA – within the HackRF bias tee, but only just; TNC connector, 5/8" thread). It would cover all GLONASS G1 channels and the other bands; HackRF gain would have to be lowered (LNA 16–24 dB). Dual-frequency positions also need the second HackRF. | possible option, no hardware bought |
 
@@ -120,7 +121,9 @@ The **user interface** guides you through the stages in six tabs:
 2. **Satellite search:** bar chart, table and correlation surface.
 3. **Tracking:** bits, C/N0, Doppler, lock and a detail view per channel.
 4. **Navigation:** subframes, parity, GPS time, ephemerides and clock correction.
-5. **Position:** coordinates, locator, DOP, sky view and plausibility check.
+5. **Position:** coordinates, locator, DOP, sky view and plausibility check; with an exactly
+   known antenna position a **radar view** of the deviation (diffuse cloud fading with age,
+   newest fix red) – also in the live tab.
 6. **Live:** HackRF reception (or replay) with channel list, sky view and a position every second,
    plus the guard's traffic light and check table against jamming and spoofing.
 
@@ -157,7 +160,7 @@ centre and filter for one of them:
 | `l1` | 1575.42 MHz | 4 MS/s | GPS L1 C/A, Galileo E1, BeiDou B1C, EGNOS | processed |
 | `wide` | 1568.259 MHz | 20 MS/s | L1 band + BeiDou B1I (then `gnsslab split`) | processed |
 | `glonass` | 1601.71875 MHz | 10 MS/s | GLONASS L1OF | processed |
-| `l5` | 1176.45 MHz | 20 MS/s | GPS L5, Galileo E5a, BeiDou B2a | record only |
+| `l5` | 1176.45 MHz | 20 MS/s | GPS L5 (processed, stage 10), Galileo E5a, BeiDou B2a | GPS L5 processed, rest record only |
 | `e5b` | 1207.14 MHz | 20 MS/s | Galileo E5b, BeiDou B2b/B2I | record only |
 | `l2` | 1227.6 MHz | 4 MS/s | GPS L2C | record only |
 | `g2` | 1245.78 MHz | 10 MS/s | GLONASS L2OF | record only |
@@ -261,6 +264,10 @@ gnsslab/
   glotracking.py   stage 9: GLONASS tracking (GPS channel on the channel carrier, meander sync)
   gnav.py          stage 9: GLONASS strings (time marks, relative code, Hamming), ephemeris,
                    GLONASS time, Runge-Kutta orbit in PZ-90.02, encoder for tests
+  l5.py            stage 10: GPS L5 codes (XA/XB), NH10/NH20, band constants
+  l5tracking.py    stage 10: L5 tracking of I5 (GPS channel, symbol start from the NH10 pattern)
+  cnav.py          stage 10: CNAV (Viterbi, CRC-24Q, types 10/11/30), orbit, clock, encoder
+  radar.py         radar view: deviation from an exact position, fading cloud
   wideband.py      stage 7: split a 20 MS/s wideband recording (file or live stream) into L1 and B1I
   spaceweather.py  stage 8: space weather files (NOAA SWPC, GFZ), scales, conditions
   ionomon.py       stage 8: S4, ΔTEC/ROTI from code minus carrier, B1C/B1I carrier pair

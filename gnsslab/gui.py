@@ -435,6 +435,74 @@ def _sky(hp, sats: dict):
     hp.setRange(xRange=(-105, 105), yRange=(-105, 105))
 
 
+def _radar_plot(title: str):
+    """Plot for the radar view: black, square, without axes."""
+    hp = _plot(title)
+    hp.setAspectLocked(True)
+    hp.hideAxis("bottom")
+    hp.hideAxis("left")
+    hp.showGrid(False, False)
+    hp.setBackground("k")
+    hp.setMouseEnabled(False, False)
+    hp.hideButtons()
+    return hp
+
+
+def _radar(hp, enu=None, ages=None, tau: float = 30.0, note: str = "", sigmas=None):
+    """Radar view of the deviations from the exact receiver position: diffuse
+    cloud fading with age, newest fix as a red dot (radar.py)."""
+    from . import radar
+    hp.clear()
+    if enu is None or len(enu) == 0:
+        t = pg.TextItem(note or "Set an exact position (tab 4) to see the deviation.",
+                        color="#aaa", anchor=(0.5, 0.5))
+        t.setPos(0, 0)
+        hp.addItem(t)
+        hp.setRange(xRange=(-1, 1), yRange=(-1, 1))
+        return None
+    enu = np.atleast_2d(enu)
+    recent = enu[np.asarray(ages) <= 3 * tau] if ages is not None else enu
+    big = float(np.hypot(recent[:, 0], recent[:, 1]).max()) if len(recent) else 0.0
+    rad = radar.nice_radius(1.15 * big)
+    img = radar.heat(enu[:, :2], ages, rad, tau=tau, sigmas=sigmas)
+    im = pg.ImageItem(img.T)                      # ImageItem: first index = x (east)
+    im.setLookupTable(np.repeat(np.arange(256, dtype=np.ubyte)[:, None], 3, axis=1))
+    im.setLevels((0.0, 1.0))
+    im.setRect(QtCore.QRectF(-rad, -rad, 2 * rad, 2 * rad))
+    hp.addItem(im)
+    w = np.linspace(0, 2 * np.pi, 181)
+    for k, r in enumerate((rad / 4, rad / 2, 3 * rad / 4, rad)):
+        hp.plot(r * np.sin(w), r * np.cos(w),
+                pen=pg.mkPen("#ddd" if k == 3 else "#666", width=2 if k == 3 else 1))
+        lab = pg.TextItem(f"{r:g} m", color="#999", anchor=(0, 1))
+        lab.setPos(0.02 * rad, r)
+        hp.addItem(lab)
+    for a in range(0, 360, 45):
+        s, c = np.sin(np.radians(a)), np.cos(np.radians(a))
+        hp.plot([0, rad * s], [0, rad * c], pen=pg.mkPen("#777"))
+        t = pg.TextItem(str(a), color="#ddd", anchor=(0.5, 0.5))
+        t.setPos(1.09 * rad * s, 1.09 * rad * c)
+        hp.addItem(t)
+    hp.plot([enu[-1, 0]], [enu[-1, 1]], pen=None, symbol="o", symbolSize=10,
+            symbolBrush="#e01b1b", symbolPen=None)
+    hp.setRange(xRange=(-1.18 * rad, 1.18 * rad), yRange=(-1.18 * rad, 1.18 * rad),
+                padding=0)
+    if sigmas is not None and len(sigmas):               # estimated ±1 σ of the newest fix
+        s = float(sigmas[-1])
+        hp.plot(enu[-1, 0] + s * np.sin(w), enu[-1, 1] + s * np.cos(w),
+                pen=pg.mkPen("#e01b1b", width=1, style=QtCore.Qt.DashLine))
+    return radar.summary(enu, sigmas)
+
+
+def _radar_text(z) -> str:
+    if not z:
+        return ""
+    est = f" (estimated ±{z['sigma_m']:.1f} m)" if z.get("sigma_m") is not None else ""
+    return (f"Deviation from the exact position: <b>{z['distance_m']:.1f} m</b>{est} towards "
+            f"{z['bearing_deg']:.0f}°, height {z['up_m']:+.1f} m · median "
+            f"{z['cep50_m']:.1f} m, 95 % within {z['r95_m']:.1f} m")
+
+
 def _dark() -> bool:
     """Is the user interface running in dark mode?"""
     app = QtWidgets.QApplication.instance()
@@ -1738,6 +1806,10 @@ class PosTab(QtWidgets.QWidget):
         self.mask = _number_field(5.0, 0, 40, 0, 5, "°")
         self.reference = QtWidgets.QLineEdit(str(settings.value("position/reference", "JO31jf")))
         self.reference.setMaximumWidth(90)
+        self.exact = QtWidgets.QLineEdit(str(settings.value("position/exact", "")))
+        self.exact.setPlaceholderText("lat, lon, height")
+        self.exact.setMinimumWidth(170)
+        self.exact.editingFinished.connect(self._exact_changed)
         self.iono = QtWidgets.QCheckBox("Ionosphere")
         self.iono.setChecked(True)
         self.tropo = QtWidgets.QCheckBox("Troposphere")
@@ -1755,7 +1827,12 @@ class PosTab(QtWidgets.QWidget):
                               "(stage 6C)\nPer epoch: every epoch solved on its own (stage 4)"),
                              ("Elevation mask", self.mask, "reject lower satellites"),
                              ("Reference locator", self.reference,
-                              "known location for the plausibility check (empty = none)")):
+                              "known location for the plausibility check (empty = none)"),
+                             ("Exact position", self.exact,
+                              "exactly known antenna position: latitude, longitude [° decimal] "
+                              "and height [m above the ellipsoid] – enables the radar view "
+                              "of the deviation (tabs 4 and live). Stored only on this "
+                              "computer.")):
             v = QtWidgets.QVBoxLayout()
             lbl = QtWidgets.QLabel(name)
             lbl.setToolTip(tip)
@@ -1806,10 +1883,18 @@ class PosTab(QtWidgets.QWidget):
         self.p_sky.showGrid(False, False)
         self.p_cloud = _plot("Position per epoch relative to the mean", "east [m]", "north [m]")
         self.p_cloud.setAspectLocked(True)
+        self.p_radar = _radar_plot("Deviation from the exact position (newest red, older fading)")
+        self.views = QtWidgets.QTabWidget()
+        self.views.addTab(self.p_cloud, "Cloud")
+        self.views.addTab(self.p_radar, "Radar")
+        self.views.setCurrentIndex(int(settings.value("position/view", 0)))
+        self.views.currentChanged.connect(
+            lambda i: self.main.settings.setValue("position/view", i))
+        _radar(self.p_radar)
         self.p_res = _plot("Residuals (measured − computed)", "time [s]", "m")
         _legend(self.p_res)
         g.addWidget(self.p_sky, 0, 0)
-        g.addWidget(self.p_cloud, 0, 1)
+        g.addWidget(self.views, 0, 1)
         g.addWidget(self.p_res, 1, 0, 1, 2)
         g.setRowStretch(0, 3)
         g.setRowStretch(1, 2)
@@ -1883,6 +1968,34 @@ class PosTab(QtWidgets.QWidget):
         self.source = tt.source
         self.show_result()
 
+    def exact_position(self, quiet: bool = True):
+        """The exact antenna position (lat, lon, h) or None."""
+        from . import radar
+        try:
+            return radar.parse_position(self.exact.text())
+        except ValueError as e:
+            if not quiet:
+                self.main.log(f"exact position invalid: {e}")
+            return None
+
+    def _exact_changed(self):
+        self.main.settings.setValue("position/exact", self.exact.text().strip())
+        self.exact_position(quiet=False)
+        if self.solutions:
+            self._draw_radar()
+
+    def _draw_radar(self) -> str:
+        ref = self.exact_position()
+        if ref is None or not self.solutions:
+            _radar(self.p_radar, note="" if ref is None else "no solutions yet")
+            return ""
+        from . import radar
+        enu = radar.deviations(np.array([l.ecef for l in self.solutions]), ref)
+        t = np.array([l.sample / self.fs for l in self.solutions])
+        span = max(t[-1] - t[0], 1.0)
+        sig = [radar.horizontal_sigma(l) for l in self.solutions]
+        return _radar_text(_radar(self.p_radar, enu, t[-1] - t, tau=span / 3, sigmas=sig))
+
     def estimator_params(self, offset_hz: float = 0.0) -> "es.EstimatorParams":
         self.main.settings.setValue("position/solver", self.solver.currentIndex())
         self.main.settings.setValue("position/smoothing", self.smoothing.isChecked())
@@ -1895,6 +2008,7 @@ class PosTab(QtWidgets.QWidget):
         self.save_button.setEnabled(bool(z))
         for p in (self.p_sky, self.p_cloud, self.p_res):
             p.clear()
+        _radar(self.p_radar)
         if not z:
             self.text.setText("<b>No solution found.</b>")
             return
@@ -1923,6 +2037,7 @@ class PosTab(QtWidgets.QWidget):
                 color = _color("green") if p["ok"] else _color("red")
                 lines.append(f"<span style='color:{color}'>{'✓' if p['ok'] else '✗'}</span> "
                              f"{p['text']}")
+        lines.append(self._draw_radar())
         self.text.setText("<br>".join(x for x in lines if x))
         self.main.log(f"Position: {z['lat']:.6f}° {z['lon']:.6f}° {z['locator']}, "
                       f"height {z['height']:.0f} m, PDOP {d['pdop']:.1f}")
@@ -2115,8 +2230,19 @@ class LiveTab(QtWidgets.QWidget):
         self.p_sky.showGrid(False, False)
         self.p_cloud = _plot("Positions relative to the moving mean", "east [m]", "north [m]")
         self.p_cloud.setAspectLocked(True)
+        self.p_radar = _radar_plot("Deviation from the exact position (newest red, "
+                                   "older fading over about a minute)")
+        self.views = QtWidgets.QTabWidget()
+        self.views.addTab(self.p_cloud, "Cloud")
+        self.views.addTab(self.p_radar, "Radar")
+        self.views.setCurrentIndex(int(settings.value("live/view", 0)))
+        self.views.currentChanged.connect(lambda i: self.main.settings.setValue("live/view", i))
+        _radar(self.p_radar)
         g.addWidget(self.p_sky, 1)
-        g.addWidget(self.p_cloud, 1)
+        g.addWidget(self.views, 1)
+        self.radar_label = QtWidgets.QLabel("")
+        self.radar_label.setWordWrap(True)
+        g.addWidget(self.radar_label)
         split.addWidget(right)
         split.setSizes([800, 500])
         lay.addWidget(split, 1)
@@ -2397,6 +2523,18 @@ class LiveTab(QtWidgets.QWidget):
                               symbolPen=pg.mkPen("r", width=2))
             extent = max(30.0, 1.2 * float(np.abs(enu[-120:, :2]).max()))
             self.p_cloud.setRange(xRange=(-extent, extent), yRange=(-extent, extent))
+        # radar view: deviation from the exact position, fading (τ = 20 s)
+        ref = self.main.pos_tab.exact_position()
+        if ref is not None and zz and z["points"]:
+            from . import radar
+            pts = np.array(z["points"])
+            enu_x = radar.deviations(pts[:, :3], ref)
+            sig = pts[:, 4] if pts.shape[1] > 4 else None
+            rz = _radar(self.p_radar, enu_x, pts[-1, 3] - pts[:, 3], tau=20.0, sigmas=sig)
+            self.radar_label.setText(_radar_text(rz))
+        else:
+            _radar(self.p_radar, note="" if ref is None else "waiting for the first position")
+            self.radar_label.setText("")
 
     def _show_guard(self, g):
         from .guard import LEVELS

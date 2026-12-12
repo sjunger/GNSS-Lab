@@ -2240,7 +2240,8 @@ class LiveReceiver:
             z["summary"] = po.summary(
                 selection, self.par.reference, week, self._leap_seconds(),
                 self.pos_channels or None)
-            z["points"] = [[float(v) for v in l.ecef] + [l.sample / self.fs]
+            from .radar import horizontal_sigma
+            z["points"] = [[float(v) for v in l.ecef] + [l.sample / self.fs, horizontal_sigma(l)]
                            for l in list(self.solutions)[-600:]]
         return z
 

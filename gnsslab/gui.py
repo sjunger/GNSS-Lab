@@ -2904,8 +2904,9 @@ class MainWindow(QtWidgets.QMainWindow):
         box.setTextFormat(QtCore.Qt.RichText)
         box.setText(
             f"<h3>GNSS-Lab {__version__}</h3>"
-            "<p>GNSS software receiver (GPS L1 C/A, Galileo E1, BeiDou B1C/B1I, EGNOS and "
-            "GLONASS L1OF) for IQ recordings of the HackRF One – a "
+            "<p>GNSS software receiver (GPS L1 C/A, Galileo E1, BeiDou B1C/B1I, EGNOS, "
+            "GLONASS L1OF and the L5 band: GPS L5, Galileo E5a, BeiDou B2a) for IQ "
+            "recordings of the HackRF One – a "
             "learning project: satellite search, tracking, navigation message, "
             "position, live operation, jamming/spoofing guard, OSNMA and space weather, "
             "stage by stage.</p>"

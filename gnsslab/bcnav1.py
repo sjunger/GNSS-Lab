@@ -142,9 +142,10 @@ def gf_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.where((a == 0) | (b == 0), 0, out)
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=4)
 def parity_matrix(n: int) -> tuple:
-    """(column indices [m, 4], elements [m, 4]) of H for n = 200 or 88."""
+    """(column indices [m, 4], elements [m, 4]) of H for n = 200 or 88 (B-CNAV1)
+    or 96 (B-CNAV2 of B2a)."""
     text = resources.files("gnsslab").joinpath("resources/beidou_bcnav1_ldpc.txt").read_text()
     idx, el = [], []
     for line in text.splitlines():
@@ -175,7 +176,7 @@ def _gf_inv(a: int) -> int:
     return int(exp[(63 - log[a]) % 63])
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=4)
 def _parity_generator(n: int) -> np.ndarray:
     """P = H2⁻¹·H1 over GF(64): the check symbols are p = P·m (Annex, step 2)."""
     k = n // 2

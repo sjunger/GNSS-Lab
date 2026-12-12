@@ -105,9 +105,12 @@ class AcqParams:
         if self.system == "e5a":
             from . import e5a
             return e5a
+        if self.system == "b2a":
+            from . import b2a
+            return b2a
         if self.system != "gps":
             raise ValueError(f"unknown system {self.system!r} "
-                             "(gps, galileo, beidou, b1i, glonass, l5, e5a)")
+                             "(gps, galileo, beidou, b1i, glonass, l5, e5a, b2a)")
         return None
 
     @property
@@ -523,7 +526,7 @@ def acquire(iq: np.ndarray, par: AcqParams, start_sample: int = 0,
         doppler_profile={p: raw["profile"][i] for i, p in enumerate(prns)},
         start_sample=start_sample, surfaces=raw["surfaces"],
     )
-    if par.system in ("l5", "e5a"):
+    if par.system in ("l5", "e5a", "b2a"):
         aligned_doppler(res, iq[:par.ms * samples_per_ms(par.fs)])
     check_plausibility(res, offset_hz, offset_source, offset_prior)
     res.compute_time = time.time() - t0
@@ -533,7 +536,7 @@ def acquire(iq: np.ndarray, par: AcqParams, start_sample: int = 0,
 def aligned_doppler(res: AcqResult, iq: np.ndarray, span: float = 750.0,
                     step: float = 25.0) -> None:
     """Fine Doppler for codes with a secondary code on every 1-ms period
-    (L5, E5a): their sign may flip inside a search block that does not start
+    (L5, E5a, B2a): their sign may flip inside a search block that does not start
     at the code start, which shifts and widens the Doppler peak (up to some
     hundred Hz). Here the blocks start at the found code start, so no flip
     falls inside; the powers of the 1-ms correlations (both components) are

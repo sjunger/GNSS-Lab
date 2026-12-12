@@ -95,7 +95,7 @@ def content(shots: str) -> str:
 <h1 align="center" style="font-size: 30pt;">GNSS-Lab</h1>
 <p align="center" style="font-size: 15pt; color: {BLUE};">User manual</p>
 <p align="center">GNSS software receiver for HackRF One IQ data<br>
-GPS L1 C/A · Galileo E1 · BeiDou B1C/B1I · GLONASS L1OF · live operation · jamming and spoofing guard · OSNMA</p>
+GPS L1 C/A · Galileo E1 · BeiDou B1C/B1I · GLONASS L1OF · GPS L5 · Galileo E5a · BeiDou B2a<br>live operation · jamming and spoofing guard · OSNMA</p>
 <p align="center" class="small">Version {__version__} · {today}</p>
 <p>&nbsp;</p>
 """)
@@ -153,6 +153,9 @@ Source code: <a href="https://github.com/sjunger/GNSS-Lab">https://github.com/sj
               c("spaceweather") + ", " + c("iono")],
         ["9", "GLONASS L1OF on its own band: GLONASS-only position, also live",
               c("record --glonass") + ", " + c("--system glonass")],
+        ["10", "L5 band (1176.45 MHz): GPS L5, Galileo E5a and BeiDou B2a – each alone "
+               "or jointly from one band recording (files; live to follow)",
+              c("record --band l5") + ", " + c("--system l5+e5a+b2a")],
     ], [10, 60, 30]))
 
     # ---------------------------------------------------------------- 2
@@ -276,13 +279,15 @@ gnsslab live --system both                      # live with the HackRF"""))
       "command; " + c("gnsslab COMMAND --help") + " lists all of them. Common to the "
       "processing commands: " + c("--fs") + " (sample rate, default 4e6), " + c("--format") +
       " (int8 for the HackRF, uint8, int16, float32), " + c("--fc") + " (centre "
-      "frequency, default 1575.42 MHz), " + c("--system gps|galileo|beidou|both|all|glonass") +
+      "frequency, default 1575.42 MHz), " + c("--system gps|galileo|beidou|both|all|glonass|l5|e5a|b2a") +
       " (both = GPS + Galileo, all = GPS + Galileo + BeiDou, glonass = a GLONASS band "
-      "file; its sample rate is read from the file's description).</p>")
+      "file, l5/e5a/b2a = the systems of an L5 band file, combinable with + such as "
+      + c("l5+e5a+b2a") + "; for the band files the sample rate is read from the file's "
+      "description).</p>")
     cmds = [
         ("record FILE", "record with the HackRF (receive only)",
          "--duration, --lna, --vga, --amp, --no-antenna-power, --bandwidth, --wide, "
-         "--glonass, --overwrite"),
+         "--glonass, --band l5, --overwrite"),
         ("spaceweather [fetch|status|import]", "stage 8: space weather (Kp, solar wind, X-rays)",
          "--time UTC, --recording FILE, --dir, --json"),
         ("iono FILE", "stage 8: measure the ionosphere: S4, ΔTEC/ROTI, B1C/B1I pair",
@@ -294,7 +299,7 @@ gnsslab live --system both                      # live with the HackRF"""))
         ("info FILE", "level, clipping, DC and spectrum", "--plot, --save PNG, --section"),
         ("synth FILE", "synthetic recording (file only)",
          "--duration, --locator, --count, --galileo N, --beidou N, --sat, --jammer, --spoofer, "
-         "--seed"),
+         "--seed, --glonass, --l5, --e5a, --b2a"),
         ("acq FILE", "stage 1: satellite search",
          "--ms, --doppler, --refine MS, --prn, --json, --plot, --surface PRN"),
         ("track FILE", "stage 2: tracking",
@@ -397,6 +402,16 @@ gnsslab guard spoof.bin --fs 2M"""))
       "<i>GLONASS (own band)</i>). Satellites are named after their frequency channel, "
       "R-07 … R+06. Built and tested with synthetic signals; GPS and GLONASS at the same "
       "time would need a second HackRF.</p>")
+    a("<p><b>L5 band: GPS L5, Galileo E5a, BeiDou B2a.</b> The three signals share the "
+      "carrier 1176.45 MHz and ten times the chip rate of L1 C/A (10.23 Mchip/s). "
+      + c("gnsslab record FILE --band l5") + " records 20 MS/s there; "
+      + c("gnsslab pos FILE --system l5+e5a+b2a") + " searches and tracks all three "
+      "(the data components, with secondary-code symbol sync), decodes CNAV, F/NAV and "
+      "B-CNAV2 and computes a joint position with the receiver biases L5–E5a and L5–B2a "
+      "(shown as G13 L5, E08 E5a, C19 B2a). An ephemeris needs about 40 s of signal "
+      "(B2a: about 20 s). So far tested with synthetic signals " + c("gnsslab synth FILE "
+      "--l5 --e5a --b2a --locator JN58 --fs 10M") + ": the antenna used here covers only "
+      "1561–1602 MHz, real L5 signals need a multi-band antenna.</p>")
     a("<p><b>Search prediction.</b> Live, the receiver keeps the almanacs of all three "
       "systems in the ephemeris cache and searches only satellites above the horizon "
       "(every fourth search checks all PRNs; " + c("--no-predict") + " switches it off).</p>")
@@ -523,6 +538,7 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
         [c("sbas_message_types.md"), "SBAS message types: fields, EGNOS values"],
         [c("stage8_spaceweather.md"), "space weather: Kp, solar wind, flares"],
         [c("stage9_glonass.md"), "GLONASS L1OF: FDMA, strings, orbit integration"],
+        [c("stage10_l5.md"), "L5 band: GPS L5 (CNAV), Galileo E5a (F/NAV), BeiDou B2a (B-CNAV2)"],
         [c("faq.md"), "FAQ: weather, ionosphere, reception set-up, accuracy"],
         [c("references.md"), "references: standards, literature, software"],
     ], [35, 65]))

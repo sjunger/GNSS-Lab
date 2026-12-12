@@ -1,9 +1,10 @@
-# Stage 10 – GPS L5 and Galileo E5a (later BeiDou B2a)
+# Stage 10 – GPS L5, Galileo E5a and BeiDou B2a
 
 The L5 band on 1176.45 MHz, from the band recording to a position: GPS L5
-(source **IS-GPS-705J**, 1 August 2022) and Galileo E5a (source **Galileo
-OS SIS ICD, issue 2.1**, November 2023) – alone or together from the same
-file. BeiDou B2a shares the carrier and is the next step.
+(source **IS-GPS-705J**, 1 August 2022), Galileo E5a (source **Galileo
+OS SIS ICD, issue 2.1**, November 2023) and BeiDou B2a (source
+**BDS-SIS-ICD-B2a-1.0**, December 2017) – alone or together from the same
+file.
 
 | Step | Content | Status |
 |---|---|---|
@@ -12,8 +13,8 @@ file. BeiDou B2a shares the carrier and is the next step.
 | 3 | CNAV: Viterbi, CRC-24Q, message types 10/11/30, orbit and clock | done |
 | 4 | L5-only position, command line | done |
 | 5 | Galileo E5a: codes, CS20 symbol sync, F/NAV, E5a-only and joint L5 + E5a position | done |
-| 6 | Live operation and user interface | open |
-| 7 | BeiDou B2a (B-CNAV2) | open |
+| 6 | BeiDou B2a: codes, 00010 symbol sync, B-CNAV2 (LDPC), B2a-only and joint position | done |
+| 7 | Live operation and user interface | open |
 | 8 | Real signals | open – needs a multi-band antenna |
 
 Only synthetic signals so far: the antenna used for development covers
@@ -168,6 +169,80 @@ NeQuick the residuals grow to 1.0 m and the bias to 2.8 m: the synthetic
 file models the ionosphere of all satellites with Klobuchar, so the
 difference between the two models lands in the Galileo rows.
 
+## BeiDou B2a (`b2a.py`, `b2atracking.py`, `bcnav2.py`)
+
+B2a is sent by the BeiDou-3 MEO and IGSO satellites (not by the GEOs). Like
+L5 it has two BPSK(10) components of equal power in quadrature with
+10230-chip codes (1 ms): **B2a_data** with the B-CNAV2 message and
+**B2a_pilot** (ICD 4.2–4.3).
+
+**Codes** (5.2.1): Gold codes from two 13-stage registers, register 1 reset
+after 8190 chips, register 2 starts with the value of table 5-2 (data) or
+5-3 (pilot); data and pilot have their own polynomials. Output stage 13,
+feedback of the stages of the polynomial exponents into stage 1. The tables
+also give the first and last 24 chips in octal: all 63 data and 63 pilot
+codes match.
+
+**Secondary codes** (5.2.2): B2a_data carries 00010 on every 5-ms symbol
+(the same for all satellites); B2a_pilot a 100-chip truncated Weil code of
+length 1021 (phase difference w and truncation point p per satellite,
+table 5-4 – all 63 match; the Weil code is the one of B1C). GNSS-Lab tracks
+B2a_data like L5 I5: the change pattern 00010 in the FLL phase gives the
+symbol start, coherent integration over 1 or 5 ms. The search sums data and
+pilot and integrates 20 ms by default – the pilot's secondary code changes
+sign at about half of the code periods.
+
+**B-CNAV2** (6.2): frames of 3 s = 600 symbols at 200 sps – a 24-symbol
+preamble E24DE8 (hex), then 576 symbols of a 64-ary LDPC(96,48) code over
+GF(2⁶) (p(x) = 1 + x + x⁶). The 288 message bits: PRN (6), message type (6),
+SOW (18, in 3-s units – the BDT of the frame's first chip, the time mark),
+234 bits of the type and CRC-24Q. No interleaver. The LDPC code is that of
+B-CNAV1 with its own 48 × 96 parity-check matrix; the ICD's encoding example
+(annex) is reproduced bit for bit by `tests/test_b2a.py`. The preamble also
+gives the polarity of the Costas loop. As in B-CNAV1, code words that fail
+the parity check are repaired by flipping up to three of the twelve least
+reliable bits; the CRC decides.
+
+| Type | Content |
+|---|---|
+| 10 | week, DIF/SIF/AIF and SISMAI of B2a and B1C, IODE, ephemeris I (t_oe, SatType, ΔA, Ȧ, Δn₀, Δṅ₀, M₀, e, ω) |
+| 11 | health, ephemeris II (Ω₀, i₀, Ω̇, i̇, Cis/Cic/Crs/Crc/Cus/Cuc) – follows type 10 |
+| 30 | clock (t_oc, a0–a2), IODC, TGD_B2ap, ISC_B2ad, BDGIM α1–α9, TGD_B1Cp |
+| 31 | clock, IODC, three reduced almanacs |
+| 32 | clock, IODC, Earth orientation (EOP) |
+| 33 | clock, BDT–GNSS offset (BGTO), one reduced almanac |
+| 34 | SISAI_oc, clock, IODC, BDT–UTC |
+| 40 | SISAI_oe, SISAI_oc, midi almanac |
+
+The data blocks have the fields and scale factors of B-CNAV1, so orbit and
+almanacs are computed as for B1C. The ephemeris needs a type 10 directly
+followed by a type 11 and a clock (types 30–34) whose IODC matches the IODE
+– at least 9 s of signal, in practice 15–20 s.
+
+**Clock** of the single-frequency B2a data user (ICD equation 7-5):
+Δt_SV,B2ad = Δt_SV − T_GD,B2ap + ISC_B2ad; the reference of a0 is B3I.
+
+**Position.** Satellite ids `B2A_ID + n` (labels "C19 B2a"); BDT is moved
+to GPS time with the 14 s and the BGTO of type 33. With other systems of the
+same file (`--system l5+b2a`, `l5+e5a+b2a`) a receiver bias L5 ↔ B2a is
+estimated. The ionosphere comes from BDGIM (type 30, scaled to 1176.45 MHz),
+`--klobuchar` switches to Klobuchar.
+
+Synthetic results (10 MS/s, example orbits, crystal +0.5 ppm):
+
+| File | Result |
+|---|---|
+| 5 B2a + 5 L5, 21 s, `--system l5+b2a` (L5 too short for CNAV) | B2a alone: 0.0 m residuals, height and clock drift as simulated |
+| 5 L5 + 5 E5a + 5 B2a, 42 s, `--system l5+e5a+b2a --klobuchar` | 13 satellites, PDOP 2.8, residuals ≤ 0.6 m, L5–E5a bias 3.5 ns (GGTO 3 ns), L5–B2a bias 2.7 ns |
+| the same, `--system l5+b2a --klobuchar --solver ls` | L5–B2a bias 0.2 ns |
+
+The measured satellite times of L5 and B2a agree with the scenario's truth
+within 4 cm; the L5–B2a bias of the Kalman filter (2.7 ns) is its slowly
+converging bias state with only three L5 satellites, the per-epoch solution
+gives 0.2 ns. With BDGIM and NeQuick instead of Klobuchar the residuals grow
+to about 2 m: the synthetic file models the ionosphere of all satellites
+with Klobuchar.
+
 ## Usage
 
 ```bash
@@ -182,9 +257,14 @@ gnsslab synth band.bin --l5 --e5a --locator JN58 --fs 10M --duration 42 --tow 34
 gnsslab nav band.bin --system e5a
 gnsslab pos band.bin --system l5+e5a
 
+# all three systems of the band (--count per system)
+gnsslab synth band3.bin --l5 --e5a --b2a --locator JN58 --fs 10M --duration 42 --tow 345598.5 --count 5
+gnsslab nav band3.bin --system b2a
+gnsslab pos band3.bin --system l5+e5a+b2a
+
 # recording at the antenna (multi-band antenna needed; receive only)
 gnsslab record l5_60s.bin --band l5 --duration 60
-gnsslab pos l5_60s.bin --system l5+e5a
+gnsslab pos l5_60s.bin --system l5+e5a+b2a
 ```
 
 Without `--fs` the commands take the sample rate from `NAME.rec.json` or
@@ -198,3 +278,8 @@ Without `--fs` the commands take the sample rate from `NAME.rec.json` or
 - Galileo OS SIS ICD, issue 2.1, November 2023 (copy from gsc-europa.eu):
   sections 2.3, 3.3–3.5 (tables 15–22), 4.1–4.2 (tables 24–34), 5.1
   (equation 18, tables 60–76), annex D.1.
+- BDS-SIS-ICD-B2a-1.0, *BeiDou Navigation Satellite System Signal In Space
+  Interface Control Document, Open Service Signal B2a*, China Satellite
+  Navigation Office, December 2017 (copy from en.beidou.gov.cn): sections
+  4–5 (tables 5-2 to 5-4), 6 (CRC-24Q, LDPC(96,48), figures 6-1 to 6-20),
+  7 (parameters, equations 7-4/7-5), annex (LDPC example).

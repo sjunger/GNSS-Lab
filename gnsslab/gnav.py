@@ -134,8 +134,26 @@ WORDS = [
 ]
 
 
+# almanac (table 4.11): even strings 6–14 and odd strings 7–15 of a frame, one
+# satellite per pair; angles in semicircles
+ALM_EVEN = [
+    ("cn_a", 80, 80, False, 1), ("mn_a", 79, 78, False, 1), ("n_a", 77, 73, False, 1),
+    ("tau_a", 72, 63, True, 2.0 ** -18), ("lam", 62, 42, True, 2.0 ** -20),
+    ("di", 41, 24, True, 2.0 ** -20), ("ecc", 23, 9, False, 2.0 ** -20),
+]
+ALM_ODD = [
+    ("omega", 80, 65, True, 2.0 ** -15), ("t_lam", 64, 44, False, 2.0 ** -5),
+    ("dT", 43, 22, True, 2.0 ** -9), ("dTdot", 21, 15, True, 2.0 ** -14),
+    ("h_a", 14, 10, False, 1), ("ln_a", 9, 9, False, 1),
+]
+
+
 def words_of(m: int) -> list:
-    return [w for w in WORDS if w[1] == m or (w[1] is None and 1 <= m <= 15)]
+    out = [w for w in WORDS if w[1] == m or (w[1] is None and 1 <= m <= 15)]
+    if 6 <= m <= 15:
+        out += [(n, m, hi, lo, sg, sc) for n, hi, lo, sg, sc in
+                (ALM_EVEN if m % 2 == 0 else ALM_ODD)]
+    return out
 
 
 def read_word(b: np.ndarray, hi: int, lo: int, signed: bool, scale: float) -> float:
@@ -275,6 +293,9 @@ class GloChannel:
     leap_s: int = 18
     iono = None
     utc = None
+    almanac: Dict[int, dict] = field(default_factory=dict)   # by slot 1–24
+    tau_c: Optional[float] = None      # GLONASS time − UTC(SU) (string 5) [s]
+    tau_gps: Optional[float] = None    # fractional GPS − GLONASS time (string 5) [s]
 
     @property
     def subframes(self):
@@ -337,6 +358,11 @@ def assemble(ch: GloChannel) -> None:
         week, sow = glonass_to_gps(date, tod0, ch.leap_s)
         ch._t0 = sow
         ch.week = ch.week if ch.week is not None else week
+    s5 = next((s for s in st if s.m == 5), None)
+    if s5 is not None:
+        ch.tau_c, ch.tau_gps = s5.fields["tau_c"], s5.fields["tau_gps"]
+    if n4 is not None:
+        ch.almanac = almanac_from(st, int(n4), ch.leap_s)
     if not st:
         ch.note = f"no string found in {ch.bits} symbols"
     elif ch.ephemeris is None:
@@ -344,6 +370,94 @@ def assemble(ch: GloChannel) -> None:
     else:
         e = ch.ephemeris
         ch.note = f"ephemeris complete (slot {e['slot']}, tb {e['tb'] / 60:.0f} min)"
+    if ch.almanac:
+        ch.note += f", almanac of {len(ch.almanac)} satellite(s)"
+
+
+# --------------------------------------------------------------------------- almanac
+T_MEAN = 43200.0                   # mean draconic period [s]
+I_MEAN = math.radians(63.0)        # mean inclination of the almanac
+
+
+def channel_from_h(h: int) -> int:
+    """Frequency channel from the almanac word HnA (table 4.10: 25…31 = −7…−1)."""
+    return h - 32 if h >= 25 else h
+
+
+def almanac_from(strings: Sequence[GloString], n4: int, leap_s: int = 18) -> Dict[int, dict]:
+    """Almanacs from the string pairs (6,7) … (14,15) of each frame. Frame f of
+    the superframe carries slots 5(f − 1) + 1 … 5f (table 4.1); frame 5 has only
+    four, its strings 14/15 carry B1, B2, KP. The slot must fit the pair's
+    position, otherwise the pair is not used."""
+    by_sym = {s.symbol: s for s in strings}
+    pairs = []
+    for s in strings:
+        if 6 <= s.m <= 14 and s.m % 2 == 0:
+            o = by_sym.get(s.symbol + STRING_SYMBOLS)
+            if o is not None and o.m == s.m + 1:
+                frame = s.symbol - (s.m - 1) * STRING_SYMBOLS
+                pairs.append((frame, (s.m - 6) // 2, s.fields, o.fields))
+    frame_no = {}                          # frame start → frame number 1–5
+    for frame, p, ev, _od in pairs:
+        n = int(ev["n_a"])
+        if p < 4 and 1 <= n <= 24 and (n - 1) % 5 == p:
+            frame_no.setdefault(frame, (n - 1) // 5 + 1)
+    out = {}
+    for frame, p, ev, od in pairs:
+        n = int(ev["n_a"])
+        if not (1 <= n <= 24 and (n - 1) % 5 == p) or (p == 4 and frame_no.get(frame) == 5):
+            continue
+        if frame_no.get(frame, (n - 1) // 5 + 1) != (n - 1) // 5 + 1:
+            continue
+        h = int(od["h_a"])
+        if 7 <= h <= 24 or abs(od["dT"]) > 3600 or ev["ecc"] > 0.03:
+            continue
+        a = {"system": "glonass", "slot": n, "channel": channel_from_h(h), "na": None,
+             "n4": n4, "lam": ev["lam"] * math.pi, "t_lam": od["t_lam"],
+             "di": ev["di"] * math.pi, "dT": od["dT"], "dTdot": od["dTdot"], "e": ev["ecc"],
+             "omega": od["omega"] * math.pi, "tau": ev["tau_a"], "health": 1 - int(ev["cn_a"]),
+             "type": int(ev["mn_a"]), "source": "glonass strings 6–15"}
+        out[n] = a
+    na = next((s.fields["na"] for s in strings if s.m == 5), None)
+    for a in out.values():
+        a["na"] = int(na) if na is not None else None
+        if a["na"]:
+            wk, sow = glonass_to_gps(day_date(n4, a["na"]), a["t_lam"], leap_s)
+            a["week"], a["toa"] = wk, sow             # GPS time of the node passage
+    return {n: a for n, a in out.items() if a.get("week") is not None}
+
+
+def almanac_position(alm: dict, t_gps: float) -> np.ndarray:
+    """ECEF position [m] (PZ-90) from a GLONASS almanac at GPS time t_gps
+    (s since the GPS epoch), after ICD A.3.2.2 but without the periodic J2
+    terms: node passage and node longitude of the current revolution (with
+    ΔT, ΔṪ and the secular node drift), then Kepler motion from the node.
+    Good to some ten kilometres – enough for elevations."""
+    t_dr = T_MEAN + alm["dT"]
+    inc = I_MEAN + alm["di"]
+    e = alm["e"]
+    a = (t_dr / (2 * math.pi)) ** (2.0 / 3.0) * MU ** (1.0 / 3.0)
+    n = 2 * math.pi / t_dr
+    om_dot = -1.5 * J2 * n * (AE / a) ** 2 * math.cos(inc) / (1 - e * e) ** 2
+    t_star = t_gps - (alm["week"] * WEEK_S + alm["toa"])  # since the first node passage
+    w = math.floor(t_star / t_dr)
+    t_node = t_dr * w + alm["dTdot"] * w * w            # start of this revolution
+    dt = t_star - t_node
+    lon_node = alm["lam"] + (om_dot - OMEGA_E) * (t_node + dt)
+    om = alm["omega"]
+    nu0 = -om                                           # at the node u = 0
+    e0 = 2 * math.atan(math.sqrt((1 - e) / (1 + e)) * math.tan(nu0 / 2))
+    m = e0 - e * math.sin(e0) + n * dt
+    ek = m
+    for _ in range(8):
+        ek -= (ek - e * math.sin(ek) - m) / (1 - e * math.cos(ek))
+    nu = math.atan2(math.sqrt(1 - e * e) * math.sin(ek), math.cos(ek) - e)
+    u = nu + om
+    r = a * (1 - e * math.cos(ek))
+    x, y = r * math.cos(u), r * math.sin(u)
+    ci, si = math.cos(inc), math.sin(inc)
+    co, so = math.cos(lon_node), math.sin(lon_node)
+    return np.array([x * co - y * ci * so, x * so + y * ci * co, y * si])
 
 
 def decode_track(tr, leap_s: int = 18) -> GloChannel:
@@ -455,6 +569,34 @@ def example_for(prn: int, week: int, sow: float, slot: Optional[int] = None,
     return example_ephemeris(slot, tb, wk, toe)
 
 
+def example_almanac(slot: int, date: dt.date, leap_s: int = 18) -> dict:
+    """Almanac of the example orbit of `slot` (see example_ephemeris) for the
+    GLONASS day `date`: circular, first node passage of the day, node longitude
+    at that instant. The example orbits have no J2 node drift, the almanac
+    model has – they part by about 15 km a day, fine for the tests."""
+    a = 25510e3
+    n = math.sqrt(MU / a ** 3)
+    plane = (slot - 1) // 8
+    wk, sow = glonass_to_gps(date, 0.0, leap_s)
+    t0 = wk * WEEK_S + sow                                   # 0 h GLONASS time, in GPS s
+    u0 = math.radians(45.0 * ((slot - 1) % 8) + 15.0 * plane) + (n * t0) % (2 * math.pi)
+    dt_node = ((-u0) % (2 * math.pi)) / n
+    lam = math.radians(120.0 * plane) - OMEGA_E * (t0 + dt_node)
+    lam = (lam + math.pi) % (2 * math.pi) - math.pi
+    return {"system": "glonass", "slot": slot, "channel": SLOT_CHANNEL[slot], "lam": lam,
+            "t_lam": dt_node, "di": math.radians(64.8 - 63.0),
+            "dT": 2 * math.pi / n - T_MEAN, "dTdot": 0.0, "e": 0.0, "omega": 0.0,
+            "tau": -2e-5 + 1e-6 * slot, "health": 0, "type": 1}
+
+
+def almanac_words(a: dict) -> Dict[str, float]:
+    k = a["channel"]
+    return {"n_a": a["slot"], "lam": a["lam"] / math.pi, "di": a["di"] / math.pi,
+            "ecc": a["e"], "tau_a": a["tau"], "cn_a": 1 - a["health"], "mn_a": a["type"],
+            "h_a": k + 32 if k < 0 else k, "t_lam": a["t_lam"], "dT": a["dT"],
+            "dTdot": a["dTdot"], "omega": a["omega"] / math.pi, "ln_a": 0}
+
+
 def string_bits(m: int, values: Dict[str, float]) -> np.ndarray:
     """Bits (index = position 1…85) of string m with the Hamming check bits."""
     b = np.zeros(STRING_BITS + 1, dtype=np.int8)
@@ -486,8 +628,9 @@ def encode_symbols(eph: dict, week: int, sow_start: float, n_symbols: int,
     date, tod, n4, nt = gps_to_glonass(week, sow_start, leap_s)
     t0 = math.floor(tod / 2.0) * 2.0
     lead = int(round((tod - t0) * 1000))
-    v = dict(eph, nt=nt, n4=n4, n=eph["slot"], bn=0, ln=0, ln5=0, tau_c=0.0, tau_gps=0.0,
+    v = dict(eph, nt=nt, n4=n4, n=eph["slot"], bn=0, ln=0, ln5=0, tau_c=1e-9, tau_gps=9e-9,
              na=nt, p1=0, p2=0, p3=1, p4=0, en=eph.get("en", 0), ft=eph.get("ft", 2), mtype=1)
+    alms = {s: example_almanac(s, date, leap_s) for s in SLOT_CHANNEL}
     out = []
     t = t0
     need = n_symbols + lead // 10 + STRING_SYMBOLS
@@ -496,6 +639,11 @@ def encode_symbols(eph: dict, week: int, sow_start: float, n_symbols: int,
         m = int(tday % 30.0 // 2) + 1
         tk = tday - tday % 30.0
         v.update(tk_h=int(tk // 3600), tk_m=int(tk % 3600 // 60), tk_s=int(tk % 60 // 30) * 30)
-        out.append(string_symbols(string_bits(m, v)))
+        w = v
+        if m >= 6:                                  # almanac: frame f carries slots 5f−4 … 5f
+            f = int(tday // 30) % 5 + 1
+            slot = 5 * (f - 1) + (m - 6) // 2 + 1
+            w = dict(v, **almanac_words(alms[slot])) if slot <= 24 else v
+        out.append(string_symbols(string_bits(m, w)))
         t += 2.0
     return np.concatenate(out), lead

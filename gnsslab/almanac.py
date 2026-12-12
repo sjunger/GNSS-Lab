@@ -1,4 +1,4 @@
-"""Almanacs of GPS, Galileo and BeiDou and the visibility prediction for the search.
+"""Almanacs of GPS, Galileo, BeiDou and GLONASS and the visibility prediction for the search.
 
 An almanac is a coarse orbit (Kepler elements without perturbations) that
 every satellite broadcasts for all satellites of its system. It stays good to
@@ -11,6 +11,8 @@ Common form of one almanac (dict):
     af0, af1, health, source
 Sources: IS-GPS-200 table 20-VI (subframes 4/5), Galileo OS SIS ICD word
 types 7–10, BDS-SIS-ICD-B1C-1.0 tables 7-13 to 7-17 (B-CNAV1 pages 2 and 4).
+GLONASS almanacs have their own form (node passage, ΔT, ε, ω – see
+gnav.almanac_from) and are stored by orbital slot (position.GLO_SLOT_ID + n).
 """
 
 from __future__ import annotations
@@ -24,7 +26,8 @@ WEEK_S = 604800.0
 MU = {"gps": 3.986005e14, "galileo": 3.986004418e14, "beidou": 3.986004418e14}
 OMEGA_E = {"gps": 7.2921151467e-5, "galileo": 7.2921151467e-5, "beidou": 7.2921150e-5}
 # system time − GPS time [s] (BDT has no 14 leap seconds of GPS since 2006)
-TIME_OFFSET = {"gps": 0.0, "galileo": 0.0, "beidou": -14.0}
+TIME_OFFSET = {"gps": 0.0, "galileo": 0.0, "beidou": -14.0, "glonass": 0.0}  # GLONASS: toa
+                                                       # already in GPS time (node passage)
 GAL_SQRT_A_REF = math.sqrt(29_600_000.0)          # Galileo: √A = √A_ref + Δ√A
 GAL_I_REF = math.radians(56.0)
 GPS_I_REF = 0.30 * math.pi
@@ -55,6 +58,9 @@ def resolve_week(alm: dict, t_now: float) -> dict:
 def position(alm: dict, t_gps: float) -> np.ndarray:
     """ECEF position [m] at GPS time t_gps (s since the GPS epoch)."""
     sysname = alm["system"]
+    if sysname == "glonass":                      # node elements, not Kepler (stage 9)
+        from .gnav import almanac_position
+        return almanac_position(alm, t_gps)
     dt = t_gps - t_ref(alm)
     a = alm["sqrt_a"] ** 2
     n = math.sqrt(MU[sysname] / a ** 3)

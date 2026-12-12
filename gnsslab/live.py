@@ -294,6 +294,18 @@ def _faded(cn0: np.ndarray, per_s: int) -> bool:
     return now < 30.0 and float(np.median(before)) - now > 10.0
 
 
+def _rec_start(path: str) -> Optional[float]:
+    """Start of a recording (Unix time) from NAME.rec.json of 'gnsslab record'."""
+    try:
+        with open(path + ".rec.json", encoding="utf-8") as fh:
+            s = json.load(fh)["start_utc"]
+        import datetime as _dt
+        return _dt.datetime.strptime(s, "%Y-%m-%d %H:%M:%S.%f").replace(
+            tzinfo=_dt.timezone.utc).timestamp()
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 class FileSource(Source):
     """Replays a recording: speed=1 in real time, speed=0 as fast as possible."""
     name = "File replay"
@@ -302,9 +314,10 @@ class FileSource(Source):
                  duration: Optional[float] = None, reference_time: Optional[float] = None, **kw):
         super().__init__(fs, fmt, blocking=speed <= 0, **kw)
         self.path, self.speed, self.duration = path, speed, duration
-        name_time = gd.time_from_filename(path)
+        name_time = gd.time_from_filename(path) or _rec_start(path)
         self.reference_time = reference_time or name_time or nv.reference_from_file(path)
-        # time comparison of the guard only with a known start time (given or from the file name)
+        # time comparison of the guard only with a known start time (given, from the file
+        # name or from NAME.rec.json of 'gnsslab record')
         self.time_reliable = (reference_time or name_time) is not None
 
     def _run(self) -> None:
@@ -692,12 +705,13 @@ class EphemerisCache:
                 pass
 
     def valid(self, gps_s: float) -> Dict[int, dict]:
-        """Ephemerides whose t_oe is at most 2 h away from gps_s."""
+        """Ephemerides whose t_oe is at most 2 h (GLONASS: 15 min) away from gps_s."""
         out = {}
         for p, e in self.ephemerides.items():
             if e.get("week") is None:
                 continue
-            if abs(e["week"] * nv.WEEK_S + e["toe"] - gps_s) <= EPH_VALID_S:
+            limit = gnav.EPH_VALID_S if e.get("system") == "glonass" else EPH_VALID_S
+            if abs(e["week"] * nv.WEEK_S + e["toe"] - gps_s) <= limit:
                 out[p] = e
         return out
 
@@ -1326,6 +1340,20 @@ class LiveReceiver:
                 return None
             return po.satellite_position(e, t % nv.WEEK_S)
 
+        if system == "glonass":
+            # almanacs are kept by orbital slot; a channel is shared by two antipodal
+            # satellites and lies below the horizon only if all its satellites do
+            slots = {k: a for k, a in self.almanac.items.items() if a.get("system") == "glonass"}
+            el = self.almanac.elevations(t, ecef, slots)
+            below = []
+            for p in free:
+                mine = [el[k] for k, a in slots.items() if k in el
+                        and a.get("channel") == glo.channel_of(p)]
+                if mine and max(mine) < self.par.predict_min_el:
+                    below.append(p)
+            if not below:
+                return free, [], ""
+            return [p for p in free if p not in below], below, f"almanac, {where}"
         sids = {po.sat_id(system, p): p for p in free}
         el = self.almanac.elevations(t, ecef, sids, fallback=from_ephemeris)
         below = [p for sid, p in sids.items() if sid in el and el[sid] < self.par.predict_min_el]
@@ -1829,21 +1857,65 @@ class LiveReceiver:
         time of the strings comes from tk (string 1), the day from NT/N4."""
         tr = lc.tracker.track(copy=False)
         ch = gnav.decode_track(tr, self.leap_other if self.leap_other is not None else 18)
+        if ch.almanac:
+            t_now = (ch.week or self._week() or 0) * nv.WEEK_S + (ch.time_mark() or {}).get("tow_s", 0)
+            new = [n for n, a in ch.almanac.items()
+                   if self.almanac.add(po.GLO_SLOT_ID + n, a, t_now)]
+            if new:
+                self._almanac_new += len(new)
+                if self.par.cache:
+                    self.cache.remember_almanacs(self.almanac.items)
         lc.glo_strings = len(ch.strings)
         lc.glo_have = sorted({s.m for s in ch.strings})
         tm = ch.time_mark()
+        how = f"string {ch.strings[0].m}" if ch.strings else ""
+        if tm is None and ch.strings:
+            tm = self._glonass_clock_mark(ch)
+            how += " and the computer clock"
         if tm is not None:
             if lc.time_mark is None:
-                self.report(f"{po.sat_label(lc.sid)}: time mark from string "
-                            f"{ch.strings[0].m} (GPS {tm['tow_s']:.0f} s)")
+                self.report(f"{po.sat_label(lc.sid)}: time mark from {how} "
+                            f"(GPS {tm['tow_s']:.0f} s)")
             lc.time_mark = (tm["period"] + tr.k0, tm["tow_s"])     # GPS time
+            if lc.week is None and tm.get("week") is not None:
+                lc.week = tm["week"]
+        if ch.ephemeris is None and lc.eph is None and lc.time_mark is not None \
+                and lc.prn in self.cached:
+            e = self.cached[lc.prn]
+            if abs(nv._time_diff(lc.time_mark[1], e["toe"])) <= gnav.EPH_VALID_S:
+                lc.eph, lc.eph_source = e, "cache"
+                self.report(f"{po.sat_label(lc.sid)}: ephemeris from the cache "
+                            f"(slot {e.get('slot')})")
         eph = ch.ephemeris
         if eph is not None:
             lc.week = eph["week"]
-            if lc.eph is None or lc.eph.get("toe") != eph.get("toe"):
+            if lc.eph is None or lc.eph.get("toe") != eph.get("toe") or \
+                    lc.eph_source != "received":
                 lc.eph, lc.eph_source = eph, "received"
+                if self.par.cache:
+                    self.cache.remember(lc.prn, eph)
                 self.report(f"{po.sat_label(lc.sid)}: ephemeris received (slot {eph['slot']}, "
                             f"tb {eph['tb'] / 60:.0f} min)")
+
+    def _glonass_clock_mark(self, ch) -> Optional[dict]:
+        """Time of the first string without string 1: string m starts 2(m − 1) s
+        after a frame start, and frames start every 30 s of GLONASS time. The
+        computer clock (a few seconds off at most) picks the right frame – a
+        GLONASS hot start together with a cached ephemeris."""
+        if not self.source.time_reliable:
+            return None
+        s0 = ch.strings[0]
+        leap = self.leap_other if self.leap_other is not None else po.DEFAULT_LEAP_SECONDS
+        t_c = gps_seconds(self.source.reference_time) + s0.sample / self.fs - self.TRAVEL_S
+        week = int(t_c // nv.WEEK_S)
+        _date, tod, _n4, _nt = gnav.gps_to_glonass(week, t_c - week * nv.WEEK_S, leap)
+        want = 2.0 * (s0.m - 1)
+        tod_x = want + 30.0 * round((tod - want) / 30.0)
+        if abs(tod_x - tod) > 10.0:                 # clock more than 10 s off: no guess
+            return None
+        t_x = t_c + (tod_x - tod)
+        return {"period": s0.period, "tow_s": t_x % nv.WEEK_S, "week": int(t_x // nv.WEEK_S),
+                "sample": s0.sample}
 
     def _take_almanacs(self, system: str, almanacs: Dict[int, dict], week: Optional[int],
                        tow: Optional[float]) -> None:

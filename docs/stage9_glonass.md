@@ -13,10 +13,15 @@ message and computes a **GLONASS-only position** – from a file and live.
 | 3 | Navigation message: time marks, relative code, Hamming code, strings 1–5 | done |
 | 4 | Orbit (Runge-Kutta in PZ-90.02), clock, GLONASS time → GPS time | done |
 | 5 | Position, live operation, user interface, command line | done |
-| 6 | Test with real signals at the antenna | open |
+| 6 | Real signals: search, tracking, strings, ephemeris, almanac, time | done |
+| 7 | Almanac (strings 6–15) and search prediction per channel | done |
+| 8 | Hot start: time from any string with the computer clock, ephemeris cache | done |
+| 9 | τGPS, inter-channel bias diagnosis | done |
+| 10 | GLONASS-only position from real signals | open – needs ≥ 4 visible satellites |
 
-Only synthetic signals have been processed so far. A recording at the
-antenna is the next step (see [Real signals](#real-signals)).
+The first recording at the antenna (through a window) showed three GLONASS
+satellites and decoded them without a single bit error – see
+[Real signals](#real-signals). A position needs one more.
 
 ## Why a band of its own
 
@@ -98,7 +103,7 @@ Strings used:
 | 3 | γn (relative frequency offset), ln, z, ż, z̈ |
 | 4 | τn (clock), Δτn, En (age), NT (day in the 4-year interval), n (slot) |
 | 5 | NA, τc, N4 (4-year interval since 1996), τGPS |
-| 6–15 | almanac – not used yet |
+| 6–15 | almanac: five satellites per frame, two strings each |
 
 A complete set needs strings 1–5 of one frame (10 s); depending on the
 starting point up to 40 s pass. Recordings of 40 s or more are safe.
@@ -110,6 +115,44 @@ and converts it to GPS week and second: GPS = GLONASS − 3 h + (GPS − UTC).
 L1OF does not broadcast GPS − UTC; GNSS-Lab takes it from another system if
 available, otherwise 18 s.
 
+## Almanac and search prediction
+
+Strings 6–15 carry the almanac of all 24 satellites, five per frame (frame f:
+slots 5f − 4 … 5f; frame 5 only four, its strings 14/15 carry B1, B2 and the
+leap second notice KP). One satellite takes an even and the following odd
+string (table 4.11):
+
+| Even string | Odd string |
+|---|---|
+| Cn (healthy), Mn (type), nA (slot), τnA, λnA (node longitude), ΔinA, εnA | ωnA, tλnA (node passage), ΔTnA, ΔṪnA, HnA (channel), ln |
+
+A pair is taken only if its slot fits its position in the frame; that also
+rejects the strings 14/15 of frame 5. Channels −7 … −1 are coded as 25 … 31
+(table 4.10). The almanac orbit (`gnav.almanac_position`) follows ICD
+A.3.2.2 without the periodic J2 terms: node passage of the current
+revolution with ΔT and ΔṪ, node longitude with the secular J2 drift, Kepler
+motion from the node. Real signals: **2.2 km** from the ephemeris position –
+far better than the elevation prediction needs.
+
+The almanacs are stored by orbital slot (`position.GLO_SLOT_ID + n`) with
+those of the other systems and in the ephemeris cache. Live, a frequency
+channel is skipped in the search only if *both* satellites that share it
+(antipodal, same plane) are below the horizon; channels without an almanac
+are searched.
+
+## Hot start
+
+The time of the strings comes from tk in string 1 – up to 30 s after the
+start. But string m always starts 2(m − 1) s after a frame start, and frames
+start every 30 s of GLONASS time. If the computer clock is known to a few
+seconds (live: the clock at the first sample; replay: `NAME.rec.json` of
+`gnsslab record`), it picks the right frame, and **every** string gives the
+time (`LiveReceiver._glonass_clock_mark`; more than 10 s off: no guess).
+Together with an ephemeris from the cache (GLONASS: only within ±15 min of
+tb) a channel is ready after the first time mark. Real recording: all three
+channels ready after **4.3 s** instead of about 30 s; the time from the clock
+agreed exactly with the one from string 1.
+
 ## Orbit and clock
 
 GLONASS broadcasts no Kepler elements but a **state vector** in PZ-90.02 at
@@ -120,8 +163,13 @@ frame, lunar-solar acceleration constant) with 4th-order Runge-Kutta in
 PZ-90.11 – WGS 84 (a few centimetres) is ignored.
 
 Clock: GLONASS time = t_SV + τn − γn (t_SV − tb). In the GPS convention
-Δt_SV = −τn + γn (t − tb). τc (GLONASS – UTC(SU)) and τGPS are left to the
-receiver clock, because the solution is GLONASS-only.
+Δt_SV = −τn + γn (t − tb).
+
+System times (string 5): T_GPS − T_GL = ΔT + τGPS, with ΔT the whole hours
+and leap seconds and τGPS the fraction (real: +9.3 ns). GNSS-Lab adds τGPS
+to the GLONASS time marks, so that a later GPS + GLONASS solution needs no
+time offset in its receiver bias. τc (GLONASS time − UTC(SU), real: +0.5 ns)
+is shown by `gnsslab nav`.
 
 ## Position
 
@@ -131,6 +179,14 @@ The measurement model is that of GPS, with three differences:
 - Klobuchar delay scaled by (1575.42 MHz / f_channel)².
 - In a mixed solution (not possible with one HackRF) GLONASS would get its
   own receiver bias (`isb_glo_m`), as Galileo and BeiDou do.
+
+**Inter-channel bias.** Each frequency channel passes the receiver's
+filters at another frequency and so with a slightly different group delay.
+`gnsslab pos` shows the mean residual per channel and a straight line over
+the channel number k (m per channel; `position.glonass_channel_bias`). It is
+a diagnosis, not a correction: a constant part goes into the clock, the rest
+partly into the position. Synthetic signals have no such bias; the real one
+can only be seen with ≥ 5 satellites on ≥ 3 channels.
 
 Synthetic results (orbit-consistent scenario, 10 MS/s):
 
@@ -165,17 +221,36 @@ the row at the top to 10 MS/s and 1601.71875 MHz.
 
 ## Real signals
 
-Points to watch at the first recording:
+First recording, 12 December 2026: 60 s, antenna behind a window, default
+gains (LNA 32 dB, VGA 30 dB), level −31.5 dBFS.
 
+| Check | Result |
+|---|---|
+| Search (200 ms) | R-02 and R+02 at about 42 dB-Hz, R-01 at 32 dB-Hz |
+| Tracking | all three 60 s in PLL |
+| Strings | 14 per channel, all passed the Hamming check, none needed a correction |
+| Slot ↔ channel | 9 ↔ −2, 16 ↔ −1, 20 ↔ +2, and from the almanac 12 … 19 – as in the published constellation |
+| Time | first string start 19:31:32 GPS; computer clock at the start + 2.17 s gives 19:31:32.0 |
+| Day | NT 1077 in N4 = 8 → 12 December 2026 |
+| Orbit | radius 25 470 … 25 503 km; tb 22:45 Moscow time, 14 min after the recording |
+| Doppler | measured minus orbit −537, −547, −543 Hz on all three channels – the common oscillator offset (+0.34 ppm, the stored drift was +0.349 ppm) |
+| Almanac | 9 satellites; position 2.2 km from the ephemeris |
+
+Points still open or seen:
+
+- **Number of satellites.** Through the window only three GLONASS
+  satellites were found – one short of a position. A recording outdoors or
+  at a better time is the next step.
 - **Antenna band.** The antenna used here is specified for 1561–1602 MHz.
-  Channels −7 … 0 (1598.06–1602.0 MHz) lie inside, channels +1 … +6
-  (1602.56–1605.38 MHz) at or beyond its upper edge and may arrive weaker.
-- **Compute load.** At 10 MS/s every channel processes 2.5 times more
-  samples than at 4 MS/s. The replay at full speed used about one core;
-  whether live operation keeps up in real time is part of the test.
-- **Inter-channel bias.** Real receivers see a few nanoseconds of different
-  group delay per frequency channel (HackRF filter). Synthetic signals do not
-  have this. Residuals sorted by channel will show it.
+  R+02 (1603.1 MHz) arrived as strong as R-02, so the upper edge is not a
+  hard limit; channels +4 … +6 were not visible to compare.
+- **Spectral line at 1600.000 MHz** (−1718.8 kHz from the centre, 25 dB):
+  the guard reports it for some seconds. Exactly 1600 MHz suggests a
+  harmonic of the HackRF's or the computer's clocks, not an outside signal.
+- **Compute load.** A search over all 14 channels at 10 MS/s with 200 ms
+  takes about 20 s (in its own process); tracking three channels is no
+  problem. Live operation in real time with 8 or more channels is still to
+  be tested.
 
 ## Sources
 

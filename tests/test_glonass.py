@@ -154,3 +154,101 @@ def test_glonass_only_position(tmp_path):
     err = np.linalg.norm(np.mean([s.ecef for s in sols], axis=0) - rx)
     assert err < 5.0 and sols[-1].dop["pdop"] < 4.0
     assert math.isfinite(sols[-1].rms) and sols[-1].rms < 3.0
+
+
+# --------------------------------------------------------------------------- almanac, hot start
+
+def _superframe_channel(week=2448, sow=494460.0):
+    _date, tod, _n4, _nt = gnav.gps_to_glonass(week, sow, 18)
+    start = sow - tod % 150                       # superframe start (00 h GLONASS + k·150 s)
+    eph = gnav.example_for(9, week, start)
+    sym, _lead = gnav.encode_symbols(eph, week, start, 15300)
+    n = len(sym)
+    ch = gnav.GloChannel(prn=9, bits=n,
+                         strings=gnav.find_strings(sym.astype(float), np.arange(n) * 10,
+                                                   np.arange(n) * 1e4))
+    gnav.assemble(ch)
+    return ch
+
+
+def test_almanac_of_a_superframe():
+    assert gnav.channel_from_h(25) == -7 and gnav.channel_from_h(31) == -1
+    assert gnav.channel_from_h(6) == 6
+    ch = _superframe_channel()
+    assert sorted(ch.almanac) == list(range(1, 25))    # frame 5, strings 14/15 not taken
+    assert ch.tau_c == pytest.approx(1e-9, abs=1e-9) and ch.tau_gps == pytest.approx(9e-9,
+                                                                                    abs=1e-9)
+    for slot, a in ch.almanac.items():
+        assert a["channel"] == gnav.SLOT_CHANNEL[slot] and a["health"] == 0
+        e = gnav.example_for(gnav.SLOT_CHANNEL[slot] + 8, 2448, 494460.0, slot)
+        r = gnav.almanac_position(a, e["week"] * 604800 + e["toe"])
+        assert np.linalg.norm(r - np.array([e[q] for q in "xyz"])) < 30e3
+    # stored and evaluated like the other almanacs
+    from gnsslab import almanac as al
+    store = al.AlmanacStore()
+    a = ch.almanac[9]
+    t = a["week"] * 604800 + a["toa"]
+    assert store.add(po.GLO_SLOT_ID + 9, a, t)
+    assert not store.add(po.GLO_SLOT_ID + 9, a, t)          # not newer
+    assert np.allclose(al.position(a, t + 600), gnav.almanac_position(a, t + 600))
+    assert po.sat_label(po.GLO_SLOT_ID + 9) == "R slot 9"
+
+
+def test_search_prediction_by_channel():
+    """Two antipodal satellites share a channel: it is skipped only if both are
+    below the horizon."""
+    from types import SimpleNamespace
+    from gnsslab import almanac as al, live, navigation as nav
+    ch = _superframe_channel()
+    rx = live.LiveReceiver.__new__(live.LiveReceiver)
+    rx.par = live.LiveParams(reference="JN58")
+    rx.solutions, rx.week, rx.channels, rx.fs = [], 2448, {}, 10e6
+    rx.ring = SimpleNamespace(end=0)
+    t0 = 2448 * 604800 + 494460.0
+    rx.source = SimpleNamespace(time_reliable=True, reference_time=t0 + nav.GPS_EPOCH.timestamp()
+                                - po.DEFAULT_LEAP_SECONDS)
+    rx.cache = live.EphemerisCache(None)
+    rx.almanac = al.AlmanacStore()
+    for slot, a in ch.almanac.items():
+        rx.almanac.add(po.GLO_SLOT_ID + slot, a, t0)
+    keep, below, why = rx._predict("glonass", list(glo.PRNS))
+    obs = po.lla_to_ecef(*[po.maidenhead_square("JN58")[k] for k in ("lat", "lon")], 0.0)
+    for prn in glo.PRNS:
+        els = [po.azimuth_elevation(obs, gnav.satellite_position(
+            gnav.example_for(prn, 2448, 494460.0, s), 494460.0))[1]
+            for s, k in gnav.SLOT_CHANNEL.items() if k == glo.channel_of(prn)]
+        if not els or max(els) > 0:                 # no almanac (unused channel): searched
+            assert prn in keep
+        if els and max(els) < -10:
+            assert prn in below
+    assert below and why.startswith("almanac")
+
+
+def test_time_from_any_string_with_the_computer_clock():
+    from types import SimpleNamespace
+    from gnsslab import live, navigation as nav
+    rx = live.LiveReceiver.__new__(live.LiveReceiver)
+    rx.fs, rx.leap_other = 10e6, None
+    week, sow = 2448, 494460.0
+    _d, tod, _n4, _nt = gnav.gps_to_glonass(week, sow, 18)
+    m = int(tod % 30 // 2) + 1
+    t_string = sow - tod % 2.0                        # start of the string m
+    s0 = SimpleNamespace(m=m, period=0, sample=0.0)
+    for clock_error in (-8.0, 0.0, 9.0):              # computer clock a few s off
+        unix = week * 604800 + t_string + rx.TRAVEL_S + clock_error \
+            + nav.GPS_EPOCH.timestamp() - po.DEFAULT_LEAP_SECONDS
+        rx.source = SimpleNamespace(time_reliable=True, reference_time=unix)
+        tm = rx._glonass_clock_mark(SimpleNamespace(strings=[s0]))
+        assert tm["week"] == week and tm["tow_s"] == pytest.approx(t_string, abs=1e-6)
+    rx.source = SimpleNamespace(time_reliable=False, reference_time=0.0)
+    assert rx._glonass_clock_mark(SimpleNamespace(strings=[s0])) is None
+
+
+def test_inter_channel_bias_diagnosis():
+    from types import SimpleNamespace
+    sols = [SimpleNamespace(residuals={po.sat_id("glonass", k + 8): 0.4 * k + 0.1 * (-1) ** k
+                                       for k in (-3, -1, 0, 2, 4)}) for _ in range(5)]
+    z = po.glonass_channel_bias(sols)
+    assert z["channels"]["+4"] == pytest.approx(1.7)
+    assert z["slope_m_per_channel"] == pytest.approx(0.4, abs=0.05)
+    assert po.glonass_channel_bias([SimpleNamespace(residuals={5: 1.0})]) is None

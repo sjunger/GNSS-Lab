@@ -237,6 +237,7 @@ BDS_ID = 400          # satellite id of BeiDou Cn = BDS_ID + n (stage 7)
 B1I_ID = 500          # BeiDou Cn on B1I = B1I_ID + n (stage 7 step 7) – another signal
                       # of the same satellite, therefore its own measurement and bias
 GLO_ID = 600          # GLONASS FDMA channel k = GLO_ID + k + 8 (stage 9)
+GLO_SLOT_ID = 700     # GLONASS orbital slot n (almanac only) = GLO_SLOT_ID + n
 # GNSS whose receiver bias against GPS can be estimated, and the field that holds it
 ISB_SYSTEMS = ("galileo", "beidou", "b1i", "glonass")
 ISB_FIELD = {"galileo": "isb_m", "beidou": "isb_bds_m", "b1i": "isb_b1i_m",
@@ -250,6 +251,8 @@ def sat_id(system: str, prn: int) -> int:
 
 def sat_label(i: int) -> str:
     """Readable name of a satellite id: 'E11', 'G05', 'S121', 'C30' or 'R+03'."""
+    if i > GLO_SLOT_ID:
+        return f"R slot {i - GLO_SLOT_ID}"
     if i > GLO_ID:
         return f"R{i - GLO_ID - 8:+03d}"
     if i > B1I_ID:
@@ -389,6 +392,30 @@ class Channel:
         return float(np.mean(self.f_carrier[i - n:i + n]))
 
 
+def glonass_channel_bias(solutions: Sequence["Solution"]) -> Optional[dict]:
+    """Inter-channel bias of GLONASS (FDMA): the signals pass the receiver's
+    filters at different frequencies, so their group delays differ. Mean
+    residual per frequency channel over all epochs, and a straight line over
+    the channel number k (the HackRF baseband filter is smooth across the
+    band). Only a diagnosis – the filter would take a constant part into its
+    clock and a part into the position; the line needs ≥ 3 channels."""
+    per: Dict[int, List[float]] = {}
+    for l in solutions:
+        for sid, r in l.residuals.items():
+            if is_glonass(sid) and r is not None and math.isfinite(r):
+                per.setdefault(sid - GLO_ID - 8, []).append(float(r))
+    if not per:
+        return None
+    ks = sorted(per)
+    mean = {k: float(np.mean(per[k])) for k in ks}
+    out = {"channels": {f"{k:+d}": round(mean[k], 2) for k in ks}}
+    if len(ks) >= 3:
+        slope, icpt = np.polyfit(ks, [mean[k] for k in ks], 1)
+        out["slope_m_per_channel"] = round(float(slope), 3)
+        out["spread_m"] = round(float(np.std([mean[k] - (slope * k + icpt) for k in ks])), 2)
+    return out
+
+
 def channels_from(tracks: Sequence, nav_channels: Sequence,
                   settle_s: float = 0.5) -> Tuple[List[Channel], List[str]]:
     """Joins tracks with time mark and ephemeris. Returns (channels, notes).
@@ -401,6 +428,8 @@ def channels_from(tracks: Sequence, nav_channels: Sequence,
     nk = {(getattr(k, "system", "gps"), k.prn): k for k in nav_channels}
     ggto = next((k.ggto for k in nav_channels if getattr(k, "ggto", None)), None)
     bgto = next((k.bgto[1] for k in nav_channels if 1 in (getattr(k, "bgto", None) or {})), None)
+    tau_gps = next((k.tau_gps for k in nav_channels if getattr(k, "system", "") == "glonass"
+                    and getattr(k, "tau_gps", None) is not None), None)
     if any(getattr(k, "system", "gps") == "galileo" for k in nav_channels) and ggto is None:
         notes.append("no GPS–Galileo time offset received (word 10) – GGTO set to 0")
     if any(getattr(k, "system", "gps") == "b1i" for k in nav_channels) and bgto is None:
@@ -434,6 +463,8 @@ def channels_from(tracks: Sequence, nav_channels: Sequence,
         elif system == "beidou":                     # time mark already + 14 s
             tow -= bgto_s(bgto, tow)
             period_s = 0.010
+        elif system == "glonass":                    # T_GPS − T_GL = ΔT + τGPS (ICD 4.5):
+            tow += tau_gps or 0.0                    # the fraction τGPS (a few ns)
         elif system == "b1i":                        # D1: time mark already + 14 s; the
             tow -= bgto_s(bgto, tow)                 # offset comes from B1C (A0GPS of D1
                                                      # is "not broadcast temporarily")
@@ -865,6 +896,9 @@ def summary(solutions: Sequence[Solution], reference: Optional[str] = REFERENCE_
         }
     z["solver"] = solutions[-1].kind
     z["smoothed"] = any(l.smoothed for l in solutions)
+    icb = glonass_channel_bias(solutions)
+    if icb:
+        z["glonass_channels"] = icb
     if channels:
         middle = solutions[len(solutions) // 2]
         z["doppler"] = doppler_check(channels, middle)

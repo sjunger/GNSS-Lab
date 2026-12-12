@@ -778,6 +778,17 @@ def _glonass_report(channels, source, args) -> None:
         w = str(k.week) if k.week is not None else "–"
         print(f" {label(k.prn):>5}  {k.bits:7d}  {ms[:34]:34s}  {w:>5}  {t:31s}  {k.note}")
     print("\n  ' = one bit corrected by the Hamming code. Symbols are 10 ms (meander halves).")
+    k5 = next((k for k in channels if k.tau_c is not None), None)
+    if k5 is not None:
+        print(f"  string 5: τc (GLONASS − UTC(SU)) {k5.tau_c * 1e9:+.1f} ns, "
+              f"τGPS (fraction of GPS − GLONASS) {k5.tau_gps * 1e9:+.1f} ns")
+    alm = {}
+    for k in channels:
+        alm.update(k.almanac)
+    if alm:
+        print(f"  almanac (strings 6–15) of {len(alm)} satellites: "
+              + ", ".join(f"slot {n} → {a['channel']:+d}" + ("" if a["health"] == 0 else " (!)")
+                          for n, a in sorted(alm.items())))
     for k in channels:
         e = k.ephemeris
         if not e:
@@ -1236,6 +1247,13 @@ VDOP {z['dop']['vdop']:.1f}  TDOP {z['dop']['tdop']:.1f}
         r = mid.residuals.get(p)
         print(f"  {po.sat_label(p)}  {az:6.0f}°  {el:8.1f}°  "
               + (f"{r:+11.1f}" if r is not None else "   rejected"))
+    icb = z.get("glonass_channels")
+    if icb:
+        line = ", ".join(f"{k}: {v:+.1f} m" for k, v in icb["channels"].items())
+        print(f"\nGLONASS mean residual per frequency channel: {line}")
+        if "slope_m_per_channel" in icb:
+            print(f"  inter-channel bias {icb['slope_m_per_channel']:+.2f} m per channel "
+                  f"(straight line over k, remaining spread {icb['spread_m']:.1f} m)")
     if z.get("doppler"):
         print("\nDoppler check (orbit ↔ carrier):")
         for p, w in sorted(z["doppler"]["satellites"].items()):

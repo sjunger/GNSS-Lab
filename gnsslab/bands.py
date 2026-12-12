@@ -81,10 +81,10 @@ BANDS: Dict[str, Band] = {b.name: b for b in (
         Signal("GLONASS L1OF", 1602e6, 0.511e6, "done", "FDMA k = −7 … +6, 562.5 kHz"),
     ), "gnsslab pos FILE --system glonass"),
     Band("l5", "L5 / E5a / B2a", 1176.45e6, 20e6, 20e6, (
-        Signal("GPS L5", 1176.45e6, 10.23e6, "planned", "I5 data + Q5 pilot, NH codes"),
+        Signal("GPS L5", 1176.45e6, 10.23e6, "done", "stage 10: I5 tracked, CNAV"),
         Signal("Galileo E5a", 1176.45e6, 10.23e6, "planned", "F/NAV"),
         Signal("BeiDou B2a", 1176.45e6, 10.23e6, "planned", "B-CNAV2"),
-    )),
+    ), "gnsslab pos FILE --system l5"),
     Band("e5b", "E5b / B2b / B2I", 1207.14e6, 20e6, 20e6, (
         Signal("Galileo E5b", 1207.14e6, 10.23e6, "planned", "I/NAV"),
         Signal("BeiDou B2b", 1207.14e6, 10.23e6, "planned", "B-CNAV3, PPP-B2b"),

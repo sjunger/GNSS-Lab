@@ -99,10 +99,18 @@ class AcqParams:
         if self.system == "glonass":
             from . import glonass
             return glonass
+        if self.system == "l5":
+            from . import l5
+            return l5
         if self.system != "gps":
             raise ValueError(f"unknown system {self.system!r} "
-                             "(gps, galileo, beidou, b1i, glonass)")
+                             "(gps, galileo, beidou, b1i, glonass, l5)")
         return None
+
+    @property
+    def carrier(self) -> float:
+        """Carrier for the code Doppler and the ppm conversion (L5: 1176.45 MHz)."""
+        return getattr(self._module(), "PPM_REF", F_L1)
 
     @property
     def period_ms(self) -> int:
@@ -220,7 +228,8 @@ def samples_per_ms(fs: float) -> int:
 def correlate(iq: np.ndarray, fs: float, ms: int, dopplers: np.ndarray,
               prns: Sequence[int], code_doppler: bool = True,
               surface_prns: Sequence[int] = (), max_elements: int = 1 << 22,
-              period_ms: int = 1, replicas=None, carrier_offset: float = 0.0):
+              period_ms: int = 1, replicas=None, carrier_offset: float = 0.0,
+              carrier: float = F_L1):
     """Core of the PCPS search.
 
     iq: at least ms·(samples per ms) samples, DC already removed. The signal is
@@ -270,8 +279,8 @@ def correlate(iq: np.ndarray, fs: float, ms: int, dopplers: np.ndarray,
         for di in np.nonzero(r_all == r)[0]:
             Xs = np.roll(X, -q_all[di], axis=1)                       # shift by q bins
             if code_doppler:
-                # code start moves forward by n·f_d/f_L1 samples per block
-                s = m_idx * n * (dopplers[di] - carrier_offset) / F_L1   # [ms] samples
+                # code start moves forward by n·f_d/f_carrier samples per block
+                s = m_idx * n * (dopplers[di] - carrier_offset) / carrier   # [ms] samples
                 Xs = Xs * np.exp(-2j * np.pi * np.outer(s, kk) / n).astype(np.complex64)
             for p0 in range(0, P, pc):
                 p1 = min(P, p0 + pc)
@@ -306,7 +315,7 @@ def correlate_for(iq: np.ndarray, par: "AcqParams", prns: Sequence[int],
     ms = par.ms if ms is None else ms
     if par.system != "glonass":
         return correlate(iq, par.fs, ms, dopplers, prns, par.code_doppler, surface_prns,
-                         period_ms=par.period_ms, replicas=par.replicas())
+                         period_ms=par.period_ms, replicas=par.replicas(), carrier=par.carrier)
     from .glonass import offset
     parts = [correlate(iq, par.fs, ms, dopplers + offset(p), [p], par.code_doppler,
                        [p] if p in surface_prns else (), period_ms=par.period_ms,
@@ -444,7 +453,7 @@ def check_plausibility(res: AcqResult, offset_hz: Optional[float] = None,
         return
     res.offset_hz = offset
     # baseband offset = −ε·f_L1  ->  ε = −offset / f_L1
-    res.offset_ppm = -offset / F_L1 * 1e6
+    res.offset_ppm = -offset / p.carrier * 1e6
     res.offset_reliable = matching is None or len(matching) >= 3
     if matching is None and offset_prior:
         res.notes.append(f"Frequency offset taken over{' from ' + offset_source if offset_source else ''}.")

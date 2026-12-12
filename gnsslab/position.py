@@ -179,6 +179,9 @@ def satellite_position(eph: dict, t: float) -> np.ndarray:
     if eph.get("system") == "glonass":                # stage 9: state vector, PZ-90.02
         from . import gnav
         return gnav.satellite_position(eph, t)
+    if eph.get("system") == "l5":                     # stage 10: CNAV (IS-GPS-705)
+        from . import cnav
+        return cnav.satellite_position(eph, t)
     a = eph["sqrt_a"] ** 2
     tk = nav._time_diff(t, eph["toe"])
     e = eph["e"]
@@ -238,6 +241,7 @@ B1I_ID = 500          # BeiDou Cn on B1I = B1I_ID + n (stage 7 step 7) – anoth
                       # of the same satellite, therefore its own measurement and bias
 GLO_ID = 600          # GLONASS FDMA channel k = GLO_ID + k + 8 (stage 9)
 GLO_SLOT_ID = 700     # GLONASS orbital slot n (almanac only) = GLO_SLOT_ID + n
+L5_ID = 800           # GPS PRN n on L5 = L5_ID + n (stage 10) – own band, own measurement
 # GNSS whose receiver bias against GPS can be estimated, and the field that holds it
 ISB_SYSTEMS = ("galileo", "beidou", "b1i", "glonass")
 ISB_FIELD = {"galileo": "isb_m", "beidou": "isb_bds_m", "b1i": "isb_b1i_m",
@@ -246,11 +250,13 @@ ISB_FIELD = {"galileo": "isb_m", "beidou": "isb_bds_m", "b1i": "isb_b1i_m",
 
 def sat_id(system: str, prn: int) -> int:
     return {"galileo": GAL_ID, "sbas": SBAS_ID, "beidou": BDS_ID,
-            "b1i": B1I_ID, "glonass": GLO_ID}.get(system, 0) + prn
+            "b1i": B1I_ID, "glonass": GLO_ID, "l5": L5_ID}.get(system, 0) + prn
 
 
 def sat_label(i: int) -> str:
     """Readable name of a satellite id: 'E11', 'G05', 'S121', 'C30' or 'R+03'."""
+    if i > L5_ID:
+        return f"G{i - L5_ID:02d} L5"
     if i > GLO_SLOT_ID:
         return f"R slot {i - GLO_SLOT_ID}"
     if i > GLO_ID:
@@ -282,10 +288,16 @@ def is_b1i(i: int) -> bool:
 
 
 def is_glonass(i: int) -> bool:
-    return i > GLO_ID
+    return GLO_ID < i < L5_ID
+
+
+def is_l5(i: int) -> bool:
+    return i > L5_ID
 
 
 def system_of(i: int) -> str:
+    if is_l5(i):
+        return "l5"
     if is_glonass(i):
         return "glonass"
     return ("b1i" if is_b1i(i) else "beidou" if is_beidou(i) else "sbas" if is_sbas(i) else
@@ -301,6 +313,9 @@ def bgto_s(bgto: Optional[dict], tow: float) -> float:
 
 
 def carrier_hz(sat: int) -> float:
+    if is_l5(sat):
+        from .l5 import F_L5
+        return F_L5
     if is_glonass(sat):
         from .glonass import carrier
         return carrier(sat - GLO_ID)
@@ -984,6 +999,9 @@ def signal_time(eph: dict, rx: np.ndarray, t_rx: float, iono: Optional[dict] = N
             if eph.get("system") == "glonass":           # model scaled to the channel
                 from .glonass import carrier
                 k *= (1575.42e6 / carrier(eph["prn"])) ** 2
+            elif eph.get("system") == "l5":
+                from .l5 import F_L5
+                k *= (1575.42e6 / F_L5) ** 2
             travel += k
         t_tx = t_rx - travel
     return t_tx + nav.clock_correction(eph, t_tx), az, el
@@ -994,7 +1012,7 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
                          mask_deg: float = 15.0, max_sats: int = 7, cn0=(38.0, 45.0),
                          seed: int = 1, atmosphere: bool = True,
                          velocity_enu: Sequence[float] = (0.0, 0.0, 0.0),
-                         b1i_sats: int = 0, glonass: bool = False):
+                         b1i_sats: int = 0, glonass: bool = False, l5: bool = False):
     """Signal scenario whose code phases, Dopplers and navigation data match a
     receiver at (lat, lon, height) and the example ephemerides.
 
@@ -1022,6 +1040,10 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
         _, az, el = signal_time(eph, rx, t_start, atmosphere=False)
         if el >= mask_deg:
             candidates.append((el, prn, eph))
+    if l5:                          # stage 10: L5 band only (same satellites, CNAV)
+        from . import cnav
+        candidates = [(el, prn, cnav.example_ephemeris(prn, toe, week))
+                      for el, prn, _ in candidates]
     if glonass:                     # stage 9: GLONASS band only (example slots 1–24)
         from . import gnav
         candidates = []
@@ -1063,6 +1085,15 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
                                   carrier_phase=float(rng.uniform(0, 2 * math.pi)),
                                   nav_tow_s=0.001 * m, nav_week=week, slot=eph["slot"]))
             continue
+        if eph.get("system") == "l5":                  # CNAV placed from the transmit time
+            from . import l5 as l5m
+            f = l5m.F_L5
+            sats.append(SatSignal(prn=prn, system="l5", doppler=h1 * f, doppler_rate=2 * h2 * f,
+                                  code_phase=l5m.F_CHIP * (0.001 * m - c0),
+                                  cn0=float(rng.uniform(*cn0)),
+                                  carrier_phase=float(rng.uniform(0, 2 * math.pi)),
+                                  nav_tow_s=0.001 * m, nav_week=week))
+            continue
         if eph.get("system") == "b1i":                 # D1: the generator places the bits
             from . import b1i as b1                     # from the transmit time itself
             f = b1.F_CARRIER
@@ -1081,4 +1112,7 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
     if glonass:
         from .glonass import F_CENTER
         return Scenario(fs=fs, ppm=ppm, seed=seed, sats=sats, fc=F_CENTER), rx
+    if l5:
+        from .l5 import F_L5
+        return Scenario(fs=fs, ppm=ppm, seed=seed, sats=sats, fc=F_L5), rx
     return Scenario(fs=fs, ppm=ppm, seed=seed, sats=sats), rx

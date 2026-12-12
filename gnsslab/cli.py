@@ -705,8 +705,12 @@ def _d1_report(channels, source, args) -> None:
     from .b1i import is_geo
     if any(is_geo(k.prn) for k in channels):
         from .d2nav import BETA_NOTE
-        print(f"  GEO (C01–C05, C59–C63): {BETA_NOTE}; only the 10 pages of subframe 1 "
-              "(3 s each) are decoded.")
+        from .d2nav import corrections_from
+        print(f"  GEO (C01–C05, C59–C63): {BETA_NOTE}; frame 3 s, subframe 1 in 10 pages "
+              "(own orbit), subframes 2–5 corrections and ionosphere grid.")
+        d2 = corrections_from(channels)
+        if d2 is not None:
+            print("  " + d2.summary())
     for k in channels:
         e = k.ephemeris
         if not e:
@@ -1012,6 +1016,11 @@ def cmd_pos(args):
     corr = po.Corrections(ionosphere=not args.no_iono, troposphere=not args.no_tropo,
                           iono_params=iono, isb=args.isb, bdgim=bdgim, b1i_iono=b1i_iono,
                           nequick=neq)
+    if not getattr(args, "no_d2", False):
+        from .d2nav import corrections_from
+        corr.bds_d2 = corrections_from(navc)
+        if corr.bds_d2 is not None:
+            notes.append(corr.bds_d2.summary() + " – applied (--no-d2 to switch off)")
     if getattr(args, "sbas", False):
         corr, extra, more = _sbas_corrections(args, corr, tracks, chans)
         chans, notes = chans + extra, notes + more
@@ -1321,7 +1330,7 @@ def cmd_live(args):
                          spaceweather=not args.no_spaceweather,
                          spaceweather_dir=args.spaceweather_dir,
                          estimator=_estimator_params(args, _centre_offset(args)),
-                         systems=systems,
+                         systems=systems, d2=not args.no_d2,
                          offset_prior=None if args.no_stored_drift else (_drift_start() or None),
                          osnma=not args.no_osnma, osnma_dir=args.osnma_dir,
                          predict=not args.no_predict,
@@ -1984,6 +1993,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--wide", action="store_true",
                    help="wideband mode: 20 MS/s at 1568.259 MHz (HackRF or a wideband "
                         "recording with --file), split live into L1 and B1I – adds BeiDou B1I")
+    p.add_argument("--no-d2", action="store_true",
+                   help="wideband: do not apply the BeiDou D2 corrections of the GEOs (beta)")
     p.add_argument("--cache", metavar="JSON",
                    help="ephemeris cache (default: cache folder; off for replay)")
     p.add_argument("--no-cache", action="store_true", help="do not use the cache")
@@ -2143,6 +2154,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--klobuchar", action="store_true",
                    help="BeiDou and Galileo with the GPS ionosphere model (Klobuchar) "
                         "instead of BDGIM and NeQuick G")
+    p.add_argument("--no-d2", action="store_true",
+                   help="do not apply the BeiDou D2 corrections of the GEOs (beta): Δt for "
+                        "the B1I satellites and the ionosphere grid over China")
     _common_input(p)
     p.add_argument("--tracks", metavar="NPZ",
                    help="saved tracks from 'gnsslab track --npz' (otherwise tracking runs)")

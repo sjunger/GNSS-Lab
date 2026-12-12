@@ -1953,7 +1953,8 @@ class LiveTab(QtWidgets.QWidget):
                                 "between L1 and B1I, the signal is split live into both bands. "
                                 "Replay: a wideband recording (20 MS/s, 'gnsslab record "
                                 "--wide'). Needs more computing time. GEO satellites (C01–C05, "
-                                "C59–C63, D2 message): beta, untested with real signals.")
+                                "C59–C63, D2 message with corrections and ionosphere grid over China): "
+                                "beta, untested with real signals.")
         head.addWidget(self.wide_on)
         self._narrow = None                    # sample rate and centre before the checkbox
         self.wide_on.toggled.connect(self._wide_toggled)

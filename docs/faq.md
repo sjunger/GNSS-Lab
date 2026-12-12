@@ -158,12 +158,16 @@ recordings short, and process clean sections with `--skip` and
 ### Are the BeiDou GEO satellites (C01–C05, C59–C63) decoded on B1I?
 
 Yes, as a **beta** feature, untested with real signals. They broadcast the D2
-message: 500 bit/s, 2 ms bits, no Neumann-Hoffman code, mostly correction
-data for the regional service. GNSS-Lab decodes only the basic navigation
-data (subframe 1, 10 pages, 30 s for a complete set). From Central Europe
-only C05 stands a little above the horizon (about 14°), so the decoder could
-only be checked with synthetic signals – see docs/stage7_beidou.md. In Asia
-and the Pacific the GEOs stand high; reports from there are welcome.
+message: 500 bit/s, 2 ms bits, no Neumann-Hoffman code. GNSS-Lab decodes
+their own orbit and clock (subframe 1, 30 s for a complete set) and the
+regional service: the equivalent clock corrections Δt with UDRE/RURA for
+the BeiDou satellites (added to the B1I pseudoranges) and the ionospheric
+grid over 70–145° E, 7.5–55° N (used for all signals whose pierce point lies
+in it). `--no-d2` switches the corrections off. From Central Europe only C05
+stands a little above the horizon (about 14°), so the decoder could only be
+checked against the ICD and with synthetic signals – see
+docs/stage7_beidou.md. In Asia and the Pacific the GEOs stand high; reports
+from there are welcome.
 
 ### Why does BeiDou time need "+14 s"?
 

@@ -173,8 +173,11 @@ def test_d2_encode_decode_pages():
     bits = d2nav.encode_bits(eph, 345606, 1500 * 10)     # starts with page 3
     subs = d2nav.find_subframes((1 - 2 * bits).astype(float), np.arange(len(bits)),
                                 np.arange(len(bits), dtype=float))
-    assert [int(s.fields["pnum"]) for s in subs] == [3, 4, 5, 6, 7, 8, 9, 10, 1, 2]
-    assert all(s.fixed == 0 and s.fra_id == 1 for s in subs)
+    assert [s.fra_id for s in subs] == [1, 2, 3, 4, 5] * 10
+    assert len({s.sow for s in subs[:5]}) == 1           # SOW: start of the frame
+    sf1 = [s for s in subs if s.fra_id == 1]
+    assert [int(s.fields["pnum"]) for s in sf1] == [3, 4, 5, 6, 7, 8, 9, 10, 1, 2]
+    assert all(s.fixed == 0 for s in subs)
     ch = d1nav.D1Channel(prn=3, subframes=subs)
     d2nav.assemble(ch)
     e = ch.ephemeris
@@ -186,7 +189,7 @@ def test_d2_encode_decode_pages():
     assert ch.iono["alpha0"] == pytest.approx(d1nav.EXAMPLE_IONO["alpha0"], abs=2 ** -30)
     assert "beta" in ch.note
     # nine pages are not enough
-    part = d1nav.D1Channel(prn=3, subframes=subs[:9])
+    part = d1nav.D1Channel(prn=3, subframes=subs[:45])
     d2nav.assemble(part)
     assert part.ephemeris is None and "30 s" in part.note
 
@@ -239,3 +242,81 @@ def test_d2_geo_tracking_and_decoding(tmp_path):
     # transmit time of that code start (generator: code periods since nav_tow_s) = time mark
     assert tm["tow_s"] - tow == pytest.approx(round(chips / 2046) * 1e-3, abs=1e-6)
     assert isinstance(B1IGeoTracker.SYNC_PERIOD, int) and B1IGeoTracker.SYNC_PERIOD == 2
+
+
+def test_d2_grid_numbering_follows_the_icd():
+    from gnsslab import d2nav
+    assert d2nav.igp_position(1) == (10.0, 70.0) and d2nav.igp_position(160) == (55.0, 145.0)
+    assert d2nav.igp_position(161) == (7.5, 70.0) and d2nav.igp_position(320) == (52.5, 145.0)
+    assert d2nav.ion_page_igps(13) == [157, 158, 159, 160]
+    assert d2nav.ion_page_igps(73) == [317, 318, 319, 320]
+    assert d2nav.ion_page_igps(14) == [] and len(d2nav.ion_page_igps(61)) == 13
+    lats = sorted({la for la, _ in d2nav.IGP_AT})
+    assert lats == [7.5 + 2.5 * k for k in range(20)]           # 5° × 2.5° cells
+
+
+def _d2_corrections(corr, frames=120):
+    from gnsslab import d2nav
+    eph = d2nav.example_ephemeris(3, 352800.0, 1092)
+    bits = d2nav.encode_bits(eph, 345600, 1500 * frames, corr=corr)
+    subs = d2nav.find_subframes((1 - 2 * bits).astype(float), np.arange(len(bits)),
+                                np.arange(len(bits), dtype=float))
+    ch = d1nav.D1Channel(prn=3, subframes=subs)
+    d2nav.assemble(ch)
+    return ch, d2nav.corrections_from([ch])
+
+
+def test_d2_differential_corrections_and_integrity():
+    corr = {"dt": {6: 1.3, 8: -2.5, 11: 0.4, 14: 2.2, 33: 3.1},
+            "rurai": {6: 4, 14: 15}, "udrei": {8: 5, 11: 14}}
+    ch, c = _d2_corrections(corr, frames=8)
+    assert "corrections for 5 satellites" in ch.note
+    t = 345600 + 14 + 8 * 3
+    d = c.for_sat(6, t)
+    assert d["dt_m"] == pytest.approx(1.3) and d["rura_m"] == 2.25 and d["udre_m"] == 3.0
+    assert c.for_sat(8, t)["udre_m"] == 5.0
+    assert c.for_sat(33, t)["dt_m"] == pytest.approx(3.1)        # expanded (subframe 4)
+    assert c.for_sat(11, t) is None                              # UDREI 14: not monitored
+    assert c.for_sat(14, t) is None                              # RURAI 15: > 300 m
+    assert c.for_sat(7, t) is None                               # no BDID
+    assert c.for_sat(6, t + 120) is None                         # too old
+    assert c.for_sat(6, 345600 + 14 - 10) is None                # not yet received
+
+
+def test_d2_ionosphere_grid():
+    from gnsslab import d2nav
+    grid = {i: (2.0 + 0.125 * (i % 40), 4) for i in range(1, 321)}
+    grid[d2nav.IGP_AT[(32.5, 115.0)]] = (63.875, 15)               # not available
+    ch, c = _d2_corrections({"grid": grid})
+    assert "320 grid points" in ch.note
+    t = 345600 + 14 + 360
+    lat, lon, az, el = 30.0, 112.0, 30.0, 70.0
+    plat, plon, fpp = d2nav.pierce_point_375(lat, lon, az, el)
+    la1, lo1 = 7.5 + np.floor((plat - 7.5) / 2.5) * 2.5, 70 + np.floor((plon - 70) / 5) * 5
+    xp, yp = (plon - lo1) / 5, (plat - la1) / 2.5
+    pts = [((la1, lo1), (1 - xp) * (1 - yp)), ((la1, lo1 + 5), xp * (1 - yp)),
+           ((la1 + 2.5, lo1 + 5), xp * yp), ((la1 + 2.5, lo1), (1 - xp) * yp)]
+    ok = [(grid[d2nav.IGP_AT[p]][0], w) for p, w in pts if grid[d2nav.IGP_AT[p]][0] < 63.75]
+    want = fpp * sum(v * w for v, w in ok) / sum(w for _, w in ok)
+    got = c.iono(lat, lon, az, el, t)
+    assert got[0] == pytest.approx(want, rel=1e-9)
+    assert c.iono(48.0, 10.0, 0.0, 60.0, t) is None              # outside the grid
+
+
+def test_d2_corrections_in_the_measurement_model():
+    from gnsslab import d2nav
+    ch, c = _d2_corrections({"dt": {13: 1.7}, "grid": {i: (3.0, 4) for i in range(1, 321)}},
+                            frames=75)                   # grid pages 1–13 and 61–73
+    tsv = 345600 + 14 + 225
+    eph = d1nav.position_ephemeris(d1nav.example_ephemeris(13, 345600.0, 1092), 13)
+    x = po.lla_to_ecef(30.0, 112.0, 50.0)
+    lla = (30.0, 112.0, 50.0)
+    from gnsslab import navigation as nv
+    m0 = po.sat_model(eph, tsv, x, po.Corrections(ionosphere=False), nv.EXAMPLE_IONO_UTC, lla)
+    m1 = po.sat_model(eph, tsv, x, po.Corrections(bds_d2=c), nv.EXAMPLE_IONO_UTC, lla)
+    _, _, fpp = d2nav.pierce_point_375(*lla[:2], m1.az, m1.el)
+    # grid delay on B1I (no frequency scaling) and Δt: corrected = measured + Δt
+    assert m1.model - m0.model == pytest.approx(3.0 * fpp - 1.7, abs=1e-6)
+    m2 = po.sat_model(eph, tsv, x, po.Corrections(ionosphere=False, bds_d2=c),
+                      nv.EXAMPLE_IONO_UTC, lla)
+    assert m2.model - m0.model == pytest.approx(-1.7, abs=1e-9)

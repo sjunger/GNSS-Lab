@@ -211,8 +211,12 @@ class D1Channel:
     system: str = "b1i"
 
     def time_mark(self) -> Optional[dict]:
-        """Code period ↔ transmit time as GPS second of week (start of a subframe)."""
+        """Code period ↔ transmit time as GPS second of week (start of a subframe;
+        D2: the SOW belongs to subframe 1 of each frame)."""
+        geo = b1i.is_geo(self.prn)
         for s in self.subframes:
+            if geo and s.fra_id != 1:
+                continue
             return {"sample": s.sample, "tow_s": (s.sow + BDT_GPS_S) % 604800.0,
                     "period": s.period}
         return None

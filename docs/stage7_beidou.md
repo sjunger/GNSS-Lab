@@ -318,24 +318,44 @@ rotation by −5° of the ICD.
 (gnsslab/d2nav.py). The GEO satellites (C01–C05, C59–C63) send D2:
 500 bit/s, one bit per 2 code periods, no NH code. Subframes have the same
 300-bit word structure, preamble and BCH coding as D1 but last 0.6 s; a frame
-of five subframes lasts 3 s. Only subframe 1 is decoded: its 10 pages
-(Pnum1, one per frame) carry health, AODC/AODE, week, clock, TGD1/2, the
-Klobuchar α/β (page 2) and the ephemeris; long fields are split over two
-pages. A complete set therefore takes 30 s; the pages may come in any order
-of the cycle (3…10, 1, 2). Subframes 2–4 (integrity and differential
-corrections for the service area) and subframe 5 are not evaluated.
+of five subframes lasts 3 s, a superframe of 120 frames 6 min. The SOW of all
+five subframes refers to the first preamble bit of subframe 1 (ICD 5.3.3.1),
+so only subframe 1 gives the time mark. The bit allocation follows the ICD
+figures 5-14 to 5-18; all field positions were checked against them.
+
+| Subframe | Pages | Content | Used for |
+|---|---|---|---|
+| 1 | 1–10 (Pnum1), one per frame | health, AODC/AODE, week, clock, TGD1/2, Klobuchar α/β, ephemeris (long fields split over two pages; only the 150 MSBs carry data) | orbit and clock of the GEO; complete after 30 s, pages in any order of the cycle |
+| 2–4 | 1–6 (Pnum2 in subframe 2), 18-s cycle | SatH2, BDID1–63 (which satellites have corrections), UDREI (every 3 s), RURAI and the equivalent clock correction Δt (13 bits, 0.1 m, every 18 s); values in ascending order of the SV ID, subframe 4 with the expanded set when BDEpID = 11 | Δt added to the B1I pseudoranges |
+| 5 | 1–13, 61–73 | ionospheric grid: 320 points of 5° × 2.5° over 70–145° E, 7.5–55° N; vertical delay dτ on B1I (0.125 m) and GIVEI | ionosphere of all signals where the pierce point lies in the grid |
+| 5 | 37–60, 95–100, 102 | almanac, UTC parameters | UTC (leap seconds) |
+
+**Differential corrections.** For each B1I satellite the newest Δt received
+up to the epoch (at most 60 s old) is added to its pseudorange, as the ICD
+prescribes ("adding Δt to the observed pseudorange"). Not applied: Δt =
+−4096 (not available), UDREI 14/15 (not monitored / not available), RURAI 15
+(> 300 m) and frames whose SatH2 marks the corrections as bad. Δt refers to
+the B1I signal only; B1C, GPS and Galileo are not changed by it.
+
+**Ionospheric grid.** The pierce point is taken at 375 km (ICD 5.3.3.9.1).
+The vertical delay is the weighted bilinear interpolation of ICD 5.3.3.9.3
+over the four surrounding grid points; points marked "not monitored"
+(63.750 m) or "not available" (63.875 m) or older than 15 min get weight
+zero, and at least three must remain. The slant delay (× obliquity factor)
+is scaled from 1561.098 MHz to the carrier of each signal. Order of the
+models: EGNOS grid, then the D2 grid, then BDGIM / NeQuick G / Klobuchar.
 
 | | Status |
 |---|---|
 | Tracking (`B1IGeoTracker`) | bit start among 2 code periods (sign changes fall only on the bit start), PLL coherent over one bit (2 ms) |
-| Page layout | from the D2 figures of the ICD as used in common open-source receivers; **not compared with a real D2 transmission** |
-| Time mark | assumes that the SOW of a subframe-1 page is the start of its frame |
-| Tested with | the encoder in `d2nav.py` and a synthetic 36-s GEO signal (C03, 45 dB-Hz): all 10 pages without bit errors, ephemeris exact to the last bit, time mark on the code start (`tests/test_b1i.py`) |
+| Bit allocation | checked field by field against BDS-SIS-ICD-B1I-3.0 figures 5-14 to 5-18 and tables 5-24 to 5-28 |
+| Tested with | the encoder in `d2nav.py` (all five subframes, 120 frames: no bit errors, ephemeris exact to the last bit, Δt/UDREI/RURAI per satellite, 320 grid points); a synthetic 36-s GEO signal (C03, 45 dB-Hz) through acquisition, tracking and decoding with the time mark on the code start; the effect on the measurement model (`tests/test_b1i.py`) |
 | Not tested | real GEO signals – from Central Europe none is received (C05 at about 14° at most; none was found in the wideband recording of 11 December 2026) |
 
-CLI (`gnsslab nav --system b1i`), live log and GUI tooltip mark GEO results
-as "beta – untested". Reports from users in Asia and the Pacific, where the
-GEOs stand high, are welcome.
+CLI (`gnsslab nav --system b1i`, `gnsslab pos`), the live log and the GUI
+tooltip mark D2 results as "beta". `gnsslab pos --no-d2` and
+`gnsslab live --wide --no-d2` switch the corrections off. Reports from users
+in Asia and the Pacific, where the GEOs stand high, are welcome.
 
 **Position.** B1I satellites get their own ids (500 + PRN, shown as
 "C30i"). B1I is another signal than B1C, so the solution estimates a
@@ -559,8 +579,9 @@ like the band files (tests `tests/test_live_wide.py`).
 
 ## Open
 
-- D2 (GEO satellites on B1I) is decoded as a **beta** feature, tested only
-  with synthetic signals (see above): the page layout and the time-mark
-  assumption need a real GEO recording from Asia or the Pacific.
+- D2 (GEO satellites on B1I, with the differential corrections and the
+  ionospheric grid over China) is a **beta** feature, tested only with
+  synthetic signals (see above); it needs a real GEO recording from Asia or
+  the Pacific.
 - The map comparison with CODE's final map (about two weeks later) instead
   of the rapid one.

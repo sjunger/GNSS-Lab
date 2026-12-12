@@ -495,6 +495,7 @@ class Corrections:
     nequick: Optional[dict] = None            # Galileo ai0, ai1, ai2 for NeQuick G
     sbas: Optional[object] = None             # stage 6D: sbas.Corrections (state) or None
     sbas_messages: Optional[list] = None      # stage 6D: decoded SBAS messages (with sample)
+    bds_d2: Optional[object] = None           # d2nav.D2Corrections (BeiDou GEO, beta) or None
 
 
 @dataclass
@@ -531,6 +532,10 @@ def sat_model(eph: dict, tsv: float, x: np.ndarray, corr: "Corrections", iono: d
     sat = satellite_position(eph, t_tx)
     if sb is not None:
         sat = sat + np.asarray(sb["dpos"])
+    if corr.bds_d2 is not None and eph.get("system") == "b1i":
+        d2 = corr.bds_d2.for_sat(eph.get("prn"), tsv)     # BeiDou D2 Δt (beta)
+        if d2 is not None:
+            fast += d2["dt_m"]                  # corrected pseudorange = measured + Δt
     travel = np.linalg.norm(sat - x) / C if lla is not None else 0.075
     if corr.sagnac:
         sat = sagnac(sat, travel)
@@ -547,8 +552,13 @@ def sat_model(eph: dict, tsv: float, x: np.ndarray, corr: "Corrections", iono: d
                 g = corr.sbas.iono(lla[0], lla[1], az, el, tsv)
             system = eph.get("system")
             f_sig = carrier_hz(sat_id(system or "gps", 1))
+            g2 = None
+            if g is None and corr.bds_d2 is not None:     # BeiDou D2 grid (beta, on B1I)
+                g2 = corr.bds_d2.iono(lla[0], lla[1], az, el, tsv)
             if g is not None:
                 delay += g[0] * (1575.42e6 / f_sig) ** 2
+            elif g2 is not None:
+                delay += g2[0] * (1561.098e6 / f_sig) ** 2
             elif corr.bdgim and system in ("beidou", "b1i"):
                 # BeiDou: its own model (BDGIM), scaled to the carrier of the signal
                 from .bdgim import delay as bdgim_delay, mjd_from_gps

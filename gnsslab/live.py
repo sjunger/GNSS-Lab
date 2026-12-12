@@ -64,6 +64,7 @@ from . import beidou as bds
 from . import galileo as gal
 from . import b1i as b1i_mod
 from . import d1nav
+from . import d2nav
 from .b1itracking import B1ITracker
 
 C = po.C
@@ -813,6 +814,7 @@ class LiveParams:
     track: TrackParams = field(default_factory=lambda: TrackParams(loss_duration=4.0))
     systems: Sequence[str] = ("gps",)  # "gps", "galileo" (6B), "beidou" (7) – searched in turn
     isb: str = "auto"                  # GPS–Galileo receiver bias (see position.Corrections)
+    d2: bool = True                    # apply the BeiDou D2 corrections of the GEOs (beta)
     # stored clock drift of an earlier fix as start value of the frequency offset
     # before the first position: {"offset_hz": …, "offset_source": …} (GUI settings)
     offset_prior: Optional[dict] = None
@@ -970,6 +972,8 @@ class LiveReceiver:
         self.bdgim: Optional[dict] = None   # BeiDou ionosphere (B-CNAV1 page 1)
         self.nequick: Optional[dict] = None  # Galileo ai0–ai2 for NeQuick G (I/NAV word 5)
         self.b1i_iono: Optional[dict] = None  # BeiDou Klobuchar of D1 (if no BDGIM)
+        self.d2 = d2nav.D2Corrections()        # BeiDou GEO corrections (beta)
+        self._d2_counts = (0, 0)
         self.leap_other: Optional[int] = None   # GPS − UTC from Galileo or BeiDou
         self.almanac = alm_mod.AlmanacStore(self.cache.almanacs if self.par.cache else None)
         self._almanac_new = 0
@@ -1768,11 +1772,19 @@ class LiveReceiver:
             if k not in lc.d1:
                 lc.d1[k] = d1nav.D1Subframe(sf.bit, k, sf.sample, sf.inverted, sf.fra_id,
                                             sf.sow, sf.fixed, sf.fields)
-        for key in sorted(lc.d1)[:-25]:                       # 150 s
+        geo = b1i_mod.is_geo(lc.tracker.prn)
+        for key in sorted(lc.d1)[:-(60 if geo else 25)]:     # D1 150 s, D2 36 s
             del lc.d1[key]
         acc = d1nav.D1Channel(prn=lc.tracker.prn,
                               subframes=[lc.d1[k] for k in sorted(lc.d1)])
         d1nav._assemble(acc)
+        if geo:                                               # D2: corrections (beta)
+            self.d2.add(acc.subframes, lc.tracker.prn)
+            n = self.d2.counts()
+            if n != self._d2_counts and self._d2_counts == (0, 0):
+                self.report(self.d2.summary() + " – applied" if self.par.d2 else
+                            self.d2.summary() + " – not applied (switched off)")
+            self._d2_counts = n
         if acc.iono and self.b1i_iono is None:
             self.b1i_iono = acc.iono
         if acc.utc and acc.utc.get("dt_ls") is not None and self.leap_other is None:
@@ -1966,6 +1978,8 @@ class LiveReceiver:
                               troposphere=self.par.troposphere, iono_params=self.iono,
                               isb=self.par.isb, bdgim=self.bdgim, nequick=self.nequick,
                               b1i_iono=None if self.bdgim else self.b1i_iono)
+        if self.par.d2 and any(self._d2_counts):
+            corr.bds_d2 = self.d2
         if self.sbas is not None:
             self.sbas.feed(self._gps_time_of)
             corr.sbas = self.sbas.corr

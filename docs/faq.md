@@ -169,6 +169,16 @@ checked against the ICD and with synthetic signals – see
 docs/stage7_beidou.md. In Asia and the Pacific the GEOs stand high; reports
 from there are welcome.
 
+### Why does GLONASS need its own recording?
+
+GLONASS L1 lies at 1598–1606 MHz, more than 20 MHz above GPS L1 – beyond the
+bandwidth of one HackRF. GNSS-Lab records it on its own (`gnsslab record
+--glonass`: 10 MS/s at 1601.71875 MHz) and computes a GLONASS-only position.
+Both at once would need a second HackRF with a shared clock. GLONASS also
+works differently: one code for all satellites, each on its own frequency
+(FDMA), and the orbit is broadcast as position and velocity that the
+receiver integrates – see docs/stage9_glonass.md.
+
 ### Why does BeiDou time need "+14 s"?
 
 BeiDou time (BDT) started on 1 January 2006 and, like GPS time, has no leap
@@ -180,7 +190,8 @@ BDT = GPS time − 14 s (plus a few nanoseconds, broadcast as BGTO on B1C).
 The signals travel through different filters, cables and – in the HackRF –
 slightly different group delays; in addition the system times are offset
 by a few nanoseconds. GNSS-Lab therefore estimates one bias each for
-Galileo, BeiDou B1C and BeiDou B1I against GPS (a few metres up to ±10 m are
+Galileo, BeiDou B1C and BeiDou B1I against GPS (and would for GLONASS in a
+mixed solution) (a few metres up to ±10 m are
 normal). B1I and B1C are different signals of the same satellites and have
 different biases.
 

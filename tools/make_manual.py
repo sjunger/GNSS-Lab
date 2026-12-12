@@ -95,7 +95,7 @@ def content(shots: str) -> str:
 <h1 align="center" style="font-size: 30pt;">GNSS-Lab</h1>
 <p align="center" style="font-size: 15pt; color: {BLUE};">User manual</p>
 <p align="center">GNSS software receiver for HackRF One IQ data<br>
-GPS L1 C/A · Galileo E1 · BeiDou B1C/B1I · live operation · jamming and spoofing guard · OSNMA</p>
+GPS L1 C/A · Galileo E1 · BeiDou B1C/B1I · GLONASS L1OF · live operation · jamming and spoofing guard · OSNMA</p>
 <p align="center" class="small">Version {__version__} · {today}</p>
 <p>&nbsp;</p>
 """)
@@ -151,6 +151,8 @@ Source code: <a href="https://github.com/sjunger/GNSS-Lab">https://github.com/sj
               "wideband recording", c("--system beidou|all") + ", " + c("--b1i")],
         ["8", "Space weather as context and for weighting; own ionosphere measurements",
               c("spaceweather") + ", " + c("iono")],
+        ["9", "GLONASS L1OF on its own band: GLONASS-only position, also live",
+              c("record --glonass") + ", " + c("--system glonass")],
     ], [10, 60, 30]))
 
     # ---------------------------------------------------------------- 2
@@ -274,12 +276,13 @@ gnsslab live --system both                      # live with the HackRF"""))
       "command; " + c("gnsslab COMMAND --help") + " lists all of them. Common to the "
       "processing commands: " + c("--fs") + " (sample rate, default 4e6), " + c("--format") +
       " (int8 for the HackRF, uint8, int16, float32), " + c("--fc") + " (centre "
-      "frequency, default 1575.42 MHz), " + c("--system gps|galileo|beidou|both|all") +
-      " (both = GPS + Galileo, all = GPS + Galileo + BeiDou).</p>")
+      "frequency, default 1575.42 MHz), " + c("--system gps|galileo|beidou|both|all|glonass") +
+      " (both = GPS + Galileo, all = GPS + Galileo + BeiDou, glonass = a GLONASS band "
+      "file; its sample rate is read from the file's description).</p>")
     cmds = [
         ("record FILE", "record with the HackRF (receive only)",
          "--duration, --lna, --vga, --amp, --no-antenna-power, --bandwidth, --wide, "
-         "--overwrite"),
+         "--glonass, --overwrite"),
         ("spaceweather [fetch|status|import]", "stage 8: space weather (Kp, solar wind, X-rays)",
          "--time UTC, --recording FILE, --dir, --json"),
         ("iono FILE", "stage 8: measure the ionosphere: S4, ΔTEC/ROTI, B1C/B1I pair",
@@ -386,6 +389,14 @@ gnsslab guard spoof.bin --fs 2M"""))
       + c("gnsslab pos FILE_l1.bin --system all --b1i FILE_b1i.bin") + " then adds the B1I "
       "satellites (shown as C30i) with a third receiver bias, GPS–B1I. B1I works on files; "
       "the live mode stays at 4 MS/s.</p>")
+    a("<p><b>GLONASS L1OF.</b> GLONASS sends on 14 frequency channels between 1598 and "
+      "1606 MHz, outside both bands above. " + c("gnsslab record FILE --glonass") +
+      " records 10 MS/s at 1601.71875 MHz with a 9 MHz filter (20 MB/s); "
+      + c("gnsslab pos FILE --system glonass") + " computes a GLONASS-only position, "
+      + c("gnsslab live --system glonass") + " does the same live (in tab 6: system "
+      "<i>GLONASS (own band)</i>). Satellites are named after their frequency channel, "
+      "R-07 … R+06. Built and tested with synthetic signals; GPS and GLONASS at the same "
+      "time would need a second HackRF.</p>")
     a("<p><b>Search prediction.</b> Live, the receiver keeps the almanacs of all three "
       "systems in the ephemeris cache and searches only satellites above the horizon "
       "(every fourth search checks all PRNs; " + c("--no-predict") + " switches it off).</p>")
@@ -511,6 +522,7 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
         [c("stage7_beidou.md"), "BeiDou B1C, B-CNAV1, B1I, D1, wideband recording"],
         [c("sbas_message_types.md"), "SBAS message types: fields, EGNOS values"],
         [c("stage8_spaceweather.md"), "space weather: Kp, solar wind, flares"],
+        [c("stage9_glonass.md"), "GLONASS L1OF: FDMA, strings, orbit integration"],
         [c("faq.md"), "FAQ: weather, ionosphere, reception set-up, accuracy"],
         [c("references.md"), "references: standards, literature, software"],
     ], [35, 65]))

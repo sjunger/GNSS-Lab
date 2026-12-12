@@ -53,6 +53,9 @@ LAMBDA = C / F_L1                     # L1 wavelength ≈ 0.19 m
 def _lam(eph_or_sat) -> float:
     """Wavelength of the signal: B1I 0.192 m, all others L1 (0.190 m)."""
     if isinstance(eph_or_sat, dict):
+        if eph_or_sat.get("system") == "glonass":              # FDMA: per channel
+            from .glonass import carrier
+            return C / carrier(eph_or_sat["prn"])
         return C / 1561.098e6 if eph_or_sat.get("system") == "b1i" else LAMBDA
     return C / po.carrier_hz(eph_or_sat)
 
@@ -134,6 +137,8 @@ def clock_drift(eph: dict, t: float) -> float:
     """Rate of the satellite clock correction [s/s] (a_f1 + 2·a_f2·(t − t_oc))."""
     if eph.get("system") == "sbas":
         return min(eph["navs"], key=lambda n: abs(t - n["t0"]))["af1"]
+    if eph.get("system") == "glonass":                # −τn + γn·(t − tb)
+        return eph["gamma"]
     return eph["af1"] + 2 * eph["af2"] * nav._time_diff(t, eph["toc"])
 
 

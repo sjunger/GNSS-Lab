@@ -58,6 +58,7 @@ class SatSignal:
     seed: Optional[int] = None     # for random navigation bits
     start_s: float = 0.0           # signal only from this time on [s] (e.g. spoofer)
     end_s: Optional[float] = None  # signal only until this time [s]
+    slot: Optional[int] = None     # GLONASS: orbital slot 1–24 (prn = channel k + 8)
     system: str = "gps"            # "gps" (C/A) or "galileo" (E1-B/C, BOC(1,1), stage 6B);
                                    # Galileo: code_phase in chips of the 4092-chip code,
                                    # E1-B symbols (250/s): I/NAV from nav_tow_s (second
@@ -100,7 +101,7 @@ class Scenario:
     def measured_doppler(self, sat: SatSignal) -> float:
         """Frequency at which the satellite appears in baseband [Hz]."""
         eps = self.ppm * 1e-6
-        return (sat.doppler + carrier_of(sat.system) - self.fc - eps * self.fc) / (1 + eps)
+        return (sat.doppler + carrier_of(sat.system, sat.prn) - self.fc - eps * self.fc) / (1 + eps)
 
     def offset_hz(self) -> float:
         """Common frequency offset caused by the crystal [Hz]."""
@@ -108,7 +109,10 @@ class Scenario:
         return -eps * self.fc / (1 + eps)
 
 
-def carrier_of(system: str) -> float:
+def carrier_of(system: str, prn: int = 0) -> float:
+    if system == "glonass":                       # FDMA: prn = channel id k + 8
+        from .glonass import carrier
+        return carrier(prn)
     if system == "b1i":
         from .b1i import F_CARRIER
         return F_CARRIER
@@ -116,6 +120,9 @@ def carrier_of(system: str) -> float:
 
 
 def chip_rate_of(system: str) -> float:
+    if system == "glonass":
+        from .glonass import F_CHIP as F_GLO_CHIP
+        return F_GLO_CHIP
     if system == "b1i":
         from .b1i import F_CHIP as F_B1I_CHIP
         return F_B1I_CHIP
@@ -182,6 +189,21 @@ class Generator:
                 self.bits.append(b)
                 self.frame_lead.append(lead)
                 continue
+            if s.system == "glonass":                     # 10-ms symbols (stage 9)
+                from . import gnav
+                n_sym = int(np.ceil(duration * 100 * 1.01)) + 3
+                if s.nav_bits is not None:
+                    b = np.asarray(s.nav_bits, dtype=np.float32)
+                elif s.nav_tow_s is not None:
+                    eph = gnav.example_for(s.prn, s.nav_week, s.nav_tow_s, s.slot)
+                    b, lead = gnav.encode_symbols(eph, s.nav_week, s.nav_tow_s, n_sym)
+                else:
+                    r = np.random.default_rng(None if sz.seed is None else sz.seed * 100 + s.prn)
+                    b = np.repeat(r.choice(np.array([-1.0, 1.0], dtype=np.float32),
+                                           n_sym // 2 + 2), 2) * np.tile([1.0, -1.0], n_sym // 2 + 2)
+                self.bits.append(b)
+                self.frame_lead.append(lead)
+                continue
             if s.system == "beidou":
                 from . import bcnav1
                 r = np.random.default_rng(s.seed if s.seed is not None else
@@ -245,8 +267,12 @@ class Generator:
             elif s.system == "b1i":
                 from .b1i import b1i_code
                 self.codes.append(b1i_code(s.prn))
+            elif s.system == "glonass":
+                from .glonass import code as glo_code
+                self.codes.append(glo_code())
             else:
-                raise ValueError(f"unknown system {s.system!r} (gps, galileo, beidou, b1i)")
+                raise ValueError(f"unknown system {s.system!r} "
+                                 "(gps, galileo, beidou, b1i, glonass)")
         # jammers: own random generator so that the base noise stays unchanged
         self.rng_jam = np.random.default_rng(None if sz.seed is None else sz.seed + 7919)
 
@@ -258,11 +284,11 @@ class Generator:
         """Received code phase [chips] at true time tau (code grows with the Doppler)."""
         s = self.sz.sats[i]
         return chip_rate_of(s.system) * (tau + self._doppler_cycles(i, tau)
-                                         / carrier_of(s.system)) - s.code_phase
+                                         / carrier_of(s.system, s.prn)) - s.code_phase
 
     def _carrier_cycles(self, i: int, tau):
         s = self.sz.sats[i]
-        return (self._doppler_cycles(i, tau) + (carrier_of(s.system) - self.sz.fc) * tau
+        return (self._doppler_cycles(i, tau) + (carrier_of(s.system, s.prn) - self.sz.fc) * tau
                 - self.sz.ppm * 1e-6 * self.sz.fc * tau)
 
     # --- expected values for tests (index i = position in sz.sats) ---
@@ -275,7 +301,7 @@ class Generator:
         s = self.sz.sats[i]
         tau = np.asarray(sample, dtype=np.float64) * self.dt
         eps = self.sz.ppm * 1e-6
-        return (s.doppler + s.doppler_rate * tau + carrier_of(s.system) - self.sz.fc
+        return (s.doppler + s.doppler_rate * tau + carrier_of(s.system, s.prn) - self.sz.fc
                 - eps * self.sz.fc) / (1 + eps)
 
     def expected_bit(self, i: int, sample) -> np.ndarray:
@@ -307,6 +333,14 @@ class Generator:
                 p_ = code[1][ci] * code[2][(period + self.frame_lead[i]) % bds.SEC_LEN]
                 env = (np.sqrt(bds.P_DATA) * d_ + 1j * np.sqrt(bds.P_PILOT_A) * p_) \
                     * bds.subcarrier(chips) / np.sqrt(bds.P_DATA + bds.P_PILOT_A)
+                cycles = np.mod(self._carrier_cycles(i, tau), 1.0)
+                part = a * env * np.exp(1j * (2 * np.pi * cycles + s.carrier_phase))
+                sig += part * _window(tau, s.start_s, s.end_s)
+                continue
+            if s.system == "glonass":
+                from . import glonass as gl
+                ms = np.floor_divide(code_idx, gl.CODE_LEN) + self.frame_lead[i]
+                env = code[code_idx % gl.CODE_LEN] * bits[np.floor_divide(ms, 10) % len(bits)]
                 cycles = np.mod(self._carrier_cycles(i, tau), 1.0)
                 part = a * env * np.exp(1j * (2 * np.pi * cycles + s.carrier_phase))
                 sig += part * _window(tau, s.start_s, s.end_s)

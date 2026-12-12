@@ -96,8 +96,12 @@ class AcqParams:
         if self.system == "b1i":
             from . import b1i
             return b1i
+        if self.system == "glonass":
+            from . import glonass
+            return glonass
         if self.system != "gps":
-            raise ValueError(f"unknown system {self.system!r} (gps, galileo, beidou, b1i)")
+            raise ValueError(f"unknown system {self.system!r} "
+                             "(gps, galileo, beidou, b1i, glonass)")
         return None
 
     @property
@@ -216,7 +220,7 @@ def samples_per_ms(fs: float) -> int:
 def correlate(iq: np.ndarray, fs: float, ms: int, dopplers: np.ndarray,
               prns: Sequence[int], code_doppler: bool = True,
               surface_prns: Sequence[int] = (), max_elements: int = 1 << 22,
-              period_ms: int = 1, replicas=None):
+              period_ms: int = 1, replicas=None, carrier_offset: float = 0.0):
     """Core of the PCPS search.
 
     iq: at least ms·(samples per ms) samples, DC already removed. The signal is
@@ -267,7 +271,7 @@ def correlate(iq: np.ndarray, fs: float, ms: int, dopplers: np.ndarray,
             Xs = np.roll(X, -q_all[di], axis=1)                       # shift by q bins
             if code_doppler:
                 # code start moves forward by n·f_d/f_L1 samples per block
-                s = m_idx * n * dopplers[di] / F_L1                   # [ms] samples
+                s = m_idx * n * (dopplers[di] - carrier_offset) / F_L1   # [ms] samples
                 Xs = Xs * np.exp(-2j * np.pi * np.outer(s, kk) / n).astype(np.complex64)
             for p0 in range(0, P, pc):
                 p1 = min(P, p0 + pc)
@@ -289,6 +293,30 @@ def correlate(iq: np.ndarray, fs: float, ms: int, dopplers: np.ndarray,
         "n": n, "k": K, "profile": profile, "best_row": best_row, "best_di": best_di,
         "best_val": best_val, "mean": mean, "surfaces": surfaces,
     }
+
+
+def correlate_for(iq: np.ndarray, par: "AcqParams", prns: Sequence[int],
+                  dopplers: Optional[np.ndarray] = None, ms: Optional[int] = None,
+                  surface_prns: Sequence[int] = ()) -> dict:
+    """correlate() with the settings of par. GLONASS (FDMA): every channel is
+    searched on its own carrier – its offset from the band centre is added to
+    the Doppler grid (whole FFT bins plus a remainder, so the code replica
+    stays free of a phase seam); the results are joined per channel."""
+    dopplers = par.dopplers() if dopplers is None else dopplers
+    ms = par.ms if ms is None else ms
+    if par.system != "glonass":
+        return correlate(iq, par.fs, ms, dopplers, prns, par.code_doppler, surface_prns,
+                         period_ms=par.period_ms, replicas=par.replicas())
+    from .glonass import offset
+    parts = [correlate(iq, par.fs, ms, dopplers + offset(p), [p], par.code_doppler,
+                       [p] if p in surface_prns else (), period_ms=par.period_ms,
+                       replicas=par.replicas(), carrier_offset=offset(p)) for p in prns]
+    out = {"n": parts[0]["n"], "k": parts[0]["k"], "surfaces": {}}
+    for key in ("profile", "best_row", "best_di", "best_val", "mean"):
+        out[key] = np.concatenate([r[key] for r in parts])
+    for r in parts:
+        out["surfaces"].update(r["surfaces"])
+    return out
 
 
 def _parabola(ym, y0, yp) -> float:
@@ -475,8 +503,7 @@ def acquire(iq: np.ndarray, par: AcqParams, start_sample: int = 0,
     t0 = time.time()
     dopplers = par.dopplers()
     prns = list(par.prns)
-    raw = correlate(iq, par.fs, par.ms, dopplers, prns, par.code_doppler, surface_prns,
-                    period_ms=par.period_ms, replicas=par.replicas())
+    raw = correlate_for(iq, par, prns, dopplers, surface_prns=surface_prns)
     chans = evaluate_peaks(raw, prns, dopplers, par.fs, par.ms, par.threshold, par.z_threshold,
                            par.code_len)
     res = AcqResult(
@@ -511,8 +538,7 @@ def refine(res: AcqResult, iq: np.ndarray, ms: int) -> List[int]:
                      code_doppler=p.code_doppler, prns=rest, system=p.system)
     t0 = time.time()
     dopplers = par2.dopplers()
-    raw = correlate(iq, p.fs, ms, dopplers, rest, p.code_doppler,
-                    period_ms=p.period_ms, replicas=p.replicas())
+    raw = correlate_for(iq, p, rest, dopplers, ms=ms)
     new_chans = evaluate_peaks(raw, rest, dopplers, p.fs, ms, p.threshold, p.z_threshold,
                                p.code_len)
     new = []

@@ -58,7 +58,27 @@ def _centre_offset(args) -> float:
     if getattr(args, "system", "gps") == "b1i":
         from .b1i import F_CARRIER
         return 0.0 if args.fc == F_L1 else F_CARRIER - args.fc
+    if getattr(args, "system", "gps") == "glonass":   # band recording at 1601.71875 MHz
+        from .glonass import F_CENTER
+        return 0.0 if args.fc == F_L1 else F_CENTER - args.fc
     return F_L1 - args.fc
+
+
+def _glonass_file_defaults(args) -> None:
+    """GLONASS band files run at 10 MS/s: without --fs take the sample rate from
+    NAME.rec.json ('gnsslab record --glonass') or NAME.json ('gnsslab synth')."""
+    if getattr(args, "system", "gps") != "glonass" or args.fs != 4e6:
+        return
+    fs = _rec_meta(args.file).get("fs")
+    if fs is None:
+        try:
+            with open(args.file + ".json", encoding="utf-8") as fh:
+                fs = json.load(fh).get("fs")
+        except (OSError, ValueError):
+            fs = None
+    if fs and fs != args.fs:
+        args.fs = float(fs)
+        print(f"  sample rate {args.fs / 1e6:g} MS/s taken from the file's description")
 
 
 # --------------------------------------------------------------------------- info
@@ -159,7 +179,9 @@ def cmd_synth(args):
     from .signalgen import Scenario, generate_file, random_scenario
     if args.spoofer and not args.locator:
         sys.exit("--spoofer needs --locator (orbit-consistent scenario)")
-    if args.locator:
+    if args.glonass:
+        sz = _glonass_scenario(args)
+    elif args.locator:
         from .guard import example_scenario
         sz, _ = example_scenario(args.locator, args.duration, fs=args.fs, tow=args.tow,
                                  week=args.week, max_sats=args.count,
@@ -182,13 +204,14 @@ def cmd_synth(args):
     if not args.locator:
         sz.jammers = args.jammer or []
     for sat in sz.sats:
-        if args.locator and sat.system == "gps":
+        if (args.locator or args.glonass) and sat.system in ("gps", "glonass"):
             continue                          # navigation data already matches the orbit
         if args.random_bits:
             sat.nav_tow_s = None
         elif sat.nav_bits is None:
             sat.nav_tow_s, sat.nav_week = args.tow, args.week
-    print("Generating a synthetic GPS recording (for analysis only – never transmit!)")
+    print(f"Generating a synthetic {'GLONASS' if args.glonass else 'GPS'} recording "
+          "(for analysis only – never transmit!)")
     print(f"  {args.duration:g} s, {args.fs/1e6:g} MS/s, {args.format}, level {args.level:g} dBFS, "
           f"crystal offset {args.ppm:+g} ppm = {sz.offset_hz():+.0f} Hz")
     if args.random_bits:
@@ -213,6 +236,40 @@ def cmd_synth(args):
           f"in {time.time()-t0:.1f} s")
 
 
+def _glonass_scenario(args):
+    """GLONASS band scenario (stage 9) at 1601.71875 MHz: orbit-consistent with
+    --locator, otherwise random channels; navigation strings from --tow."""
+    from . import glonass as glo
+    from .signalgen import SatSignal, Scenario
+    if args.galileo or getattr(args, "beidou", 0) or args.sat or args.jammer or args.spoofer:
+        sys.exit("--glonass makes a GLONASS band file: no --galileo/--beidou/--sat/--jammer/"
+                 "--spoofer")
+    if args.locator:
+        from . import position as po
+        f = po.maidenhead_square(args.locator)
+        sz, _ = po.scenario_from_orbits(f["lat"], f["lon"], 75.0, args.tow, args.duration,
+                                        fs=args.fs, week=args.week, max_sats=args.count,
+                                        seed=args.seed or 4, ppm=args.ppm, glonass=True,
+                                        cn0=(args.cn0_min, args.cn0_max))
+    else:
+        rng = np.random.default_rng(args.seed)
+        chans = rng.choice(glo.CHANNELS, size=min(args.count, len(glo.CHANNELS)), replace=False)
+        sz = Scenario(fs=args.fs, ppm=args.ppm, seed=args.seed, fc=glo.F_CENTER, sats=[
+            SatSignal(prn=int(k) + 8, system="glonass", doppler=float(rng.uniform(-4000, 4000)),
+                      code_phase=float(rng.uniform(0, glo.CODE_LEN)),
+                      cn0=float(rng.uniform(args.cn0_min, args.cn0_max)),
+                      nav_tow_s=args.tow, nav_week=args.week) for k in sorted(chans)])
+    sz.level_dbfs = args.level
+    half = args.fs / 2 - 0.3e6                  # main lobe ±0.511 MHz, some margin
+    out = [s for s in sz.sats if abs(glo.offset(s.prn)) <= half]
+    if len(out) < len(sz.sats):
+        print(f"  note: at {args.fs / 1e6:g} MS/s only channels within ±{half / 1e6:.1f} MHz fit "
+              f"– left out: {', '.join(glo.label(s.prn) for s in sz.sats if s not in out)} "
+              f"(the whole band needs --fs 10M)")
+    sz.sats = out
+    return sz
+
+
 # --------------------------------------------------------------------------- acq
 
 def _prn_list(text: str):
@@ -229,17 +286,20 @@ def _prn_list(text: str):
 
 
 def cmd_acq(args):
-    from .acquisition import AcqParams, acquire, correlate, refine, samples_per_ms
+    from .acquisition import AcqParams, acquire, correlate, correlate_for, refine, samples_per_ms
     from .iq import read_iq, sample_count
 
     _check_file(args.file)
+    _glonass_file_defaults(args)
     gal = args.system == "galileo"
     bds = args.system == "beidou"
     b1i_ = args.system == "b1i"
+    glo_ = args.system == "glonass"
     if args.prn and args.system == "gps" and max(args.prn) > 32:
         sys.exit("GPS PRNs are 1–32")
     per = {"galileo": 4, "beidou": 10}.get(args.system, 1)
-    name = {"galileo": "Galileo", "beidou": "BeiDou", "b1i": "BeiDou B1I"}.get(args.system, "")
+    name = {"galileo": "Galileo", "beidou": "BeiDou", "b1i": "BeiDou B1I",
+            "glonass": "GLONASS"}.get(args.system, "")
     if args.ms is None:
         args.ms = {"galileo": 40, "beidou": 80}.get(args.system, 20)
     if args.ms % per:
@@ -250,6 +310,8 @@ def cmd_acq(args):
         from .beidou import PRNS as BDS_PRNS
     if b1i_:
         from .b1i import PRNS as BDS_PRNS
+    if glo_:
+        from .glonass import PRNS as BDS_PRNS
     par = AcqParams(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
                     doppler_step=args.step or {"galileo": 125.0, "beidou": 50.0}.get(
                         args.system, 250.0),
@@ -257,7 +319,7 @@ def cmd_acq(args):
                     threshold=args.threshold, z_threshold=args.significance,
                     max_sat_doppler=args.max_sat_doppler,
                     max_ppm=args.max_ppm, code_doppler=not args.no_code_doppler,
-                    prns=args.prn or (list(BDS_PRNS) if bds or b1i_ else
+                    prns=args.prn or (list(BDS_PRNS) if bds or b1i_ or glo_ else
                                       list(range(1, 37 if gal else 33))),
                     system=args.system)
     n = samples_per_ms(args.fs)
@@ -278,6 +340,7 @@ def cmd_acq(args):
     print(f"Searching {'Galileo E1 (data + pilot, 4 ms blocks) ' if gal else ''}"
           f"{'BeiDou B1C (pilot + data, 10 ms blocks) ' if bds else ''}"
           f"{'BeiDou B1I (2046 chips, 1 ms) ' if b1i_ else ''}"
+          f"{'GLONASS L1OF (511 chips, 1 ms, FDMA channel by channel) ' if glo_ else ''}"
           f"PRN {_prn_text(par.prns)}, Doppler {par.doppler_center:+.0f} Hz ±"
           f"{par.doppler_max/1000:g} kHz in {par.doppler_step:g} Hz steps ({n_dop} bins), "
           f"{par.ms} ms non-coherent …")
@@ -307,8 +370,7 @@ def cmd_acq(args):
         from . import plots
         prn = args.surface or (max(res.channels, key=lambda k: k.significance).prn)
         # recompute the correlation surface only for the chosen satellite (saves memory)
-        raw = correlate(iq, par.fs, par.ms, par.dopplers(), [prn], par.code_doppler, [prn],
-                        period_ms=par.period_ms, replicas=par.replicas())
+        raw = correlate_for(iq, par, [prn], surface_prns=[prn])
         res.surfaces[prn] = raw["surfaces"][prn]
         res.doppler_profile[prn] = raw["profile"][0]
         plots.acquisition(res, prn, args.save, args.plot)
@@ -333,6 +395,9 @@ def _sys_name(system: str, prn: int) -> str:
         return f"C{prn:02d}"
     if system == "b1i":
         return f"C{prn:02d}i"
+    if system == "glonass":
+        from .glonass import label
+        return label(prn)
     return f"{prn:3d}"
 
 
@@ -431,6 +496,10 @@ def _acq_for_tracking(args) -> dict:
         from .b1i import acq_params as b1i_acq_params
         par = b1i_acq_params(args.fs, ms=args.ms, doppler_max=args.doppler,
                              doppler_center=_centre_offset(args))
+    elif getattr(args, "system", "gps") == "glonass":
+        from .glonass import acq_params as glo_acq_params
+        par = glo_acq_params(args.fs, ms=args.ms, doppler_max=args.doppler,
+                             doppler_center=_centre_offset(args))
     else:
         par = AcqParams(fs=args.fs, ms=args.ms, doppler_max=args.doppler,
                         doppler_center=_centre_offset(args))
@@ -444,6 +513,9 @@ def _acq_for_tracking(args) -> dict:
     if not known and not getattr(args, "no_stored_drift", False):
         from . import drift
         known = drift.start_offset()
+        if known and par.system == "glonass":     # stored as Hz at L1: scale to the band
+            from .glonass import F_CENTER
+            known = dict(known, offset_hz=known["offset_hz"] * F_CENTER / F_L1)
     try:
         res, _iq = staged_search(args.file, args.format, par, skip_ms=args.skip,
                                  refine_ms=args.refine, long_ms=args.long_ms, **known)
@@ -481,7 +553,7 @@ def _track_table(tracks):
               f"{100*z['lock_fraction']:8.1f} %  {z['doppler_start_hz']:+10.0f} → "
               f"{z['doppler_end_hz']:+8.0f}  {rate}  {tr.status}")
     print("\n  bit/sec.: GPS bit boundary (code period mod 20), Galileo secondary code "
-          "alignment (mod 25), BeiDou (mod 1800 = 18 s frame).")
+          "alignment (mod 25), BeiDou (mod 1800 = 18 s frame), GLONASS meander (mod 20).")
     print("  lock fraction: share of time in PLL mode with lock indicator > threshold.")
     print("  The Doppler rate of real satellites is about −1 … +1 Hz/s "
           "(plus drift of the receiver oscillator).")
@@ -512,6 +584,7 @@ def _compute_tracks(args):
         return tracks + _b1i_tracks(args, getattr(args, "_shared", {})), par
     from .tracking import TrackParams, starts_from_acq, track_all
     _check_file(args.file)
+    _glonass_file_defaults(args)
     acq = _acq_for_tracking(args)
     starts = starts_from_acq(acq, args.prn)
     if not starts:
@@ -522,12 +595,12 @@ def _compute_tracks(args):
     par = TrackParams(fs=args.fs, fmt=args.format, duration=args.duration, coh_ms=args.coh_ms,
                       bn_pll=args.bn_pll, bn_dll=args.bn_dll, bn_fll=args.bn_fll,
                       correlator_spacing=args.correlator_spacing)
-    gal = starts[0].system in ("galileo", "beidou", "b1i")
+    gal = starts[0].system in ("galileo", "beidou", "b1i", "glonass")
     names = ", ".join(_sys_name(s.system, s.prn).strip() for s in starts)
     print(f"Tracking {SYSTEM_NAMES[starts[0].system] + ' ' + names if gal else 'PRN ' + names}"
           + (f" for {args.duration:g} s" if args.duration else " to the end of the file")
           + (f" (pilot PLL {par.bn_pll:g} Hz, 20 ms coherent, BOC DLL {par.bn_dll:g} Hz, "
-             "spacing 0.2 chip) …" if gal else
+             "spacing 0.2 chip) …" if gal and starts[0].system != "glonass" else
              f" (PLL {par.bn_pll:g} Hz, {par.coh_ms} ms coherent, DLL {par.bn_dll:g} Hz) …"))
     t0 = time.time()
 
@@ -677,14 +750,53 @@ def _tracks_and_nav(args):
     gal = [tr for tr in tracks if tr.system == "galileo"]
     bds = [tr for tr in tracks if tr.system == "beidou"]
     b1 = [tr for tr in tracks if tr.system == "b1i"]
-    gps = [tr for tr in gps if tr.system != "b1i"]
-    from . import d1nav
+    glo = [tr for tr in gps if tr.system == "glonass"]
+    gps = [tr for tr in gps if tr.system not in ("b1i", "glonass")]
+    from . import d1nav, gnav
     channels = decode(gps, reference_from_file(source)) + inav.decode(gal) + bcnav1.decode(bds) \
-        + d1nav.decode(b1)
+        + d1nav.decode(b1) + gnav.decode(glo)
     return tracks, channels, source, time.time() - t0
 
 
-SYSTEM_NAMES = {"gps": "GPS", "galileo": "Galileo", "beidou": "BeiDou", "b1i": "BeiDou B1I"}
+SYSTEM_NAMES = {"gps": "GPS", "galileo": "Galileo", "beidou": "BeiDou", "b1i": "BeiDou B1I",
+                "glonass": "GLONASS"}
+
+
+def _glonass_report(channels, source, args) -> None:
+    """Table of the decoded GLONASS strings (stage 9)."""
+    from .navigation import gps_time_text
+    from .gnav import clock_correction
+    from .glonass import label
+    print(" chan.  symbols  strings (m)                         week   first string start "
+          "(GPS time)        status")
+    print(" -----  -------  ----------------------------------  -----  "
+          "-------------------------------  ------")
+    for k in channels:
+        ms = " ".join(str(s.m) + ("'" if s.corrected else "") for s in k.strings) or "–"
+        tm = k.time_mark()
+        t = gps_time_text(k.week, tm["tow_s"]) if tm and k.week is not None else "–"
+        w = str(k.week) if k.week is not None else "–"
+        print(f" {label(k.prn):>5}  {k.bits:7d}  {ms[:34]:34s}  {w:>5}  {t:31s}  {k.note}")
+    print("\n  ' = one bit corrected by the Hamming code. Symbols are 10 ms (meander halves).")
+    for k in channels:
+        e = k.ephemeris
+        if not e:
+            continue
+        print(f"\n{label(k.prn)} (slot {e['slot']}): state vector at tb = {e['tb'] / 60:.0f} min "
+              f"(PZ-90.02), day NT {e['nt']} of the 4-year interval N4 {e['n4']}")
+        print(f"    velocity {e['vx']:+.3f} {e['vy']:+.3f} {e['vz']:+.3f} m/s, "
+              f"radius {sum(e[q] ** 2 for q in 'xyz') ** 0.5 / 1e3:.1f} km")
+        print(f"    clock τn {e['tau'] * 1e6:+.3f} µs, γn {e['gamma']:+.3e}, "
+              f"Δτn {e['dtau'] * 1e9:+.2f} ns, health {e['health']}, age En {e['en']} d")
+        if k.time_mark():
+            print(f"    clock correction at the string start: "
+                  f"{clock_correction(e, k.time_mark()['tow_s']) * 1e6:+.3f} µs")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump({"stage": "navigation", "system": "glonass", "source": source,
+                       "channels": [k.as_dict() for k in channels]}, fh, indent=2,
+                      ensure_ascii=False)
+        print(f"\nResult saved: {args.json}")
 
 
 def _d1_report(channels, source, args) -> None:
@@ -826,8 +938,15 @@ def cmd_nav(args):
     gal = [k for k in channels if getattr(k, "system", "gps") == "galileo"]
     bds = [k for k in channels if getattr(k, "system", "gps") == "beidou"]
     b1 = [k for k in channels if getattr(k, "system", "gps") == "b1i"]
+    glo = [k for k in channels if getattr(k, "system", "gps") == "glonass"]
     channels = [k for k in channels
-                if getattr(k, "system", "gps") not in ("galileo", "beidou", "b1i")]
+                if getattr(k, "system", "gps") not in ("galileo", "beidou", "b1i", "glonass")]
+    if glo:
+        _glonass_report(glo, source, args if not (channels or gal or bds or b1) else
+                        argparse.Namespace(**{**vars(args), "json": None}))
+        if not (channels or gal or bds or b1):
+            return
+        print()
     if b1:
         _d1_report(b1, source, args if not (channels or gal or bds) else
                    argparse.Namespace(**{**vars(args), "json": None}))
@@ -1038,7 +1157,7 @@ def cmd_pos(args):
         from .bcnav1 import BDT_WEEK_OFFSET
         from .inav import GST_WEEK_OFFSET
         week = next((k.week + (BDT_WEEK_OFFSET if k.system in ("beidou", "b1i")
-                               else GST_WEEK_OFFSET)
+                               else 0 if k.system == "glonass" else GST_WEEK_OFFSET)
                      for k in navc if k.week is not None), None)
     leap, leap_src = po.leap_seconds_from(navc)
     sw = _space_weather(args, week, chans[0].tow_mark, leap)
@@ -1295,6 +1414,14 @@ def cmd_live(args):
         from . import wideband
         if args.fs != 4e6 or args.fc != F_L1:
             sys.exit("--wide sets the sample rate and centre itself (20 MS/s at 1568.259 MHz)")
+    glo_band = {}
+    if args.system == "glonass":                  # stage 9: own band, GLONASS only
+        from . import glonass as glo
+        if args.wide or args.sbas or args.fs != 4e6 or args.fc != F_L1:
+            sys.exit("--system glonass sets the band itself (10 MS/s at 1601.71875 MHz) – "
+                     "no --wide, --sbas, --fs or --fc")
+        args.fs, args.fc = glo.FS_BAND, glo.F_CENTER
+        glo_band = dict(fs=glo.FS_BAND, fc=glo.F_CENTER, bandwidth=glo.FILTER_HZ)
     if args.file:
         _check_file(args.file)
         source = live.FileSource(args.file, wideband.WIDE_FS if args.wide else args.fs,
@@ -1305,7 +1432,7 @@ def cmd_live(args):
               f"({'as fast as possible' if args.speed <= 0 else f'{args.speed:g}× real time'})")
     else:
         wide = dict(fs=wideband.WIDE_FS, fc=wideband.WIDE_FC, bandwidth=wideband.WIDE_BW) \
-            if args.wide else dict(fs=args.fs, fc=args.fc)
+            if args.wide else glo_band or dict(fs=args.fs, fc=args.fc)
         par = hackrf.RecordParams(duration=None, lna=args.lna, vga=args.vga, amp=args.amp,
                                   antenna_power=not args.no_antenna_power, **wide)
         try:
@@ -1480,6 +1607,11 @@ def cmd_record(args):
     if os.path.exists(args.output) and not args.overwrite:
         sys.exit(f"{args.output} already exists (--overwrite to replace it).")
     bw = args.bandwidth
+    if args.glonass:
+        from . import glonass as glo
+        if args.wide or args.fs != 4e6 or args.fc != F_L1:
+            sys.exit("--glonass sets --fs and --fc itself (10 MS/s at 1601.71875 MHz)")
+        args.fs, args.fc, bw = glo.FS_BAND, glo.F_CENTER, bw or glo.FILTER_HZ
     if args.wide:
         from . import wideband
         if args.fs != 4e6 or args.fc != F_L1:
@@ -1525,7 +1657,9 @@ def cmd_record(args):
               + "). " + ("'gnsslab split' finds and fills the gaps." if args.wide else
                          f"Find and fill them: gnsslab gaps {args.output} --repair FIXED.bin"))
     print(f"\nDone: {n} samples = {n / args.fs:.2f} s. Next step: "
-          + (f"gnsslab split {args.output}" if args.wide else f"gnsslab info {args.output}"))
+          + (f"gnsslab split {args.output}" if args.wide else
+             f"gnsslab pos {args.output} --system glonass" if args.glonass else
+             f"gnsslab info {args.output}"))
 
 
 def _write_rec_meta(args, par, start, n: int, overruns=None) -> None:
@@ -1851,10 +1985,12 @@ def cmd_gaps(args):
 # --------------------------------------------------------------------------- main
 
 def _tracking_options(p):
-    p.add_argument("--system", choices=("gps", "galileo", "beidou", "b1i", "both", "all"),
+    p.add_argument("--system", choices=("gps", "galileo", "beidou", "b1i", "glonass", "both",
+                                        "all"),
                    default="gps",
                    help="gps (C/A), galileo (E1, stage 6B), beidou (B1C, stage 7), "
                         "b1i (BeiDou B1I, a band file of 'gnsslab split'), "
+                        "glonass (L1OF band file, 'gnsslab record --glonass', stage 9), "
                         "both (GPS + Galileo) or all three – default gps")
     p.add_argument("--b1i", metavar="FILE",
                    help="add BeiDou B1I from this band file of the same wideband recording "
@@ -1940,6 +2076,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="wideband recording for GPS/Galileo/B1C and BeiDou B1I: "
                         "20 MS/s at 1568.259 MHz, 20 MHz filter (40 MB/s) – then "
                         "'gnsslab split'")
+    p.add_argument("--glonass", action="store_true",
+                   help="GLONASS L1OF band (stage 9): 10 MS/s at 1601.71875 MHz, 9 MHz "
+                        "filter (20 MB/s) – then gnsslab pos FILE --system glonass")
     p.add_argument("--overwrite", action="store_true", help="replace an existing file")
     p.set_defaults(func=cmd_record)
 
@@ -1987,9 +2126,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-iono", action="store_true", help="without ionosphere correction")
     p.add_argument("--no-tropo", action="store_true", help="without troposphere correction")
     p.add_argument("--reference", default="JO31jf", help="locator for the check ('' = none)")
-    p.add_argument("--system", choices=("gps", "galileo", "beidou", "both", "all"), default="gps",
+    p.add_argument("--system", choices=("gps", "galileo", "beidou", "both", "all", "glonass"),
+                   default="gps",
                    help="satellite systems (default gps; both = GPS + Galileo, stage 6B; "
-                        "all = GPS + Galileo + BeiDou, stage 7)")
+                        "all = GPS + Galileo + BeiDou, stage 7; glonass = GLONASS L1OF "
+                        "alone on its own band, 10 MS/s at 1601.71875 MHz, stage 9)")
     p.add_argument("--wide", action="store_true",
                    help="wideband mode: 20 MS/s at 1568.259 MHz (HackRF or a wideband "
                         "recording with --file), split live into L1 and B1I – adds BeiDou B1I")
@@ -2055,6 +2196,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="add N random Galileo E1 satellites (stage 6B; random data symbols)")
     p.add_argument("--beidou", type=int, default=0, metavar="N",
                    help="add N random BeiDou-3 B1C satellites (stage 7)")
+    p.add_argument("--glonass", action="store_true",
+                   help="GLONASS L1OF band file at 1601.71875 MHz instead (stage 9; use "
+                        "--fs 10M for all 14 channels; with --locator orbit-consistent)")
     p.add_argument("--cn0-min", type=float, default=38.0, help="min. random C/N0 [dB-Hz]")
     p.add_argument("--cn0-max", type=float, default=50.0, help="max. random C/N0 [dB-Hz]")
     p.add_argument("--tow", type=float, default=300628.0,
@@ -2076,9 +2220,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("acq", help="stage 1: satellite search (acquisition)")
     _common_input(p)
-    p.add_argument("--system", choices=("gps", "galileo", "beidou", "b1i"), default="gps",
-                   help="gps (C/A), galileo (E1, stage 6B), beidou (B1C, stage 7) or b1i "
-                        "(BeiDou B1I, band file of 'gnsslab split') – default gps")
+    p.add_argument("--system", choices=("gps", "galileo", "beidou", "b1i", "glonass"),
+                   default="gps",
+                   help="gps (C/A), galileo (E1, stage 6B), beidou (B1C, stage 7), b1i "
+                        "(BeiDou B1I, band file of 'gnsslab split') or glonass (L1OF band "
+                        "file, stage 9) – default gps")
     p.add_argument("--ms", type=int, default=None,
                    help="integration [ms], code periods summed non-coherently "
                         "(default 20 for GPS, 40 for Galileo)")

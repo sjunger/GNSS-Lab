@@ -440,12 +440,13 @@ def test_solution_estimates_beidou_bias():
     assert sol.isb_bds_m == pytest.approx(-40.0, abs=0.05)
     assert np.linalg.norm(sol.ecef - rx) < 0.1
     # too few measurements for both: the BeiDou bias is given up first
+    # (order of the flags: po.ISB_SYSTEMS = Galileo, BeiDou B1C, B1I, GLONASS)
     gps = [m for m in meas if po.system_of(m[0]) == "gps"][:3]
     gal = [m for m in meas if po.is_galileo(m[0])][:2]
     bds = [m for m in meas if po.is_beidou(m[0])][:2]
-    assert po._estimate_isb(gps + gal + bds, po.Corrections()) == (True, True, False)
-    assert po._estimate_isb(gps[:2] + gal + bds, po.Corrections()) == (True, False, False)
-    assert po._estimate_isb(gps + bds + gal[:1], po.Corrections()) == (False, True, False)
+    assert po._estimate_isb(gps + gal + bds, po.Corrections()) == (True, True, False, False)
+    assert po._estimate_isb(gps[:2] + gal + bds, po.Corrections()) == (True, False, False, False)
+    assert po._estimate_isb(gps + bds + gal[:1], po.Corrections()) == (False, True, False, False)
 
 
 # --------------------------------------------------------------------------- search prediction

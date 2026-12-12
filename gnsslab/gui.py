@@ -36,7 +36,7 @@ except ImportError as e:  # pragma: no cover
 
 from . import __version__
 from . import iq as iqm
-from .acquisition import AcqParams, acquire, correlate, refine, samples_per_ms, staged_search
+from .acquisition import AcqParams, acquire, correlate, correlate_for, refine, samples_per_ms, staged_search
 from .constants import F_CHIP, F_L1
 from . import navigation as nav
 from . import hackrf
@@ -239,11 +239,21 @@ def _cell(text, alignment=QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter):
 # new entries only at the end: the settings store the index
 STEP_SYSTEMS = (("GPS", ("gps",)), ("Galileo", ("galileo",)),
                 ("GPS + Galileo", ("gps", "galileo")), ("BeiDou", ("beidou",)),
-                ("GPS + Galileo + BeiDou", ("gps", "galileo", "beidou")))
-SYSTEM_NAMES = {"gps": "GPS", "galileo": "Galileo", "beidou": "BeiDou"}
-PERIOD_MS = {"gps": 1, "galileo": 4, "beidou": 10}       # code period
-MIN_ACQ_MS = {"gps": 1, "galileo": 40, "beidou": 80}     # shortest search
-PRN_RANGE = {"gps": (1, 32), "galileo": (1, 36), "beidou": (19, 58)}
+                ("GPS + Galileo + BeiDou", ("gps", "galileo", "beidou")),
+                ("GLONASS (own band)", ("glonass",)))
+SYSTEM_NAMES = {"gps": "GPS", "galileo": "Galileo", "beidou": "BeiDou", "glonass": "GLONASS"}
+PERIOD_MS = {"gps": 1, "galileo": 4, "beidou": 10, "glonass": 1}       # code period
+MIN_ACQ_MS = {"gps": 1, "galileo": 40, "beidou": 80, "glonass": 1}     # shortest search
+PRN_RANGE = {"gps": (1, 32), "galileo": (1, 36), "beidou": (19, 58), "glonass": (1, 14)}
+
+
+def _band_offset(system: str, fc: float) -> float:
+    """Carrier minus centre of the recording. GLONASS: its band file lies on
+    1601.71875 MHz; a centre left at L1 is taken to mean exactly that."""
+    if system == "glonass":
+        from .glonass import F_CENTER
+        return 0.0 if abs(fc - F_L1) < 1 else F_CENTER - fc
+    return F_L1 - fc
 
 
 def _sat_text(system: str, prn: int) -> str:
@@ -252,6 +262,9 @@ def _sat_text(system: str, prn: int) -> str:
         return f"E{prn:02d}"
     if system == "beidou":
         return f"C{prn:02d}"
+    if system == "glonass":
+        from .glonass import label
+        return label(prn)
     return str(prn)
 
 
@@ -372,7 +385,7 @@ def _bar_ticks(systems) -> tuple:
         first, last = PRN_RANGE[sys_]
         if several:
             prns = {"gps": [1, 8, 16, 24, 32], "galileo": [1, 9, 18, 27, 36],
-                    "beidou": [19, 29, 39, 49, 58]}[sys_]
+                    "beidou": [19, 29, 39, 49, 58], "glonass": [1, 4, 8, 11, 14]}[sys_]
         else:
             prns = list(range(first, last + 1, 2 if sys_ == "gps" else 3))
             if prns[-1] != last:
@@ -805,7 +818,10 @@ class AcqTab(QtWidgets.QWidget):
     def params(self, e, system: str = "gps"):
         kw = dict(fs=e["fs"], doppler_max=self.doppler.value() * 1000,
                   threshold=self.threshold.value(), z_threshold=self.signif.value(),
-                  doppler_center=F_L1 - e["fc"])
+                  doppler_center=_band_offset(system, e["fc"]))
+        if system == "glonass":
+            from .glonass import acq_params as glo_params
+            return glo_params(ms=self.ms.value(), doppler_step=self.step.value(), **kw)
         if system == "galileo":
             from .galileo import acq_params
             return acq_params(ms=_ms4(max(40, self.ms.value())),
@@ -836,8 +852,9 @@ class AcqTab(QtWidgets.QWidget):
             iq = iqm.read_iq(e["file"], e["format"], start, ms_read * n, remove_dc=True)
             results = []
             for par in pars:
-                what = {"galileo": "Galileo E01–E36",
-                        "beidou": "BeiDou C19–C58"}.get(par.system, "GPS PRN 1–32")
+                what = {"galileo": "Galileo E01–E36", "beidou": "BeiDou C19–C58",
+                        "glonass": "GLONASS channels R-07…R+06"}.get(par.system,
+                                                                       "GPS PRN 1–32")
                 message(f"Searching {what}, Doppler "
                         f"±{par.doppler_max/1000:g} kHz, {par.ms} ms …")
                 res = acquire(iq, par, start_sample=start, **_known_offset(results, prior))
@@ -929,8 +946,7 @@ class AcqTab(QtWidgets.QWidget):
         name = _sat_long(system, prn)
         # recompute the surface only for this satellite (fast, saves memory)
         d = par.dopplers()
-        raw = correlate(self.iq, par.fs, par.ms, d, [prn], par.code_doppler, [prn],
-                        period_ms=par.period_ms, replicas=par.replicas())
+        raw = correlate_for(self.iq, par, [prn], d, surface_prns=[prn])
         s = raw["surfaces"][prn]
         n = s.shape[1]
         g = max(1, n // 512)
@@ -1192,7 +1208,7 @@ class TrackTab(QtWidgets.QWidget):
         for p in (self.p_iq, self.p_iqtime, self.p_epl, self.p_disc):
             p.clear()
         # coherent sums as in the PLL (coh ms from the bit boundary), otherwise 1 ms
-        gal = tr.system != "gps"                 # Galileo or BeiDou: pilot per code period
+        gal = tr.system in ("galileo", "beidou")  # pilot per code period
         coh = 1 if gal else (self.par.coh_ms if self.par else int(self.coh.currentText()))
         b0 = 0 if gal or tr.bit_boundary is None else tr.bit_boundary
         nb = (len(tr) - b0) // coh
@@ -1312,12 +1328,17 @@ class NavTab(QtWidgets.QWidget):
         gps = [tr for tr in tt.tracks if tr.system == "gps"]
         gal = [tr for tr in tt.tracks if tr.system == "galileo"]
         bds = [tr for tr in tt.tracks if tr.system == "beidou"]
+        glo = [tr for tr in tt.tracks if tr.system == "glonass"]
         self.tracks = {(tr.system, tr.prn): tr for tr in tt.tracks}
+        from . import gnav
         self.channels = ((nav.decode(gps, nav.reference_from_file(self.source)) if gps else [])
-                         + inav.decode(gal) + bcnav1.decode(bds))
+                         + inav.decode(gal) + bcnav1.decode(bds) + gnav.decode(glo))
         self.fs = tt.tracks[0].fs
         for k in self.channels:
-            if _system(k) == "beidou":
+            if _system(k) == "glonass":
+                self.main.log(f"  {_sat_text('glonass', k.prn)}: {len(k.strings)} strings "
+                              f"– {k.note}")
+            elif _system(k) == "beidou":
                 self.main.log(f"  C{k.prn:02d}: {len(k.frames)} frames, "
                               f"{2 * len(k.frames) - k.crc_errors}/{2 * len(k.frames)} CRC ok "
                               f"– {k.note}")
@@ -1336,7 +1357,15 @@ class NavTab(QtWidgets.QWidget):
             r = self.tab.rowCount()
             self.tab.insertRow(r)
             tm = k.time_mark()
-            if _system(k) == "beidou":
+            if _system(k) == "glonass":
+                values = [_sat_text("glonass", k.prn), k.note, k.bits,
+                          " ".join(str(s.m) + ("'" if s.corrected else "")
+                                   for s in k.strings) or "–",
+                          f"{len(k.strings)} Hamming ok" if k.strings else "–",
+                          "–" if k.week is None else k.week,
+                          nav.gps_time_text(k.week, tm["tow_s"]) if tm else "–"]
+                some = bool(k.strings)
+            elif _system(k) == "beidou":
                 values = [f"C{k.prn:02d}", k.note, k.symbols,
                           " ".join("F" + ("" if f.sf2_ok and f.sf3_ok else "*")
                                    for f in k.frames) or "–",
@@ -1376,6 +1405,10 @@ class NavTab(QtWidgets.QWidget):
         ticks = []
         sf_colors = {1: "#4c9be8", 2: "#59c07a", 3: "#e8b04c", 4: "#b07ad8", 5: "#9aa4ad"}
         for i, k in enumerate(self.channels):
+            if _system(k) == "glonass":
+                ticks.append((i, _sat_text("glonass", k.prn)))
+                self._draw_strings(i, k)
+                continue
             if _is_gal(k):
                 ticks.append((i, f"E{k.prn:02d}"))
                 self._draw_pages(i, k)
@@ -1414,6 +1447,24 @@ class NavTab(QtWidgets.QWidget):
             p.plot(t, y, pen=None, symbol="o", symbolSize=3, symbolBrush="k", symbolPen=None)
         p.getAxis("left").setTicks([ticks])
         p.setYRange(-0.5, max(1, len(self.channels)) - 0.5, padding=0.02)
+
+    def _draw_strings(self, i, k):
+        """GLONASS: the decoded 2-s strings (1.7 s data + 0.3 s time mark)."""
+        p = self.p_bits
+        for s in k.strings:
+            color = QtGui.QColor("#4c9be8" if s.m <= 4 else "#9aa4ad")
+            color.setAlpha(70)
+            p.addItem(pg.BarGraphItem(x0=[s.sample / self.fs], width=[1.7], y0=[i - 0.45],
+                                      height=[0.9], brush=color, pen=pg.mkPen(None)))
+            p.addItem(pg.BarGraphItem(x0=[s.sample / self.fs + 1.7], width=[0.3],
+                                      y0=[i - 0.45], height=[0.9],
+                                      brush=pg.mkBrush(232, 176, 76, 110), pen=pg.mkPen(None)))
+            txt = pg.TextItem(f"S{s.m}", color="#333", anchor=(0, 0))
+            f = txt.textItem.font()
+            f.setPointSizeF(8)
+            txt.setFont(f)
+            txt.setPos(s.sample / self.fs, i + 0.45)
+            p.addItem(txt)
 
     def _draw_pages(self, i, k):
         """Galileo: soft E1-B symbols and the decoded pages (2 s each)."""
@@ -1567,6 +1618,26 @@ class NavTab(QtWidgets.QWidget):
         if _system(k) == "beidou":
             self._show_beidou(k, row, value_text)
             return
+        if _system(k) == "glonass":
+            tm = k.time_mark()
+            if tm:
+                z = row(None, "Time mark", f"string start at sample {tm['sample']:.1f}")
+                row(z, "GPS time", nav.gps_time_text(k.week, tm["tow_s"]))
+                z.setExpanded(True)
+            if k.ephemeris:
+                z = row(None, "Ephemeris (strings 1–4, state vector PZ-90.02)",
+                        f"slot {k.ephemeris['slot']}, tb {k.ephemeris['tb'] / 60:.0f} min")
+                for name, v in k.ephemeris.items():
+                    row(z, name, value_text(v) if v is not None else "–")
+                z.setExpanded(True)
+            for s in k.strings:
+                z = row(None, f"String {s.m}", "Hamming ok" + (f", bit {s.corrected} corrected"
+                                                              if s.corrected else ""))
+                for name, v in s.fields.items():
+                    row(z, name, value_text(v))
+            if not k.strings:
+                row(None, k.note)
+            return
 
         tm = k.time_mark()
         if tm:
@@ -1602,7 +1673,7 @@ class NavTab(QtWidgets.QWidget):
             with open(path, "w", encoding="utf-8") as fh:
                 data = nav.result_dict([k for k in self.channels if _system(k) == "gps"],
                                        self.source)
-                for sys_ in ("galileo", "beidou"):
+                for sys_ in ("galileo", "beidou", "glonass"):
                     more = [k.as_dict() for k in self.channels if _system(k) == sys_]
                     if more:
                         data[sys_] = more
@@ -1751,7 +1822,9 @@ class PosTab(QtWidgets.QWidget):
                               nequick=neq)
         self.fs = tt.tracks[0].fs
         e = self.main.input(quiet=True)
-        est = es.Estimator(self.fs, self.estimator_params(F_L1 - e["fc"] if e else 0.0),
+        sys0 = _system(tt.tracks[0])
+        est = es.Estimator(self.fs, self.estimator_params(_band_offset(sys0, e["fc"]) if e
+                                                          else 0.0),
                            self.interval.value())
         self.solutions = po.positions(chans, self.fs, self.interval.value(), corr,
                                       self.mask.value(), estimator=est)
@@ -1765,8 +1838,9 @@ class PosTab(QtWidgets.QWidget):
                 ref = None
         from .bcnav1 import BDT_WEEK_OFFSET
         from .inav import GST_WEEK_OFFSET
-        offset = {"gps": 0, "galileo": GST_WEEK_OFFSET, "beidou": BDT_WEEK_OFFSET}
-        week = next((k.week + offset[_system(k)] for sys_ in ("gps", "galileo", "beidou")
+        offset = {"gps": 0, "galileo": GST_WEEK_OFFSET, "beidou": BDT_WEEK_OFFSET, "glonass": 0}
+        week = next((k.week + offset[_system(k)] for sys_ in ("gps", "galileo", "beidou",
+                                                               "glonass")
                      for k in nt.channels if _system(k) == sys_ and k.week is not None), None)
         leap, _src = po.leap_seconds_from(nt.channels)
         self.summ = po.summary(self.solutions, ref, week, leap, chans) if self.solutions else None
@@ -2050,6 +2124,12 @@ class LiveTab(QtWidgets.QWidget):
         m.settings.setValue("live/systems", self.systems.currentIndex())
         wide = self.wide_on.isChecked()
         m.settings.setValue("live/wide", wide)
+        glonass = self.SYSTEMS[self.systems.currentIndex()][1] == ("glonass",)
+        if glonass and (wide or self.sbas_on.isChecked()):
+            QtWidgets.QMessageBox.warning(self, "GNSS-Lab", "GLONASS runs alone on its own band "
+                                          "(10 MS/s at 1601.71875 MHz): switch off wideband "
+                                          "and EGNOS.")
+            return
         cache = live.default_cache_path() if self.cache.isChecked() else None
         e = None
         try:
@@ -2060,6 +2140,11 @@ class LiveTab(QtWidgets.QWidget):
                     par = hackrf.RecordParams(**{**par.__dict__, "fs": wideband.WIDE_FS,
                                                  "fc": wideband.WIDE_FC,
                                                  "bandwidth": wideband.WIDE_BW})
+                if glonass:
+                    from . import glonass as glo
+                    par = hackrf.RecordParams(**{**par.__dict__, "fs": glo.FS_BAND,
+                                                 "fc": glo.F_CENTER,
+                                                 "bandwidth": glo.FILTER_HZ})
                 cap = None
                 if self.capture.isChecked():
                     cap = str(m.suggest(time.strftime("gps_live_%Y%m%d_%H%M%S.bin")))
@@ -2077,7 +2162,7 @@ class LiveTab(QtWidgets.QWidget):
                 if wide and abs(fs_file - 20e6) > 1:
                     raise ValueError("B1I (wideband) needs a wideband recording at 20 MS/s "
                                      f"– the chosen one has {fs_file / 1e6:g} MS/s")
-                if wide:
+                if wide or (glonass and fs_file):
                     e = dict(e, fs=fs_file)
                 source = live.FileSource(e["file"], e["fs"], e["format"],
                                          speed=1.0 if kind == 1 else 0.0)
@@ -2102,7 +2187,8 @@ class LiveTab(QtWidgets.QWidget):
                              systems=systems,
                              offset_prior=stored_offset() or None,
                              estimator=m.pos_tab.estimator_params(
-                                 F_L1 - e["fc"] if kind and e and not wide else 0.0))
+                                 _band_offset("glonass" if glonass else "gps", e["fc"])
+                                 if kind and e and not wide else 0.0))
         self._drift_origin = "live" if kind == 0 else e["file"]
         self.worker = LiveWorker(live.LiveReceiver(source, lp), self)
         self.worker.state.connect(self.show_state)
@@ -2647,10 +2733,11 @@ class MainWindow(QtWidgets.QMainWindow):
         box.setTextFormat(QtCore.Qt.RichText)
         box.setText(
             f"<h3>GNSS-Lab {__version__}</h3>"
-            "<p>GNSS software receiver (GPS L1 C/A, Galileo E1, BeiDou B1C) for IQ recordings "
-            "of the HackRF One – a "
+            "<p>GNSS software receiver (GPS L1 C/A, Galileo E1, BeiDou B1C/B1I, EGNOS and "
+            "GLONASS L1OF) for IQ recordings of the HackRF One – a "
             "learning project: satellite search, tracking, navigation message, "
-            "position and live operation, stage by stage.</p>"
+            "position, live operation, jamming/spoofing guard, OSNMA and space weather, "
+            "stage by stage.</p>"
             "<p><b>Receive only.</b> Synthetic signals are generated as files only "
             "and must never be transmitted.</p>"
             "<p>Copyright Stefan Junger<br>"

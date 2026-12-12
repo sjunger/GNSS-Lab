@@ -66,6 +66,9 @@ from . import b1i as b1i_mod
 from . import d1nav
 from . import d2nav
 from .b1itracking import B1ITracker
+from . import glonass as glo
+from . import gnav
+from .glotracking import GlonassTracker
 
 C = po.C
 EPH_VALID_S = 7200.0                 # use an ephemeris ±2 h around t_oe
@@ -76,8 +79,10 @@ SYSTEM_INFO = {
     "galileo": (GalileoTracker, 250, gal.PRNS, "Galileo", 40),
     "beidou": (BeidouTracker, 100, bds.PRNS, "BeiDou", 80),
     "b1i": (B1ITracker, 1000, b1i_mod.PRNS, "BeiDou B1I", 20),   # needs a WideSource
+    "glonass": (GlonassTracker, 1000, glo.PRNS, "GLONASS", 1),   # own band (stage 9)
 }
-CARRIER = {"b1i": b1i_mod.F_CARRIER}          # other systems: F_L1
+# other systems: F_L1; GLONASS: the band centre (each channel is ±4 MHz from it)
+CARRIER = {"b1i": b1i_mod.F_CARRIER, "glonass": glo.F_CENTER}
 
 
 def search_ms(system: str, ms: int) -> int:
@@ -98,7 +103,8 @@ def _health_text(eph: dict) -> str:
 
 def sat_text(i: int) -> str:
     """Satellite name in messages: 'PRN 5' for GPS, 'E11' for Galileo, 'C30'/'C30i' for BeiDou."""
-    return po.sat_label(i) if po.system_of(i) in ("galileo", "beidou", "b1i") else f"PRN {i}"
+    return po.sat_label(i) if po.system_of(i) in ("galileo", "beidou", "b1i", "glonass") \
+        else f"PRN {i}"
 
 
 # ---------------------------------------------------------------------------
@@ -760,6 +766,8 @@ def search_job(iq: np.ndarray, start: int, fs: float, prns: Sequence[int],
             par = bds.acq_params(fs, ms=ms, prns=list(prns))
         elif system == "b1i":
             par = b1i_mod.acq_params(fs, ms=ms, prns=list(prns))
+        elif system == "glonass":
+            par = glo.acq_params(fs, ms=ms, prns=list(prns))
         else:
             par = AcqParams(fs=fs, ms=ms, prns=list(prns))
         res = acquire(iq, par, start_sample=start, offset_hz=offset_hz,
@@ -843,6 +851,8 @@ class LiveChannel:
     subframes: Dict[int, nv.Subframe] = field(default_factory=dict)   # by TOW count
     frames: Dict[int, bcnav1.Frame] = field(default_factory=dict)   # BeiDou: by absolute period
     d1: Dict[int, "d1nav.D1Subframe"] = field(default_factory=dict)  # B1I: by absolute period
+    glo_strings: int = 0                           # GLONASS: strings in the window
+    glo_have: list = field(default_factory=list)   # … and their numbers m
     time_mark: Optional[tuple] = None              # (absolute code period, transmit time)
     eph: Optional[dict] = None
     eph_source: str = ""
@@ -874,6 +884,10 @@ class LiveChannel:
     @property
     def b1i(self) -> bool:
         return self.system == "b1i"
+
+    @property
+    def glonass(self) -> bool:
+        return self.system == "glonass"
 
     @property
     def periods_per_s(self) -> int:
@@ -1475,7 +1489,7 @@ class LiveReceiver:
         A narrow span (Doppler known to a few Hz) gets finer steps."""
         from .acquisition import AcqParams, acquire
         system = f.get("system", "gps")
-        ms = 40 if system in ("gps", "b1i") else 200
+        ms = 40 if system in ("gps", "b1i", "glonass") else 200
         iq, start = self._ring(system).latest(ms * samples_per_ms(self.fs))
         kw = dict(ms=ms, prns=[f["prn"]], doppler_center=f["doppler"], doppler_max=span)
         fine = span <= 100.0
@@ -1485,6 +1499,8 @@ class LiveReceiver:
             par = bds.acq_params(self.fs, doppler_step=25.0, **kw)
         elif system == "b1i":
             par = b1i_mod.acq_params(self.fs, doppler_step=25.0 if fine else 125.0, **kw)
+        elif system == "glonass":
+            par = glo.acq_params(self.fs, doppler_step=25.0 if fine else 125.0, **kw)
         else:
             par = AcqParams(fs=self.fs, doppler_step=25.0 if fine else 125.0, **kw)
         try:
@@ -1634,6 +1650,9 @@ class LiveReceiver:
                 continue
             if lc.b1i:
                 self._navigation_b1i(lc)
+                continue
+            if lc.glonass:
+                self._navigation_glonass(lc)
                 continue
             tr = lc.tracker.track(copy=False)
             nk = nv.decode_channel(tr, self.source.reference_time)
@@ -1804,6 +1823,27 @@ class LiveReceiver:
                 beta = ", D2 decoder beta – untested" if eph.get("geo") else ""
                 self.report(f"{po.sat_label(lc.prn)}: ephemeris received (AODE {eph['iode']}"
                             f"{beta})")
+
+    def _navigation_glonass(self, lc: LiveChannel) -> None:
+        """L1OF: decode the stored window (36 s hold a whole 30-s frame); the
+        time of the strings comes from tk (string 1), the day from NT/N4."""
+        tr = lc.tracker.track(copy=False)
+        ch = gnav.decode_track(tr, self.leap_other if self.leap_other is not None else 18)
+        lc.glo_strings = len(ch.strings)
+        lc.glo_have = sorted({s.m for s in ch.strings})
+        tm = ch.time_mark()
+        if tm is not None:
+            if lc.time_mark is None:
+                self.report(f"{po.sat_label(lc.sid)}: time mark from string "
+                            f"{ch.strings[0].m} (GPS {tm['tow_s']:.0f} s)")
+            lc.time_mark = (tm["period"] + tr.k0, tm["tow_s"])     # GPS time
+        eph = ch.ephemeris
+        if eph is not None:
+            lc.week = eph["week"]
+            if lc.eph is None or lc.eph.get("toe") != eph.get("toe"):
+                lc.eph, lc.eph_source = eph, "received"
+                self.report(f"{po.sat_label(lc.sid)}: ephemeris received (slot {eph['slot']}, "
+                            f"tb {eph['tb'] / 60:.0f} min)")
 
     def _take_almanacs(self, system: str, almanacs: Dict[int, dict], week: Optional[int],
                        tow: Optional[float]) -> None:
@@ -2024,6 +2064,9 @@ class LiveReceiver:
             state = "unhealthy – not used"
         elif lc.eph is not None and lc.time_mark is not None:
             state = "ready"
+        elif lc.glonass:
+            state = (f"ephemeris (strings {lc.glo_have})" if lc.glo_have else
+                     "PLL, searching time marks (2 s)")
         elif lc.b1i:
             have = sorted({sf.fra_id for sf in lc.d1.values()})
             state = (f"ephemeris (subframes {have})" if have else

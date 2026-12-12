@@ -134,6 +134,9 @@ class Track:
             return f"C{self.prn:02d}"
         if self.system == "b1i":
             return f"C{self.prn:02d}i"
+        if self.system == "glonass":
+            from .glonass import label
+            return label(self.prn)
         return f"E{self.prn:02d}" if self.system == "galileo" else f"PRN {self.prn}"
 
     def __len__(self):
@@ -542,6 +545,9 @@ def track_channel(path: str, start: ChannelStart, par: TrackParams) -> Track:
     elif start.system == "b1i":
         from .b1itracking import tracker_class
         v = tracker_class(start.prn)(reader, start, par, capacity=n_max)
+    elif start.system == "glonass":
+        from .glotracking import GlonassTracker
+        v = GlonassTracker(reader, start, par, capacity=n_max)
     elif start.system == "sbas":
         from .sbas import SbasTracker
         v = SbasTracker(reader, start, par, capacity=n_max)

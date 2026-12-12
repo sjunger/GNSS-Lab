@@ -6,7 +6,8 @@
 > navigation, timing or any safety-related purpose. Interfaces and file
 > formats may change at any time.
 
-A GNSS receiver in Python (GPS L1 C/A; since stage 6B Galileo E1, since stage 7 BeiDou B1C and B1I),
+A GNSS receiver in Python (GPS L1 C/A; since stage 6B Galileo E1, since stage 7 BeiDou B1C and B1I,
+since stage 9 GLONASS L1OF on its own band),
 built step by step, that processes IQ data
 from a **HackRF One** – from the satellite search to your own position.
 It is a learning project: every stage can be followed, visualised and tested
@@ -16,7 +17,7 @@ automatically with synthetic data (see [Inspiration](#inspiration)).
 > Generated GPS signals must never be transmitted.
 
 **Manual:** [docs/GNSS-Lab-Manual.pdf](docs/GNSS-Lab-Manual.pdf) – user manual
-(PDF, 17 pages) with installation, quick start, all tabs of the user interface
+(PDF, 20 pages) with installation, quick start, all tabs of the user interface
 with screenshots, command line reference, live operation, guard, OSNMA, EGNOS and
 troubleshooting.
 
@@ -51,6 +52,15 @@ channels:
 | 6D | EGNOS/SBAS: corrections, ionospheric grid, protection levels (HPL/VPL) | done | `gnsslab sbas`, `pos --sbas`, `live --sbas` → [docs](docs/stage6_sbas.md), [message types](docs/sbas_message_types.md) |
 | 7 | BeiDou B1C: Weil codes, acquisition, tracking, B-CNAV1 (BCH, LDPC), common GPS + Galileo + BeiDou position, live operation; BDGIM ionosphere, GPS–BeiDou bias, almanacs of all systems and a search prediction; BeiDou B1I (1561.098 MHz) from a 20 MS/s wideband recording, D1 message, D2 of the GEOs with the corrections and ionosphere grid over China (beta, untested), also live (`--wide`) | done | `gnsslab pos`/`live --system all`, `record --wide`, `split`, `pos --b1i`, `live --wide` → [docs](docs/stage7_beidou.md) |
 | 8 | Space weather: Kp, solar wind, X-ray flares and F10.7 as context of recordings, positions, live operation and the guard; ionosphere weighting in the Kalman filter; own measurements: S4, ΔTEC/ROTI from code minus carrier, B1C/B1I carrier pair | done | `gnsslab spaceweather`, `iono`, `pos`/`live` → [docs](docs/stage8_spaceweather.md) |
+| 9 | GLONASS L1OF: 14 FDMA channels, 511-chip code, meander and time marks, strings with Hamming code, state-vector orbit (Runge-Kutta, PZ-90.02), GLONASS-only position from its own band recording (10 MS/s at 1601.71875 MHz), also live; tested with synthetic signals, real-signal test open | done | `gnsslab record --glonass`, `pos`/`live --system glonass` → [docs](docs/stage9_glonass.md) |
+
+Planned and possible extensions:
+
+| Item | Content | Status |
+|---|---|---|
+| – | GLONASS at the antenna: first recording and live run (stage 9 was built with synthetic signals). The upper channels lie at the edge of the antenna band. | open |
+| – | Other bands: GPS L2C/L5, Galileo E5a/E5b/E6, BeiDou B2a/B2b/B3I, GLONASS G2. The HackRF tunes to them, but only one band at a time, and the antenna used here covers only 1561–1602 MHz (GLONASS channels +1 … +6 lie just above) – a multi-band antenna would be needed. Benefit: dual-frequency, ionosphere-free positions. | open, needs hardware |
+| – | Second HackRF: two bands at the same time (e.g. L1 + B1I wideband and GLONASS, or L1 and L5 with a multi-band antenna and a splitter). The clocks would be coupled (CLKOUT → CLKIN, 10 MHz) and the start triggered in hardware, so that both streams share one time base. | possible option, no hardware bought |
 
 > **Renamed.** Until December 2026 the project was called *GPS-Lab*. The
 > command `gpslab` still works as an alias of `gnsslab`; settings, the
@@ -162,6 +172,8 @@ gnsslab pos ~/gps_l1_60s.bin --solver ls --no-smoothing    # single epochs as in
 gnsslab live                                                # live with the HackRF
 gnsslab live --file ~/gps_l1_60s.bin                        # replay a recording in real time
 gnsslab guard ~/gps_live_20261209_182533.bin --save g.png   # check for jamming/spoofing
+gnsslab record ~/glo_60s.bin --glonass --duration 60        # GLONASS band, 10 MS/s at 1601.72 MHz
+gnsslab pos ~/glo_60s.bin --system glonass                  # GLONASS-only position
 
 # Without hardware: generate and evaluate a synthetic recording
 gnsslab synth test.bin --duration 1 --seed 1
@@ -223,6 +235,10 @@ gnsslab/
   b1i.py           stage 7: BeiDou B1I Gold codes, Neumann-Hoffman code
   b1itracking.py   stage 7: B1I tracking (GPS channel, bit start from the NH pattern)
   d1nav.py         stage 7: BeiDou D1 (BCH(15,11), subframes, ephemeris, almanac, UTC)
+  glonass.py       stage 9: GLONASS L1OF channels (FDMA), 511-chip code, channel shift
+  glotracking.py   stage 9: GLONASS tracking (GPS channel on the channel carrier, meander sync)
+  gnav.py          stage 9: GLONASS strings (time marks, relative code, Hamming), ephemeris,
+                   GLONASS time, Runge-Kutta orbit in PZ-90.02, encoder for tests
   wideband.py      stage 7: split a 20 MS/s wideband recording (file or live stream) into L1 and B1I
   spaceweather.py  stage 8: space weather files (NOAA SWPC, GFZ), scales, conditions
   ionomon.py       stage 8: S4, ΔTEC/ROTI from code minus carrier, B1C/B1I carrier pair

@@ -468,6 +468,9 @@ def clock_correction(eph: dict, t: float, with_tgd: bool = True) -> float:
     if eph.get("system") == "b1i":                    # D1 on B1I (TGD1), BDT = GPS − 14 s
         from . import d1nav
         return d1nav.clock_correction(eph, t - d1nav.BDT_GPS_S, with_tgd)
+    if eph.get("system") == "glonass":                # stage 9: −τn + γn·(t − tb)
+        from . import gnav
+        return gnav.clock_correction(eph, t)
     dt = _time_diff(t, eph["toc"])
     d = eph["af0"] + eph["af1"] * dt + eph["af2"] * dt * dt
     d += F_REL * eph["e"] * eph["sqrt_a"] * math.sin(eccentric_anomaly(eph, t))

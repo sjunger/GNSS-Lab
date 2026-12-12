@@ -61,6 +61,7 @@ Planned and possible extensions:
 | – | GLONASS at the antenna: first recording and live run (stage 9 was built with synthetic signals). The upper channels lie at the edge of the antenna band. | open |
 | – | Other bands: GPS L2C/L5, Galileo E5a/E5b/E6, BeiDou B2a/B2b/B3I, GLONASS G2. The HackRF tunes to them, but only one band at a time, and the antenna used here covers only 1561–1602 MHz (GLONASS channels +1 … +6 lie just above) – a multi-band antenna would be needed. Benefit: dual-frequency, ionosphere-free positions. | open, needs hardware |
 | – | Second HackRF: two bands at the same time (e.g. L1 + B1I wideband and GLONASS, or L1 and L5 with a multi-band antenna and a splitter). The clocks would be coupled (CLKOUT → CLKIN, 10 MHz) and the start triggered in hardware, so that both streams share one time base. | possible option, no hardware bought |
+| – | Multi-band antenna, e.g. SparkFun SPK6618H (survey antenna, 1150–1300 and 1520–1610 MHz: GPS L1/L2/L5, GLONASS G1/G2, Galileo E1/E5a/E5b/E6, BeiDou B1/B2/B3; LNA 38 dB, noise figure ≤ 1.8 dB, 3–5.5 V ≤ 48 mA – within the HackRF bias tee, but only just; TNC connector, 5/8" thread). It would cover all GLONASS G1 channels and the other bands; HackRF gain would have to be lowered (LNA 16–24 dB). Dual-frequency positions also need the second HackRF. | possible option, no hardware bought |
 
 > **Renamed.** Until December 2026 the project was called *GPS-Lab*. The
 > command `gpslab` still works as an alias of `gnsslab`; settings, the

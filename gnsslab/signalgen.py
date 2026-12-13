@@ -105,6 +105,8 @@ class Scenario:
     sats: list = field(default_factory=list)
     jammers: list = field(default_factory=list)
     fc: float = F_L1               # centre frequency of the receiver [Hz] (wideband: 1568.259 MHz)
+    # BeiDou D2 of the GEOs (beta): corrections in subframes 2–5, as d2nav.correction_infos
+    d2_corr: Optional[dict] = None
 
     def measured_doppler(self, sat: SatSignal) -> float:
         """Frequency at which the satellite appears in baseband [Hz]."""
@@ -180,7 +182,8 @@ class Generator:
                         lead = int(round((sow - fr) * 1000))       # ms since the frame start
                         wk = s.nav_week - d1nav.BDT_WEEK_OFFSET
                         eph = d2nav.example_ephemeris(s.prn, toe_for(fr), wk)
-                        nb = d2nav.encode_bits(eph, fr, n_d2 + lead // 2 + 2)
+                        nb = d2nav.encode_bits(eph, fr, n_d2 + lead // 2 + 2,
+                                               corr=sz.d2_corr)
                         b = (1.0 - 2.0 * nb).astype(np.float32)
                     else:
                         b = r.choice(np.array([-1.0, 1.0], dtype=np.float32), n_d2)

@@ -51,7 +51,7 @@ channels:
 | 6C | Accuracy: Doppler velocity, carrier smoothing, Kalman filter | done | `gnsslab pos`/`live --solver` → [docs](docs/stage6_accuracy.md) |
 | 6B | Galileo E1: codes, acquisition, tracking, I/NAV, common GPS + Galileo position, OSNMA, NeQuick G | done | `gnsslab pos --system both` → [docs](docs/stage6_galileo.md) |
 | 6D | EGNOS/SBAS: corrections, ionospheric grid, protection levels (HPL/VPL) | done | `gnsslab sbas`, `pos --sbas`, `live --sbas` → [docs](docs/stage6_sbas.md), [message types](docs/sbas_message_types.md) |
-| 7 | BeiDou B1C: Weil codes, acquisition, tracking, B-CNAV1 (BCH, LDPC), common GPS + Galileo + BeiDou position, live operation; BDGIM ionosphere, GPS–BeiDou bias, almanacs of all systems and a search prediction; BeiDou B1I (1561.098 MHz) from a 20 MS/s wideband recording, D1 message, D2 of the GEOs with the corrections and ionosphere grid over China (beta, untested), also live (`--wide`) | done | `gnsslab pos`/`live --system all`, `record --wide`, `split`, `pos --b1i`, `live --wide` → [docs](docs/stage7_beidou.md) |
+| 7 | BeiDou B1C: Weil codes, acquisition, tracking, B-CNAV1 (BCH, LDPC), common GPS + Galileo + BeiDou position, live operation; BDGIM ionosphere, GPS–BeiDou bias, almanacs of all systems and a search prediction; BeiDou B1I (1561.098 MHz) from a 20 MS/s wideband recording, D1 message, D2 of the GEOs with the corrections and ionosphere grid over China (beta, checked with a real recording from Shanghai), also live (`--wide`) | done | `gnsslab pos`/`live --system all`, `record --wide`, `split`, `pos --b1i`, `live --wide` → [docs](docs/stage7_beidou.md) |
 | 8 | Space weather: Kp, solar wind, X-ray flares and F10.7 as context of recordings, positions, live operation and the guard; ionosphere weighting in the Kalman filter; own measurements: S4, ΔTEC/ROTI from code minus carrier, B1C/B1I carrier pair | done | `gnsslab spaceweather`, `iono`, `pos`/`live` → [docs](docs/stage8_spaceweather.md) |
 | 9 | GLONASS L1OF: 14 FDMA channels, 511-chip code, meander and time marks, strings with Hamming code, state-vector orbit (Runge-Kutta, PZ-90.02), GLONASS-only position from its own band recording (10 MS/s at 1601.71875 MHz), also live; almanac and search prediction, hot start from the computer clock; real signals decoded without bit errors (position from real signals still needs a fourth visible satellite) | done | `gnsslab record --glonass`, `pos`/`live --system glonass` → [docs](docs/stage9_glonass.md) |
 | 10 | L5 band (1176.45 MHz): GPS L5 (IS-GPS-705J: I5/Q5 codes, NH10, CNAV), Galileo E5a (OS SIS ICD 2.1: E5a codes, CS20, F/NAV pages) and BeiDou B2a (BDS-SIS-ICD-B2a-1.0: Gold codes, 00010 and Weil secondary codes, B-CNAV2 with LDPC(96,48)) – tracking of the data components with secondary-code symbol sync, positions from each system alone or all three from one band recording, also live (10 MS/s) and in the user interface; tested with synthetic signals – real ones need a multi-band antenna | done | `gnsslab synth --l5 --e5a --b2a`, `pos`/`live --system l5+e5a+b2a` → [docs](docs/stage10_l5.md) |
@@ -290,7 +290,8 @@ gnsslab/
   resources/       app icon (PNG, ICO, ICNS), Galileo E1 code tables, BeiDou B1C code
                    parameters and LDPC matrices
 install.sh / install.bat, start.sh / start.bat
-tools/             helper scripts (icon, PDF manual: manual_screenshots.py, make_manual.py)
+tools/             helper scripts (icon, PDF manual: manual_screenshots.py, make_manual.py;
+                   convert_sjtu_b1.py: public BeiDou GEO recording → B1I band file)
 tests/             pytest tests (synthetic data)
 docs/              documentation per stage, user manual (GNSS-Lab-Manual.pdf)
 reference/         original script gps_acq.py (starting point)

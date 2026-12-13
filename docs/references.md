@@ -41,6 +41,12 @@ added here when they are used.
 | R. Hatch, *The synergism of GPS code and carrier measurements*, 3rd International Geodetic Symposium on Satellite Doppler Positioning, 1982 | Carrier smoothing of the pseudoranges (Hatch filter), [stage 6C](stage6_accuracy.md) |
 | Maidenhead locator system (IARU) | Locator from position and back, plausibility check |
 
+## Recordings of others
+
+| Source | Used for |
+|---|---|
+| ION GNSS SDR Metadata Standard, [sample data](https://sdr.ion.org/api-sample-data.html), data set "SJTU" (Shanghai Jiao Tong University), `SJTU_Beidou2-B1.dat` (750 MB, 60 s, 28 August 2017) | The only real BeiDou GEO signals available to GNSS-Lab: check of the D2 decoder (beta) and the D2 corrections. Downloaded, read only, not part of the repository; converted with `tools/convert_sjtu_b1.py`. Results in `docs/stage7_beidou.md`. |
+
 ## Software
 
 | Source | Used for |

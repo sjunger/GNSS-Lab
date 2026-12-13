@@ -1074,7 +1074,7 @@ def _d1_report(channels, source, args) -> None:
         e = k.ephemeris
         if not e:
             continue
-        print(f"\n C{k.prn:02d}i: {'GEO, D2 – BETA, untested' if e.get('geo') else 'MEO/IGSO'}, "
+        print(f"\n C{k.prn:02d}i: {'GEO, D2 – BETA' if e.get('geo') else 'MEO/IGSO'}, "
               f"AODE {e['iode']}, "
               f"toe {e['toe']:.0f} s, √A {e['sqrt_a']:.3f} √m, e {e['e']:.5f}, "
               f"i0 {np.degrees(e['i0']):.2f}°, clock a0 {e['af0'] * 1e6:+.3f} µs, "

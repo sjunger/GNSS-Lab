@@ -2255,6 +2255,8 @@ class LiveTab(QtWidgets.QWidget):
                             "authentication must not be used"),
         "EGNOS": ("green", "EGNOS fast correction (and long-term correction if its IODE "
                            "matches) applied to this GPS satellite"),
+        "D2 Δt": ("green", "BeiDou D2 (beta, checked with one real recording): the equivalent "
+                           "clock correction Δt of the GEOs is applied to this B1I satellite"),
     }
 
     def __init__(self, main):
@@ -2311,7 +2313,7 @@ class LiveTab(QtWidgets.QWidget):
                                 "Replay: a wideband recording (20 MS/s, 'gnsslab record "
                                 "--wide'). Needs more computing time. GEO satellites (C01–C05, "
                                 "C59–C63, D2 message with corrections and ionosphere grid over China): "
-                                "beta, untested with real signals.")
+                                "beta, checked with one real recording (Shanghai, 2017).")
         head.addWidget(self.wide_on)
         self._narrow = None                    # sample rate and centre before the checkbox
         self.wide_on.toggled.connect(self._wide_toggled)
@@ -2370,6 +2372,22 @@ class LiveTab(QtWidgets.QWidget):
         self.views = QtWidgets.QTabWidget()
         self.views.addTab(self.p_cloud, "Cloud")
         self.views.addTab(self.p_radar, "Radar")
+        # BeiDou D2 of the GEOs (beta): corrections per satellite and the ionosphere grid
+        d2w = QtWidgets.QWidget()
+        d2l = QtWidgets.QVBoxLayout(d2w)
+        d2l.setContentsMargins(0, 0, 0, 0)
+        self.d2_label = QtWidgets.QLabel("No D2 data – BeiDou GEOs (C01–C05, C59–C63) are "
+                                         "received in East Asia and the Pacific; needs the "
+                                         "wideband mode (B1I).")
+        self.d2_label.setWordWrap(True)
+        self.d2_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        d2l.addWidget(self.d2_label)
+        self.p_d2 = _plot("D2 ionosphere grid: vertical delay on B1I [m]",
+                          "longitude [°E]", "latitude [°N]")
+        self.p_d2.setXRange(68, 147, padding=0)
+        self.p_d2.setYRange(5, 57, padding=0)
+        d2l.addWidget(self.p_d2, 1)
+        self.views.addTab(d2w, "BeiDou D2 (beta)")
         self.views.setCurrentIndex(int(settings.value("live/view", 0)))
         self.views.currentChanged.connect(lambda i: self.main.settings.setValue("live/view", i))
         _radar(self.p_radar)
@@ -2402,6 +2420,42 @@ class LiveTab(QtWidgets.QWidget):
             m.fc.setValue(1575.42)
 
     # ---- start/stop
+    def _show_d2(self, d2: Optional[dict]) -> None:
+        """Tab 'BeiDou D2 (beta)': Δt/UDRE/RURA per satellite and the grid map."""
+        if not d2:
+            return
+        grey = _color("grey")
+        rows = []
+        for s in d2["sats"]:
+            dt = "–" if s["dt_m"] is None else f"{s['dt_m']:+.1f} m"
+            udre = "–" if s["udre_m"] is None or s["udre_m"] == float("inf") \
+                else f"{s['udre_m']:g} m"
+            rura = "∞" if s["rura_m"] == float("inf") else f"{s['rura_m']:g} m"
+            style = "" if s["usable"] else f" style='color:{grey}'"
+            rows.append(f"<tr{style}><td>C{s['prn']:02d}i</td><td align=right>{dt}</td>"
+                        f"<td align=right>{udre}</td><td align=right>{rura}</td>"
+                        f"<td align=right>{s['age_s']:.0f} s</td></tr>")
+        head = (f"<b>{d2['summary']}</b> – "
+                + ("applied" if d2.get("applied") else "<i>not applied (switched off)</i>")
+                + f"<br><span style='color:{grey}'>Beta, checked with one real recording (Shanghai, 2017). "
+                  "Δt is added to the B1I pseudorange; grey = not usable "
+                  "(too old, UDRE/RURA not available).</span>")
+        table = ("<table cellspacing=6><tr><th>Satellite</th><th>Δt</th><th>UDRE</th>"
+                 "<th>RURA</th><th>age</th></tr>" + "".join(rows) + "</table>") if rows else ""
+        self.d2_label.setText(head + table)
+        p = self.p_d2
+        p.clear()
+        if d2["grid"]:
+            lat, lon, d, _ = (np.array(v, dtype=float) for v in zip(*d2["grid"]))
+            top = max(float(d.max()), 1.0)
+            cmap = pg.colormap.get("viridis")
+            brushes = [pg.mkBrush(*[int(255 * c) for c in cmap.map(v / top, mode="float")[:3]],
+                                  220) for v in d]
+            p.addItem(pg.ScatterPlotItem(lon, lat, size=11, brush=brushes, pen=None,
+                                         symbol="s"))
+            p.setTitle(f"D2 ionosphere grid: vertical delay on B1I, 0 … {top:.1f} m "
+                       f"({len(d)} valid points)", size="10pt")
+
     def button_pressed(self):
         if self.worker is not None:
             self.stop()
@@ -2552,6 +2606,7 @@ class LiveTab(QtWidgets.QWidget):
             parts.append("<b>finished</b>")
         self.status.setText(" · ".join(parts))
         self._show_guard(z.get("guard"))
+        self._show_d2(z.get("d2"))
 
         # channel table
         chans = z["channels"]

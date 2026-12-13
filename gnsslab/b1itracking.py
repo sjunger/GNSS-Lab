@@ -13,7 +13,7 @@ are formed as for GPS.
 
 GEO satellites send D2 (500 bit/s, 2 ms bits, no NH code): B1IGeoTracker
 finds the bit start among 2 code periods and integrates coherently over one
-bit (2 ms). Beta – untested with real signals (gnsslab/d2nav.py).
+bit (2 ms). Beta – checked with one real recording (Shanghai, 2017) (gnsslab/d2nav.py).
 """
 
 from __future__ import annotations

@@ -30,7 +30,7 @@ written to files, never transmitted.
 | L1 | BeiDou B1C (B-CNAV1) | ✅ | ✅ | ✅ | ✅ | 3 satellites, all frames without symbol errors, all CRCs valid |
 | L1 | EGNOS (SBAS L1) | ✅ | ✅ | ✅ | ✅ | S121: 877 of 898 messages with valid CRC (15 min) |
 | wide (1568.259 MHz, 20 MS/s) | BeiDou B1I D1 | ✅ | ✅ | ✅ | ✅ | live with GPS, Galileo, B1C and B1I: 10 satellites, PDOP 2.7 |
-| wide | BeiDou B1I D2 (GEOs) | 🧪 | 🧪 | ⏳ | 🧪 | beta, untested with real signals |
+| wide | BeiDou B1I D2 (GEOs) | ✅ | 🧪 | ⏳ | 🧪 | beta. Real: one public 60-s recording from Shanghai (2017), all five GEOs decoded, B1I-only position 0.5–1.2 m from the published antenna position. Live test: Δt removes synthetic range errors; GUI tab *BeiDou D2 (beta)* |
 | glonass (1601.71875 MHz, 10 MS/s) | GLONASS L1OF | ✅ (partly) | ✅ (partly) | ⏳ | ✅ (partly) | 3 satellites decoded without bit errors, ephemeris and almanac. No position yet: needs a fourth satellite |
 | l5 (1176.45 MHz, 10/20 MS/s) | GPS L5 (CNAV) | 🧪 | 🧪 | ⏳ | 🧪 | – (needs a multi-band antenna) |
 | l5 | Galileo E5a (F/NAV) | 🧪 | 🧪 | ⏳ | 🧪 | – (needs a multi-band antenna) |
@@ -67,7 +67,7 @@ recordings work too.
 * **GLONASS:** a position from real signals needs a fourth visible
   satellite (recording outdoors). Live in real time with 8 or more channels
   is still to be tested.
-* **BeiDou B1I D2:** untested with real signals (beta).
+* **BeiDou B1I D2:** checked with only one real recording (60 s, Shanghai). Whether D2 improves the position needs longer recordings; live with the HackRF needs a site in East Asia (beta).
 * **OSNMA:** root key signature (public key 2) and the live root key with
   more than one OSNMA satellite.
 * **Other bands:** GPS L2C, Galileo E5b/E6, BeiDou B2b/B3I, GLONASS G2 –

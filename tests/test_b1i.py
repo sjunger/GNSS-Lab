@@ -320,3 +320,107 @@ def test_d2_corrections_in_the_measurement_model():
     m2 = po.sat_model(eph, tsv, x, po.Corrections(ionosphere=False, bds_d2=c),
                       nv.EXAMPLE_IONO_UTC, lla)
     assert m2.model - m0.model == pytest.approx(-1.7, abs=1e-9)
+
+
+class _PairSource:
+    """L1 band file and B1I band file on one sample axis, as live.WideSource
+    delivers them (a wideband recording at 20 MS/s would take far longer to
+    generate)."""
+
+    def __new__(cls, l1, b1, fs):
+        from gnsslab import iq as iqm, live
+
+        class Pair(live.FileSource):
+            def fetch(self, n):
+                blocks = super().fetch(n)
+                for s, x in blocks:
+                    self.sizes[s] = x.size
+                return blocks
+
+            def take_band(self, start):
+                return iqm.read_iq(b1, "int8", start, self.sizes.pop(start)).astype(np.complex64)
+
+        src = Pair(l1, fs, "int8", speed=0)
+        src.sizes = {}
+        return src
+
+
+def test_d2_live_corrections_remove_range_errors(tmp_path):
+    """Live, synthetic receiver in Wuhan (beta): two GEOs (C01, C03) send D2 with
+    Δt for two MEO satellites whose signals carry a range error of +12 m and
+    −8 m. The live receiver tracks the GEOs with 2-ms bits, decodes D2, takes
+    the GEO ephemerides after 30 s and applies Δt: the errors vanish from the
+    solution. With --no-d2 they remain."""
+    import dataclasses
+    from gnsslab import live
+    # GPS frame after 3 s, BeiDou D1 frame after 17 s: all ephemerides within 40 s
+    t0 = 345627.0
+    kw = dict(fs=4e6, max_sats=6, seed=3, b1i_sats=3, b1i_geo=True, cn0=(43, 47))
+    sz, _ = po.scenario_from_orbits(30.6, 114.3, 50.0, t0, 40.0, **kw)
+    meo = sorted(s.prn for s in sz.sats if s.system == "b1i" and not b1i.is_geo(s.prn))
+    bias = {meo[0]: 12.0, meo[1]: -8.0}
+    sz, _ = po.scenario_from_orbits(30.6, 114.3, 50.0, t0, 40.0, range_bias_m=bias, **kw)
+    gps = [s for s in sz.sats if s.system == "gps"]
+    bds = [s for s in sz.sats if s.system == "b1i" and (not b1i.is_geo(s.prn) or s.prn in (1, 3))]
+    assert set(bias) <= {s.prn for s in bds}
+    l1, b1 = str(tmp_path / "l1.bin"), str(tmp_path / "b1i.bin")
+    sg.generate_file(l1, dataclasses.replace(sz, sats=gps), 40.0)
+    sg.generate_file(b1, dataclasses.replace(sz, sats=bds, fc=b1i.F_CARRIER, seed=4,
+                                             d2_corr={"dt": {p: -b for p, b in bias.items()}}),
+                     40.0)
+    biased = {f"C{p:02d}i" for p in bias}
+    for d2 in (True, False):
+        msgs = []
+        rx = live.LiveReceiver(_PairSource(l1, b1, 4e6),
+                               live.LiveParams(fs=4e6, systems=("gps", "b1i"),
+                                               wait_for_search=True, guard=False,
+                                               spaceweather=False, d2=d2),
+                               message=msgs.append)
+        rx.run()
+        text = "\n".join(msgs)
+        assert "C01i: ephemeris received (AODE 1, D2 decoder beta" in text, text
+        assert "applied" in text if d2 else "not applied (switched off)" in text
+        assert rx.d2.counts()[0] == 2
+        sol = rx.solutions[-1]
+        used = {po.sat_label(k): v for k, v in sol.residuals.items()}
+        assert len(used) >= 8 and {"C01i", "C03i"} <= set(used), used
+        if d2:      # Δt removes the range errors: every satellite fits
+            assert biased <= set(used) and max(map(abs, used.values())) < 2.0, used
+        else:       # without Δt: a biased satellite is thrown out or the fit suffers
+            assert not biased <= set(used) or max(map(abs, used.values())) > 5.0, used
+
+
+def test_d2_state_and_live_tab(tmp_path):
+    """D2 for the display: Δt/UDRE/RURA per satellite (usable or not), valid grid
+    points; the live tab shows them in its tab 'BeiDou D2 (beta)'."""
+    import os
+    pytest.importorskip("PySide6")
+    pytest.importorskip("pyqtgraph")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    corr = {"dt": {6: 1.3, 8: -2.5, 11: 0.4}, "udrei": {11: 14},
+            "grid": {i: (1.0 + 0.125 * (i % 8), 4) for i in range(1, 161)}}
+    _, c = _d2_corrections(corr, frames=13)              # grid pages 1–13: IGP 1–160
+    z = c.state()
+    by = {s["prn"]: s for s in z["sats"]}
+    assert by[6]["dt_m"] == pytest.approx(1.3) and by[6]["usable"]
+    assert by[11]["udrei"] == 14 and not by[11]["usable"]       # not monitored
+    assert len(z["grid"]) == 160 and z["geos"] == [3]
+    lat, lon, d, g = z["grid"][0]
+    assert (lat, lon) == d2nav_igp(1) and d == pytest.approx(1.125) and g == 4
+    from PySide6 import QtCore, QtWidgets
+    from gnsslab.gui import MainWindow
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    settings = QtCore.QSettings(str(tmp_path / "test.ini"), QtCore.QSettings.IniFormat)
+    w = MainWindow(settings)
+    lt = w.live_tab
+    lt._show_d2(dict(z, applied=True))
+    text = lt.d2_label.text()
+    assert "C06i" in text and "+1.3 m" in text and "applied" in text
+    assert any(lt.views.tabText(i) == "BeiDou D2 (beta)" for i in range(lt.views.count()))
+    assert len(lt.p_d2.listDataItems()) == 1
+    w.close()
+
+
+def d2nav_igp(igp):
+    from gnsslab import d2nav
+    return d2nav.igp_position(igp)

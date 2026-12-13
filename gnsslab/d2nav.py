@@ -1,10 +1,12 @@
 """BeiDou D2 navigation message of the GEO satellites on B1I – BETA.
 
-**Beta, untested with real signals.** From Central Europe no BeiDou GEO is
-received (only C05 reaches about 14° elevation); the decoder is checked
-against the bit allocation of BDS-SIS-ICD-B1I-3.0 (section 5.3, figures
-5-14 to 5-18), its own encoder and synthetic signals. Users in Asia and the
-Pacific, where the GEOs stand high, are the ones who can confirm it.
+**Beta.** From Central Europe no BeiDou GEO is received (only C05 reaches
+about 14° elevation). The decoder is checked against the bit allocation of
+BDS-SIS-ICD-B1I-3.0 (section 5.3, figures 5-14 to 5-18), its own encoder,
+synthetic signals and one real recording: 60 s from Shanghai, 28 August
+2017 (ION GNSS SDR sample data, see docs/stage7_beidou.md). All five GEOs
+C01–C05 were decoded there. Users in Asia and the Pacific, where the GEOs
+stand high, can confirm it over longer times.
 
 D2 (ICD 5.3): 500 bit/s, one bit = 2 code periods, no Neumann-Hoffman
 code. Subframe = 300 bits (0.6 s) with the same word structure, preamble
@@ -40,7 +42,7 @@ from .d1nav import (_HEAD, ALMANAC, BDT_GPS_S, BDT_WEEK_OFFSET, INFO_BITS, MU_BD
                     PI, PREAMBLE, SUBFRAME_BITS, UTC_PAGE, D1Channel, D1Subframe,
                     decode_subframe, encode_subframe, read_fields, write_fields)
 
-BETA_NOTE = "D2 decoder (GEO) is beta – untested with real signals"
+BETA_NOTE = "D2 decoder (GEO) is beta – checked with one real recording (Shanghai, 2017)"
 BIT_PERIODS = 2                    # code periods per D2 bit
 BIT_RATE = 500
 FRAME_S = 3
@@ -422,6 +424,25 @@ class D2Corrections:
         if used < 3 or wsum <= 0:
             return None
         return fpp * num / wsum, fpp * fpp * var / wsum
+
+    def state(self, t: Optional[float] = None) -> dict:
+        """For the display (live tab): GEOs, per satellite the newest Δt/UDRE/RURA
+        (with whether it is usable at t) and the valid grid points."""
+        if t is None:
+            times = [x for h in self.sat.values() for x in h] + [g[2] for g in self.grid.values()]
+            t = max(times) if times else 0.0
+        sats = []
+        for prn in sorted(self.sat):
+            h = self.sat[prn]
+            last = max(h, key=lambda x: -_age(t, x) if _age(t, x) >= 0 else -1e9)
+            dt, ru, ud = h[last]
+            sats.append({"prn": prn, "dt_m": dt, "rurai": ru, "udrei": ud,
+                         "rura_m": RURA_M[ru], "udre_m": None if ud is None else UDRE_M[ud],
+                         "age_s": _age(t, last), "usable": self.for_sat(prn, t) is not None})
+        grid = [(*igp_position(i), d, g) for i, (d, g, _) in sorted(self.grid.items())
+                if d < 63.75]
+        return {"geos": sorted(self.geos), "frames": self.frames, "sats": sats, "grid": grid,
+                "grid_points": len(self.grid), "summary": self.summary()}
 
     def summary(self) -> str:
         n_dt, n_igp = self.counts()

@@ -1883,7 +1883,7 @@ class LiveReceiver:
             if lc.eph is None or lc.eph.get("iode") != eph.get("iode") or \
                     lc.eph.get("toe") != eph.get("toe"):
                 lc.eph, lc.eph_source = eph, "received"
-                beta = ", D2 decoder beta – untested" if eph.get("geo") else ""
+                beta = ", D2 decoder beta" if eph.get("geo") else ""
                 self.report(f"{po.sat_label(lc.prn)}: ephemeris received (AODE {eph['iode']}"
                             f"{beta})")
 
@@ -2311,8 +2311,18 @@ class LiveReceiver:
             "residual": last.residuals.get(lc.prn) if last else None,
             "since_s": (self.ring.end - lc.begin) / self.fs,
             "osnma": self.osnma.label(lc.prn - po.GAL_ID)
-            if lc.galileo and self.osnma is not None else self._sbas_label(lc),
+            if lc.galileo and self.osnma is not None else
+            self._d2_label(lc) if lc.b1i else self._sbas_label(lc),
         }
+
+    def _d2_label(self, lc: LiveChannel) -> Optional[str]:
+        """B1I satellite with a usable D2 equivalent clock correction Δt (beta)."""
+        if not self.par.d2 or not self.d2.sat:
+            return None
+        t = self._gps_time_of(self.ring.end)
+        if t is None:
+            return None
+        return "D2 Δt" if self.d2.for_sat(lc.tracker.prn, t) is not None else None
 
     def load(self) -> Optional[float]:
         sig = sum(a for a, _ in self._last)
@@ -2346,6 +2356,8 @@ class LiveReceiver:
             dict(self.osnma.status(), summary=self.osnma.summary()),
             "sbas": None if self.sbas is None else
             self.sbas.state(self._gps_time_of(self.ring.end)),
+            "d2": dict(self.d2.state(), applied=self.par.d2)
+            if self.d2.geos or self.d2.grid else None,
         }
         self._new = []
         if last is not None:

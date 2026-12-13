@@ -157,7 +157,8 @@ recordings short, and process clean sections with `--skip` and
 
 ### Are the BeiDou GEO satellites (C01–C05, C59–C63) decoded on B1I?
 
-Yes, as a **beta** feature, untested with real signals. They broadcast the D2
+Yes, as a **beta** feature, checked with one real recording from Shanghai
+(60 s, 2017: all five GEOs decoded). They broadcast the D2
 message: 500 bit/s, 2 ms bits, no Neumann-Hoffman code. GNSS-Lab decodes
 their own orbit and clock (subframe 1, 30 s for a complete set) and the
 regional service: the equivalent clock corrections Δt with UDRE/RURA for

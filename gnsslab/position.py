@@ -1048,7 +1048,8 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
                          seed: int = 1, atmosphere: bool = True,
                          velocity_enu: Sequence[float] = (0.0, 0.0, 0.0),
                          b1i_sats: int = 0, glonass: bool = False, l5: bool = False,
-                         e5a: bool = False, b2a: bool = False):
+                         e5a: bool = False, b2a: bool = False, b1i_geo: bool = False,
+                         range_bias_m: Optional[Dict[int, float]] = None):
     """Signal scenario whose code phases, Dopplers and navigation data match a
     receiver at (lat, lon, height) and the example ephemerides.
 
@@ -1062,7 +1063,12 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
 
     b1i_sats adds up to that many BeiDou B1I satellites (MEO/IGSO, example D1
     ephemerides); their signals lie on 1561.098 MHz – generate them with a
-    Scenario of fc = b1i.F_CARRIER (separate band file).
+    Scenario of fc = b1i.F_CARRIER (separate band file). b1i_geo adds the
+    visible GEOs (D2, beta; example orbits at the slot longitudes of d2nav).
+
+    range_bias_m {B1I PRN: metres} delays the signal of these B1I satellites by
+    an extra range – an error that the D2 equivalent clock correction Δt of the
+    GEOs is meant to remove (test of the D2 corrections).
 
     l5 / e5a (stage 10): the L5 band at 1176.45 MHz with GPS L5 (CNAV) and/or
     Galileo E5a (F/NAV, example Galileo orbits) and/or BeiDou B2a (B-CNAV2,
@@ -1130,11 +1136,24 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
             if el >= mask_deg and all(abs(el - o[0]) > 0.01 for o in more):
                 more.append((el, prn, eph))
         candidates += sorted(more, key=lambda c: -c[0])[:b1i_sats]
+    if b1i_geo:
+        from . import b1i, d1nav, d2nav
+        toe_b = nav.toe_for((t_start - d1nav.BDT_GPS_S) % nav.WEEK_S)
+        for prn in b1i.PRNS:
+            if not b1i.is_geo(prn):
+                continue
+            eph = d1nav.position_ephemeris(
+                d2nav.example_ephemeris(prn, toe_b, week - d1nav.BDT_WEEK_OFFSET), prn)
+            _, az, el = signal_time(eph, rx, t_start, atmosphere=False)
+            if el >= mask_deg:
+                candidates.append((el, prn, eph))
     sats = []
     tau = np.linspace(0.0, duration, 9)
     for el, prn, eph in candidates:
         tsv = np.array([signal_time(eph, rx + v_ecef * x, t_start + x, atmosphere=atmosphere)[0]
                         for x in tau])
+        if range_bias_m and eph.get("system") == "b1i":
+            tsv = tsv - range_bias_m.get(prn, 0.0) / C          # longer path: older signal
         h2, h1, h0 = np.polyfit(tau, tsv - t_start - tau, 2)
         c0 = t_start + h0                              # satellite time at τ = 0
         m = math.ceil(c0 / 0.001)

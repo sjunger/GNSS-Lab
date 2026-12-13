@@ -334,7 +334,7 @@ def _assemble(ch: D1Channel) -> None:
 
 
 def decode_track(tr) -> D1Channel:
-    if b1i.is_geo(tr.prn):                         # D2 (GEO) – beta, untested
+    if b1i.is_geo(tr.prn):                         # D2 (GEO) – beta
         from . import d2nav
         return d2nav.decode_track(tr)
     from .navigation import bits_from_track

@@ -334,7 +334,7 @@ Ephemeris and clock are evaluated as for GPS, with the BeiDou constants
 (μ, Ω̇e), BDT = GPS − 14 s, the group delay TGD1 and, for GEOs, the extra
 rotation by −5° of the ICD.
 
-**D2 message of the GEOs – beta, untested with real signals**
+**D2 message of the GEOs – beta, checked with one real recording**
 (gnsslab/d2nav.py). The GEO satellites (C01–C05, C59–C63) send D2:
 500 bit/s, one bit per 2 code periods, no NH code. Subframes have the same
 300-bit word structure, preamble and BCH coding as D1 but last 0.6 s; a frame
@@ -370,10 +370,69 @@ models: EGNOS grid, then the D2 grid, then BDGIM / NeQuick G / Klobuchar.
 | Tracking (`B1IGeoTracker`) | bit start among 2 code periods (sign changes fall only on the bit start), PLL coherent over one bit (2 ms) |
 | Bit allocation | checked field by field against BDS-SIS-ICD-B1I-3.0 figures 5-14 to 5-18 and tables 5-24 to 5-28 |
 | Tested with | the encoder in `d2nav.py` (all five subframes, 120 frames: no bit errors, ephemeris exact to the last bit, Δt/UDREI/RURAI per satellite, 320 grid points); a synthetic 36-s GEO signal (C03, 45 dB-Hz) through acquisition, tracking and decoding with the time mark on the code start; the effect on the measurement model (`tests/test_b1i.py`) |
-| Not tested | real GEO signals – from Central Europe none is received (C05 at about 14° at most; none was found in the wideband recording of 11 December 2026) |
+| Real signals | one 60-s recording from Shanghai (2017, see below). From Central Europe no GEO is received (C05 at about 14° at most; none was found in the wideband recording of 11 December 2026) |
+
+**Live test with synthetic signals** (`tests/test_b1i.py`). The receiver
+is placed in Wuhan, with 6 GPS, 3 BeiDou MEO and the GEOs C01 and C03. The
+signals of two MEO satellites carry an extra range error of +12 m and −8 m.
+The GEOs broadcast Δt = −12 m and +8 m for them. The L1 and B1I band files
+are fed into the live receiver on one sample axis, as the wideband mode
+does. Results:
+
+- the GEOs are found, tracked with 2-ms bits and decoded;
+- their ephemerides are complete after 30 s;
+- Δt for both satellites is received;
+- with D2, all 11 satellites fit with residuals below 0.6 m;
+- with `--no-d2`, the receiver throws the +12 m satellite out of the
+  solution as an outlier, or the residuals grow beyond 5 m.
+
+The live grid needs pages 1–13 and 61–73 of subframe 5, which are 3 minutes
+apart. A short test therefore only covers the grid in the unit tests.
+
+**Real GEO signals** – ION GNSS SDR sample data, data set "SJTU"
+(`SJTU_Beidou2-B1.dat`, 750 MB, 60 s, Shanghai Jiao Tong University,
+28 August 2017, 08:11 BDT). It is a public recording, not part of GNSS-Lab;
+`tools/convert_sjtu_b1.py` turns it into a B1I band file.
+
+The `.sdrx` metadata describe two 4-bit streams per byte at 25 MS/s each,
+and a recording date of January 2016. Neither fits the file. The size
+(12.5 MB/s for 60 s), the spectrum and the acquisition all show one real IF
+stream instead: 25 MS/s, two consecutive samples per byte with the low
+nibble first, IF 6.25 MHz without spectral inversion. The decoded time
+(August 2017) matches the date on the ION page.
+
+| Check | Result |
+|---|---|
+| Search | C01–C05 (GEO), C06, C08, C09, C13 (IGSO), C31 (BDS-3 test satellite); C17 lost after 3 s |
+| D2 | all five GEOs: every subframe decoded, ephemeris complete (√A 6493.4–6493.6 √m ≈ 42 166 km, i0 3.3–5.3° in the ICD's GEO frame tilted by 5°), Δt for 15 satellites, 156 of 320 grid points |
+| D1 | C06, C08, C09, C13, C31: ephemerides complete (C31 health 1: not used) |
+| Doppler | measured minus orbit +92.6 Hz on all 9 satellites (spread 0.1 Hz): the common oscillator offset, which confirms the spectral orientation |
+| Position, B1I only, 9 satellites, PDOP 2.5 | against the published antenna position of the data set, over 60 epochs (table below) |
+
+| Solution | Horizontal | Height | Spread N | Residuals RMS |
+|---|---|---|---|---|
+| Kalman filter with D2 | 1.06 m | +2.27 m | 0.51 m | 0.3 m |
+| Kalman filter, `--no-d2` | 0.55 m | +2.93 m | 0.13 m | 0.5 m |
+| single epochs (LS) with D2 | 1.21 m | +1.83 m | 0.47 m | – |
+| single epochs (LS), `--no-d2` | 0.51 m | +2.66 m | 0.13 m | – |
+
+With the D2 corrections the measurements fit each other better: the
+residuals fall from 0.5 to 0.3 m RMS, and the height moves 0.7–0.8 m
+closer. The horizontal position, however, moves about 0.5 m further away
+and spreads more. Δt is updated every 18 s and jumps by a few decimetres
+each time. One minute from one site is too little to judge the benefit, and
+how accurate the published antenna position is remains unknown. The
+decoding itself, the orbit of the GEOs and the use of Δt are confirmed with
+real signals.
+
+**User interface.** The live tab has a tab *BeiDou D2 (beta)* beside
+*Cloud* and *Radar*. It shows the GEOs, and for each satellite Δt, UDRE,
+RURA and their age; grey means not usable. Below that is a map of the
+ionospheric grid: the vertical delay on B1I for each valid grid point. In
+the channel table, B1I satellites with a usable Δt are marked *D2 Δt*.
 
 CLI (`gnsslab nav --system b1i`, `gnsslab pos`), the live log and the GUI
-tooltip mark D2 results as "beta". `gnsslab pos --no-d2` and
+mark D2 results as "beta". `gnsslab pos --no-d2` and
 `gnsslab live --wide --no-d2` switch the corrections off. Reports from users
 in Asia and the Pacific, where the GEOs stand high, are welcome.
 

@@ -1769,7 +1769,14 @@ def cmd_live(args):
                          predict=not args.no_predict,
                          sbas=args.sbas, sbas_test=args.sbas_test,
                          sbas_ranging=args.sbas_ranging,
-                         sbas_ranging_anyway=args.sbas_ranging_anyway)
+                         sbas_ranging_anyway=args.sbas_ranging_anyway,
+                         adsb=args.adsb, adsb_source=args.adsb_source,
+                         adsb_radius_nm=args.adsb_radius, adsb_interval_s=args.adsb_interval)
+    if args.adsb:
+        from . import adsb
+        print(f"Aircraft (ADS-B): online data from {args.adsb_source} – the query sends a "
+              f"point rounded to {adsb.ROUND_DEG:g}° around the first fix; "
+              + adsb.SOURCES[args.adsb_source]["credit"])
     print("Ephemeris cache: " + (cache or "off"))
     print("Ctrl+C stops.\n")
     rx = live.LiveReceiver(source, lp, message=lambda t: print("  " + t))
@@ -2045,6 +2052,50 @@ def _recording_time(path: str):
     fs = getattr(_recording_time, "fs", 4e6)
     end = dt.datetime.fromtimestamp(os.path.getmtime(path), UTC)
     return end - dt.timedelta(seconds=n / fs), "file time minus length (approximate)"
+
+
+def _adsb_centre(args):
+    if args.center:
+        from .radar import parse_position
+        la, lo, _ = parse_position(args.center)
+        return la, lo
+    if not args.locator:
+        sys.exit("adsb: give --locator or --center")
+    from . import position as po
+    f = po.maidenhead_square(args.locator)
+    return f["lat"], f["lon"]
+
+
+def cmd_adsb(args):
+    """Stage 11: one query of the online ADS-B data and its assessment."""
+    import json as _json
+    from . import adsb
+    lat, lon = _adsb_centre(args)
+    print(f"Aircraft within {args.radius:.0f} NM of a point rounded to {args.round:g}° – "
+          f"source {args.source} ({adsb.SOURCES[args.source]['home']})")
+    try:
+        data = adsb.fetch(lat, lon, args.radius, args.source, step=args.round)
+    except adsb.FetchError as e:
+        sys.exit(f"Query failed: {e}")
+    w = adsb.Watch(source=args.source, radius_nm=args.radius)
+    z = w.assess(data)
+    from .guard import LEVELS
+    print(f"\n  jamming indicator:  {LEVELS[z.jam_level]:10s} {z.jam_text}")
+    print(f"  spoofing indicator: {LEVELS[z.spoof_level]:10s} {z.spoof_text}")
+    if args.list:
+        print("\n  flight    type          NIC NACp SIL  alt [ft]  GNSS")
+        for a in sorted(z.aircraft, key=lambda a: (a.quality == "good", a.flight)):
+            if a.adsb:
+                print(f"  {a.flight or a.hex:9s} {a.kind:13s} {a.nic if a.nic is not None else '–':>3} "
+                      f"{a.nac_p if a.nac_p is not None else '–':>4} "
+                      f"{a.sil if a.sil is not None else '–':>3} "
+                      f"{'–' if a.alt_ft is None else f'{a.alt_ft:.0f}':>9} {a.quality}")
+    print(f"\n  {adsb.SOURCES[args.source]['credit']}")
+    if args.json:
+        cl, co = adsb.round_centre(lat, lon, args.round)
+        with open(args.json, "w", encoding="utf-8") as fh:
+            _json.dump(z.as_dict(cl, co), fh, indent=1)
+        print(f"  saved: {args.json}")
 
 
 def cmd_spaceweather(args):
@@ -2446,6 +2497,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", metavar="FILE", help="show: save the conditions as JSON")
     p.set_defaults(func=cmd_spaceweather)
 
+    p = sub.add_parser("adsb", help="stage 11: aircraft as GNSS observers – online ADS-B "
+                                    "data (NIC/NACp) of a region (internet)")
+    p.add_argument("--locator", default="JO31jf",
+                   help="centre as Maidenhead locator (default JO31jf)")
+    p.add_argument("--center", metavar="LAT,LON", help="centre in decimal degrees instead")
+    p.add_argument("--radius", type=float, default=150.0, help="radius [NM] (default 150, "
+                   "at most 250)")
+    p.add_argument("--round", type=float, default=0.5,
+                   help="round the centre sent in the query to … ° (default 0.5)")
+    p.add_argument("--source", choices=("adsb.lol", "adsb.fi"), default="adsb.lol",
+                   help="adsb.lol (ODbL, default) or adsb.fi (personal non-commercial use)")
+    p.add_argument("--list", action="store_true", help="list the aircraft")
+    p.add_argument("--json", metavar="FILE", help="save the assessment (positions relative "
+                   "to the rounded centre in km)")
+    p.set_defaults(func=cmd_adsb)
+
     p = sub.add_parser("split", help="split a wideband recording into the L1 and B1I bands")
     p.add_argument("file", help="wideband IQ file ('gnsslab record --wide')")
     from .wideband import WIDE_FC, WIDE_FS
@@ -2505,6 +2572,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="use the SBAS satellites as additional ranging sources (with --sbas)")
     p.add_argument("--sbas-ranging-anyway", action="store_true",
                    help="… also when they send URA 15 (no ranging offered; experiment)")
+    p.add_argument("--adsb", action="store_true",
+                   help="stage 11: online ADS-B data of the aircraft in the region as a guard "
+                        "source (HackRF only; sends a point rounded to 0.5°; internet)")
+    p.add_argument("--adsb-source", choices=("adsb.lol", "adsb.fi"), default="adsb.lol",
+                   help="source of the aircraft data (default adsb.lol)")
+    p.add_argument("--adsb-radius", type=float, default=150.0, help="radius [NM] (default 150)")
+    p.add_argument("--adsb-interval", type=float, default=300.0,
+                   help="query every … s (default 300; adsb.lol allows 500 a day)")
     _estimator_options(p)
     p.set_defaults(func=cmd_live)
 

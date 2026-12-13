@@ -1,7 +1,7 @@
 # Test status of all bands and modes
 
 What was tested for each signal, in each mode, and with which signals. As
-of 12 December 2026 (stage 10). Receive only: test signals are only ever
+of 13 December 2026 (stage 11). Receive only: test signals are only ever
 written to files, never transmitted.
 
 **Modes:**
@@ -56,6 +56,7 @@ recordings work too.
 | Ephemeris cache, almanac and search prediction | ✅ | GPS, Galileo, BeiDou, GLONASS |
 | Ionosphere: Klobuchar, NeQuick G, BDGIM | ✅ | BDGIM and NeQuick from L5-band messages 🧪 |
 | Radar view (deviation from an exact position) | ✅ | |
+| Aircraft as GNSS observers (online ADS-B, stage 11) | ✅ / 🧪 | query and assessment with real data of a test area (jamming suspicious); levels, spoofing patterns and the live hand-over with invented answers. Live with the HackRF at the antenna ⏳ |
 | LDPC decoding (B1C, B2a): belief propagation over GF(64) | 🧪 | about 8 dB better than the earlier flip search (simulation). Real B1C frames were already error-free before |
 | Inter-system biases (Galileo, BeiDou, B1I, GLONASS, E5a, B2a) | ✅ / 🧪 | E5a and B2a 🧪. With few satellites the EKF converges slowly (see stage 10) |
 
@@ -73,5 +74,8 @@ recordings work too.
 * **Other bands:** GPS L2C, Galileo E5b/E6, BeiDou B2b/B3I, GLONASS G2 –
   band plans only, processing is a future stage.
 * **Second HackRF:** two bands at the same time, e.g. L1 and L5 for
-  ionosphere-free dual-frequency positions. An option only, no hardware
-  bought.
+  ionosphere-free dual-frequency positions. Hardware on hand, not yet used.
+* **Own ADS-B reception (wish list):** decode 1090 MHz with the HackRF as a
+  local jamming/spoofing indicator next to the online aircraft data. A
+  second HackRF and a SAWbird+ ADS-B filter/LNA are on hand; a 1090 MHz
+  antenna is still needed.

@@ -8,7 +8,8 @@
 
 A GNSS receiver in Python (GPS L1 C/A; since stage 6B Galileo E1, since stage 7 BeiDou B1C and B1I,
 since stage 9 GLONASS L1OF on its own band, since stage 10 the L5 band with GPS L5,
-Galileo E5a and BeiDou B2a),
+Galileo E5a and BeiDou B2a; since stage 11 the aircraft in the region as GNSS
+observers for the guard),
 built step by step, that processes IQ data
 from a **HackRF One** – from the satellite search to your own position.
 It is a learning project: every stage can be followed, visualised and tested
@@ -18,7 +19,7 @@ automatically with synthetic data (see [Inspiration](#inspiration)).
 > Generated GPS signals must never be transmitted.
 
 **Manual:** [docs/GNSS-Lab-Manual.pdf](docs/GNSS-Lab-Manual.pdf) – user manual
-(PDF, 20 pages) with installation, quick start, all tabs of the user interface
+(PDF, 21 pages) with installation, quick start, all tabs of the user interface
 with screenshots, command line reference, live operation, guard, OSNMA, EGNOS and
 troubleshooting.
 
@@ -55,6 +56,7 @@ channels:
 | 8 | Space weather: Kp, solar wind, X-ray flares and F10.7 as context of recordings, positions, live operation and the guard; ionosphere weighting in the Kalman filter; own measurements: S4, ΔTEC/ROTI from code minus carrier, B1C/B1I carrier pair | done | `gnsslab spaceweather`, `iono`, `pos`/`live` → [docs](docs/stage8_spaceweather.md) |
 | 9 | GLONASS L1OF: 14 FDMA channels, 511-chip code, meander and time marks, strings with Hamming code, state-vector orbit (Runge-Kutta, PZ-90.02), GLONASS-only position from its own band recording (10 MS/s at 1601.71875 MHz), also live; almanac and search prediction, hot start from the computer clock; real signals decoded without bit errors (position from real signals still needs a fourth visible satellite) | done | `gnsslab record --glonass`, `pos`/`live --system glonass` → [docs](docs/stage9_glonass.md) |
 | 10 | L5 band (1176.45 MHz): GPS L5 (IS-GPS-705J: I5/Q5 codes, NH10, CNAV), Galileo E5a (OS SIS ICD 2.1: E5a codes, CS20, F/NAV pages) and BeiDou B2a (BDS-SIS-ICD-B2a-1.0: Gold codes, 00010 and Weil secondary codes, B-CNAV2 with LDPC(96,48)) – tracking of the data components with secondary-code symbol sync, positions from each system alone or all three from one band recording, also live (10 MS/s) and in the user interface; tested with synthetic signals – real ones need a multi-band antenna | done | `gnsslab synth --l5 --e5a --b2a`, `pos`/`live --system l5+e5a+b2a` → [docs](docs/stage10_l5.md) |
+| 11 | Aircraft as GNSS observers: online ADS-B data (adsb.lol, adsb.fi) of the region – share of aircraft whose NIC/NACp report degraded or lost GNSS as a regional jamming indicator, implausible aircraft positions as a spoofing indicator; two guard checks (context: alone at most "suspicious"), live with the HackRF and in the user interface; the query sends only a point rounded to 0.5° | done | `gnsslab adsb`, `live --adsb` → [docs](docs/stage11_adsb.md) |
 
 Planned and possible extensions:
 
@@ -62,8 +64,9 @@ Planned and possible extensions:
 |---|---|---|
 | – | GLONASS position from real signals: the first recording (through a window) decoded three satellites without bit errors; a position needs a fourth – recording outdoors. | open |
 | – | Other bands: GPS L2C, Galileo E5b/E6, BeiDou B2b/B3I, GLONASS G2 (GPS L5, Galileo E5a and BeiDou B2a: stage 10). Recording plans exist (`gnsslab bands`, `record --band`); GPS L5, Galileo E5a and BeiDou B2a are processed (stage 10), the others not yet. The HackRF tunes to them, but only one band at a time, and the antenna used here covers only 1561–1602 MHz (GLONASS channels +1 … +6 lie just above) – a multi-band antenna would be needed. Benefit: dual-frequency, ionosphere-free positions. | open, needs hardware |
-| – | Second HackRF: two bands at the same time (e.g. L1 + B1I wideband and GLONASS, or L1 and L5 with a multi-band antenna and a splitter). The clocks would be coupled (CLKOUT → CLKIN, 10 MHz) and the start triggered in hardware, so that both streams share one time base. | possible option, no hardware bought |
+| – | Second HackRF: two bands at the same time (e.g. L1 + B1I wideband and GLONASS, or L1 and L5 with a multi-band antenna and a splitter). The clocks would be coupled (CLKOUT → CLKIN, 10 MHz) and the start triggered in hardware, so that both streams share one time base. | hardware on hand, not yet used |
 | – | Multi-band antenna, e.g. SparkFun SPK6618H (survey antenna, 1150–1300 and 1520–1610 MHz: GPS L1/L2/L5, GLONASS G1/G2, Galileo E1/E5a/E5b/E6, BeiDou B1/B2/B3; LNA 38 dB, noise figure ≤ 1.8 dB, 3–5.5 V ≤ 48 mA – within the HackRF bias tee, but only just; TNC connector, 5/8" thread). It would cover all GLONASS G1 channels and the other bands; HackRF gain would have to be lowered (LNA 16–24 dB). Dual-frequency positions also need the second HackRF. | possible option, no hardware bought |
+| – | Own ADS-B reception at 1090 MHz: decode the aircraft's own NIC/NACp with the HackRF as a local, independent jamming and spoofing indicator for the guard (complements the online aircraft data). Hardware on hand: a second HackRF and a Nooelec SAWbird+ ADS-B (1090 MHz filter and LNA); still needs a 1090 MHz antenna (the active GNSS antenna filters it out; a quarter-wave wire of 6.9 cm would do). | on the wish list |
 
 > **Renamed.** Until December 2026 the project was called *GPS-Lab*. The
 > command `gpslab` still works as an alias of `gnsslab`; settings, the
@@ -275,6 +278,7 @@ gnsslab/
   b2atracking.py   stage 10: B2a tracking of B2a_data (symbol start from the 00010 pattern)
   bcnav2.py        stage 10: B-CNAV2 frames (preamble, LDPC(96,48), CRC), message types, encoder
   radar.py         radar view: deviation from an exact position, fading cloud
+  adsb.py          stage 11: online ADS-B data of aircraft (NIC/NACp) as guard source
   wideband.py      stage 7: split a 20 MS/s wideband recording (file or live stream) into L1 and B1I
   spaceweather.py  stage 8: space weather files (NOAA SWPC, GFZ), scales, conditions
   ionomon.py       stage 8: S4, ΔTEC/ROTI from code minus carrier, B1C/B1I carrier pair

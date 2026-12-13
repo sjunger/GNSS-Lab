@@ -24,6 +24,13 @@ Spoofing – someone transmits counterfeit GPS signals:
   * osnma        Galileo navigation data whose OSNMA tags or TESLA keys do not
                  check out (stage 6B, step 6)
 
+Regional, from aircraft (stage 11, online ADS-B data, adsb.py):
+  * aircraft     share of aircraft in the region reporting degraded GNSS
+                 (NIC/NACp, GNSS lost) – jamming
+  * aircraft_pos aircraft positions that cannot be genuine – spoofing
+  These describe the region, not the own receiver: alone they raise the
+  overall light to "suspicious" at most.
+
 No single check proves anything: shadowing lowers C/N0, multipath shifts
 the position. Only several suspicious checks together form a picture.
 
@@ -58,7 +65,10 @@ CHECKS = (
     ("time", "Time/computer clock", SPOOFING),
     ("ephemeris", "Ephemeris", SPOOFING),
     ("osnma", "OSNMA", SPOOFING),
+    ("aircraft", "Aircraft GNSS (ADS-B)", JAMMING),
+    ("aircraft_pos", "Aircraft positions (ADS-B)", SPOOFING),
 )
+REGIONAL = ("aircraft", "aircraft_pos")       # context from outside, not own measurements
 
 R_ORBIT_M = 26_560e3           # orbit radius of the GPS satellites
 R_ORBIT_GAL_M = 29_600e3       # orbit radius of the Galileo satellites
@@ -244,6 +254,12 @@ class Guard:
     def _xray(self) -> str:
         from .spaceweather import xray_class
         return xray_class(self.space.xray) if self.space is not None else "–"
+
+    # ---- aircraft (stage 11) ---------------------------------------------------
+    def aircraft(self, t: float, z) -> None:
+        """Assessment of the online ADS-B data (adsb.Assessment)."""
+        self._set(t, "aircraft", z.jam_level, z.jam_text)
+        self._set(t, "aircraft_pos", z.spoof_level, z.spoof_text)
 
     # ---- levels and events -------------------------------------------------
     def _set(self, t: float, key: str, level: int, text: str) -> None:
@@ -647,13 +663,17 @@ class Guard:
 
     # ---- overall picture ---------------------------------------------------
     def traffic_light(self) -> dict:
-        jam = max(p.level for p in self.p.values() if p.kind == JAMMING)
-        onset = min((p.since for p in self.p.values()
+        own = {k: p for k, p in self.p.items() if k not in REGIONAL}
+        jam = max(p.level for p in own.values() if p.kind == JAMMING)
+        onset = min((p.since for p in own.values()
                      if p.kind == JAMMING and p.level and p.since is not None), default=None)
         conseq = {k for k in CONSEQUENCES if onset is not None and self.p[k].level
                   and (self.p[k].since or 0.0) >= onset - 2.0}
-        spoof = max([p.level for k, p in self.p.items() if p.kind == SPOOFING and k not in conseq]
+        spoof = max([p.level for k, p in own.items() if p.kind == SPOOFING and k not in conseq]
                     or [0])
+        # the region (aircraft) raises a quiet own picture to "suspicious" at most
+        jam = max(jam, min(self.p["aircraft"].level, 1))
+        spoof = max(spoof, min(self.p["aircraft_pos"].level, 1))
         level = max(jam, spoof, 1 if conseq else 0)
         if level == 0:
             text = "normal"
@@ -665,6 +685,10 @@ class Guard:
                 parts.append("spoofing")
             text = (" and ".join(parts)) + (" – alarm" if level == 2 else " – suspicious")
             text = text[0].upper() + text[1:]
+            regional = [k for k in REGIONAL if self.p[k].level]
+            if regional and level == 1 and not any(
+                    p.level for k, p in own.items() if k not in conseq):
+                text += " (aircraft in the region)"
             if conseq:
                 text += "; measurements corrupted by it"
         return {"level": level, "text": text, "jamming": jam, "spoofing": spoof,

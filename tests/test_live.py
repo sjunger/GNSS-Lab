@@ -296,3 +296,31 @@ def test_signal_jump_recovery(live_file, tmp_path, jump_at):
     after = [s for s in r.solutions if s.t_gps - T_START > jump_at + 7]
     assert len(after) >= 4 and all(len(s.sats) == 5 for s in after), text
     assert r.estimator.restarts == 2           # first fix and after the jump
+
+
+def test_live_hands_aircraft_to_the_guard(live_file):
+    from gnsslab import adsb
+    path, sz, rx = live_file
+    asked = []
+
+    def fake_fetch(lat, lon, radius):
+        asked.append((lat, lon, radius))
+        return adsb.example_answer(1_797_000_000.0, lat, lon, n=20, degraded=3)
+
+    q = live.FileSource(path, sz.fs, speed=0)
+    r = live.LiveReceiver(q, live.LiveParams(fs=sz.fs, wait_for_search=True, adsb=True,
+                                             adsb_fetch=fake_fetch, adsb_radius_nm=120))
+    z = r.run()
+    assert asked and asked[0][2] == 120
+    la, lo = asked[0][:2]
+    assert la * 2 == round(la * 2) and lo * 2 == round(lo * 2)     # rounded to 0.5°
+    assert z["aircraft"]["n_adsb"] == 20 and z["aircraft"]["jam_level"] == 1
+    checks = {c["key"]: c for c in z["guard"]["checks"]}
+    assert checks["aircraft"]["level"] == 1 and checks["aircraft"]["active"]
+    # replay without the test hook: no online query, a note instead
+    msgs = []
+    q = live.FileSource(path, sz.fs, speed=0)
+    r = live.LiveReceiver(q, live.LiveParams(fs=sz.fs, wait_for_search=True, adsb=True),
+                          message=msgs.append)
+    z = r.run()
+    assert z["aircraft"] is None and any("only live with the HackRF" in m for m in msgs)

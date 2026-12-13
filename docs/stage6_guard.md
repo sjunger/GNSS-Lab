@@ -91,6 +91,16 @@ data block. For recordings it takes the time from the file name
 `--start-time`. Otherwise the time is not checked. The computer clock must be
 synchronised for this (macOS and Linux do this via NTP).
 
+### Regional checks from aircraft (stage 11)
+
+With online aircraft data switched on (`live --adsb`, check box *Aircraft
+(online)*) the guard gets two more checks: *Aircraft GNSS (ADS-B)* – the
+share of aircraft in the region reporting degraded or lost GNSS – and
+*Aircraft positions (ADS-B)* – aircraft positions that cannot be genuine.
+They describe the region, not the own receiver: alone they raise the
+traffic light to orange at most, with the note “(aircraft in the region)”.
+Details: [stage 11](stage11_adsb.md).
+
 ### Consequences of jamming
 
 A jammer also corrupts the measurements: position jumps, wrong Doppler,

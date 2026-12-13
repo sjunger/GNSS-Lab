@@ -253,3 +253,20 @@ for others.
 
 No. Everything is processed locally. The documentation shows only
 statistics; screenshots come from synthetic recordings.
+
+Two functions use the internet, both only when switched on: space weather
+(`gnsslab spaceweather fetch` loads public indices, nothing is sent) and the
+aircraft data of stage 11 (`gnsslab adsb`, `live --adsb`, check box
+*Aircraft (online)*). That query has to name a region: it sends a point
+rounded to 0.5° (about 55 km), nothing else.
+
+### Can aircraft tell me whether there is jamming?
+
+Yes, for the region. Every aircraft with ADS-B broadcasts how good its own
+GNSS position is (NIC, NACp). Under jamming these values fall; aircraft at
+10 km height see a jammer on the ground from hundreds of kilometres. Stage 11
+fetches these values from the community networks adsb.lol or adsb.fi and
+counts the share of degraded aircraft. Spoofing shows as implausible
+positions. It is context for the guard, not proof: aircraft have better
+antennas and filters, small local jammers are not seen by them, and at night
+there is little traffic. See docs/stage11_adsb.md.

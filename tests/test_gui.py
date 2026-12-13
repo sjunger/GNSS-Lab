@@ -529,6 +529,6 @@ def test_enlarge_again_from_tabs_and_splitters(app, tmp_path):
             app.processEvents()
             assert plot._large is None and plot.parentWidget() is parent
     assert [views.tabText(i) for i in range(views.count())] == \
-        ["Cloud", "Radar", "BeiDou D2 (beta)"]
+        ["Cloud", "Radar", "BeiDou D2 (beta)", "Aircraft"]
     assert views.indexOf(w.live_tab.p_radar) == 1
     w.close()

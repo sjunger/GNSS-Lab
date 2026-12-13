@@ -95,7 +95,7 @@ def content(shots: str) -> str:
 <h1 align="center" style="font-size: 30pt;">GNSS-Lab</h1>
 <p align="center" style="font-size: 15pt; color: {BLUE};">User manual</p>
 <p align="center">GNSS software receiver for HackRF One IQ data<br>
-GPS L1 C/A · Galileo E1 · BeiDou B1C/B1I · GLONASS L1OF · GPS L5 · Galileo E5a · BeiDou B2a<br>live operation · jamming and spoofing guard · OSNMA</p>
+GPS L1 C/A · Galileo E1 · BeiDou B1C/B1I · GLONASS L1OF · GPS L5 · Galileo E5a · BeiDou B2a<br>live operation · jamming and spoofing guard · OSNMA · aircraft as GNSS observers</p>
 <p align="center" class="small">Version {__version__} · {today}</p>
 <p>&nbsp;</p>
 """)
@@ -154,8 +154,11 @@ Source code: <a href="https://github.com/sjunger/GNSS-Lab">https://github.com/sj
         ["9", "GLONASS L1OF on its own band: GLONASS-only position, also live",
               c("record --glonass") + ", " + c("--system glonass")],
         ["10", "L5 band (1176.45 MHz): GPS L5, Galileo E5a and BeiDou B2a – each alone "
-               "or jointly from one band recording (files; live to follow)",
+               "or jointly from one band recording, also live",
               c("record --band l5") + ", " + c("--system l5+e5a+b2a")],
+        ["11", "Aircraft as GNSS observers: online ADS-B data of the region as a "
+               "regional jamming and spoofing indicator for the guard",
+              c("adsb") + ", " + c("live --adsb")],
     ], [10, 60, 30]))
 
     # ---------------------------------------------------------------- 2
@@ -270,7 +273,11 @@ gnsslab live --system both                      # live with the HackRF"""))
       "ephemeris and clock are authenticated (green), a tag was wrong (red) or the "
       "operator sent the OSNMA alert (orange); for GPS satellites it shows "
       "<i>EGNOS</i> when an EGNOS correction applies (check box <i>EGNOS</i>, chapter 10). The guard shows its traffic light and the table of all "
-      "checks (chapter 8). Optionally the raw data are captured to a file.</p>")
+      "checks (chapter 8). Optionally the raw data are captured to a file. The plots on "
+      "the right: <i>Cloud</i> (positions around their mean), <i>Radar</i> (deviation from "
+      "the exact position of tab 5), <i>BeiDou D2</i> (GEO corrections, wideband) and "
+      "<i>Aircraft</i> (stage 11, check box <i>Aircraft (online)</i>). Double click "
+      "enlarges a plot; the positions of the splitters are kept.</p>")
     a(figure(shots, "tab6_live.png", "Tab 6: live operation (replay of a synthetic recording)"))
 
     # ---------------------------------------------------------------- 6
@@ -314,7 +321,9 @@ gnsslab live --system both                      # live with the HackRF"""))
          "--duration, --doppler HZ, --messages"),
         ("live", "stage 5: live operation or replay",
          "--file, --speed, --capture BIN, --duration, --system, --no-guard, --no-osnma, "
-         "--sbas, --sbas-ranging"),
+         "--sbas, --sbas-ranging, --adsb"),
+        ("adsb", "stage 11: aircraft GNSS quality of a region (online ADS-B data)",
+         "--locator, --center LAT,LON, --radius NM, --source, --list, --json"),
         ("guard FILE", "stage 6A: check a recording for jamming and spoofing",
          "--start-time, --reference, --cache, --save PNG, --json"),
     ]
@@ -375,7 +384,24 @@ gnsslab guard spoof.bin --fs 2M"""))
         ["Time/computer clock", "GNSS time deviates from the computer clock"],
         ["Ephemeris", "received ephemeris contradicts the cache or no real orbit"],
         ["OSNMA", "Galileo TESLA key, root key signature or tags do not check out"],
+        ["Aircraft GNSS (ADS-B)", "stage 11, online: share of aircraft in the region whose "
+         "NIC/NACp report degraded or lost GNSS (regional jamming)"],
+        ["Aircraft positions (ADS-B)", "stage 11, online: aircraft positions that cannot be "
+         "genuine – far from the last good fix, several at one point, jumps"],
     ], [26, 74]))
+    a("<p><b>Aircraft as GNSS observers (stage 11).</b> With the check box <i>Aircraft "
+      "(online)</i> in tab 6 or " + c("gnsslab live --adsb") + " GNSS-Lab asks the "
+      "community network adsb.lol every 5 minutes for the aircraft within 150 NM. Every "
+      "aircraft broadcasts in ADS-B how good its own GNSS position is (NIC, NACp); under "
+      "jamming these values fall, and aircraft at 10 km height see jammers from hundreds "
+      "of kilometres. The two aircraft checks describe the region, not your receiver: "
+      "alone they turn the light orange at most, marked <i>(aircraft in the region)</i>. "
+      "Own checks and aircraft together point to regional jamming; only the own checks "
+      "point to a local cause. The query needs internet and sends a point rounded to "
+      "0.5° (about 55 km) – nothing else; the function is off by default and works live "
+      "with the HackRF only. The tab <i>Aircraft</i> next to the radar shows the map. "
+      + c("gnsslab adsb --locator XX99 --list") + " makes one query on the command line. "
+      "Aircraft data © adsb.lol contributors, ODbL.</p>")
     a("<p>" + c("gnsslab guard FILE") + " checks a recording afterwards and prints the "
       "table; " + c("--start-time") + " enables the time check for recordings whose "
       "start time is not in the file name.</p>")
@@ -541,6 +567,7 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
         [c("stage8_spaceweather.md"), "space weather: Kp, solar wind, flares"],
         [c("stage9_glonass.md"), "GLONASS L1OF: FDMA, strings, orbit integration"],
         [c("stage10_l5.md"), "L5 band: GPS L5 (CNAV), Galileo E5a (F/NAV), BeiDou B2a (B-CNAV2)"],
+        [c("stage11_adsb.md"), "aircraft as GNSS observers: online ADS-B data for the guard"],
         [c("status.md"), "test status of all bands and modes: tested, synthetic, open"],
         [c("faq.md"), "FAQ: weather, ionosphere, reception set-up, accuracy"],
         [c("references.md"), "references: standards, literature, software"],

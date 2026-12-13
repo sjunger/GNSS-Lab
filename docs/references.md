@@ -41,6 +41,16 @@ added here when they are used.
 | R. Hatch, *The synergism of GPS code and carrier measurements*, 3rd International Geodetic Symposium on Satellite Doppler Positioning, 1982 | Carrier smoothing of the pseudoranges (Hatch filter), [stage 6C](stage6_accuracy.md) |
 | Maidenhead locator system (IARU) | Locator from position and back, plausibility check |
 
+## Online data
+
+| Source | Used for |
+|---|---|
+| [adsb.lol](https://adsb.lol), API `https://api.adsb.lol/v2/point/…` (data under ODbL 1.0) | Stage 11: ADS-B aircraft data of a region with NIC, NACp, SIL and lost-GNSS markers. Default source. |
+| [adsb.fi](https://adsb.fi) open data, `https://opendata.adsb.fi/api/v3/lat/…/lon/…/dist/…` (personal non-commercial use) | Stage 11: alternative source in the same format. |
+| readsb, [README-json.md](https://github.com/wiedehopf/readsb/blob/dev/README-json.md) (wiedehopf) | Meaning of the fields `nic`, `nac_p`, `sil`, `rc`, `type`, `gpsOkBefore`, `seen_pos` in the answers. Read only. |
+| [gpsjam.org](https://gpsjam.org) (J. Wiseman) | Idea: share of aircraft with degraded navigation accuracy as a map of GNSS interference. |
+| NOAA Space Weather Prediction Center | Stage 8: space weather indices (see stage 8). |
+
 ## Recordings of others
 
 | Source | Used for |

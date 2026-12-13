@@ -2373,6 +2373,15 @@ class LiveTab(QtWidgets.QWidget):
                                 "C59–C63, D2 message with corrections and ionosphere grid over China): "
                                 "beta, checked with one real recording (Shanghai, 2017).")
         opts.addWidget(self.wide_on)
+        self.adsb_on = QtWidgets.QCheckBox("Aircraft (online)")
+        self.adsb_on.setChecked(settings.value("live/adsb", "false") in ("true", True))
+        self.adsb_on.setToolTip(
+            "stage 11: the aircraft in the region as GNSS observers – their ADS-B quality "
+            "values (NIC/NACp) from the online network adsb.lol, every 5 minutes, as a "
+            "regional jamming and spoofing indicator in the guard. Live with the HackRF only. "
+            "Needs internet; the query sends a point rounded to 0.5° (about 55 km) around the "
+            "first position fix, nothing else. Aircraft data © adsb.lol contributors, ODbL.")
+        opts.addWidget(self.adsb_on)
         opts.addStretch(1)
         self._narrow = None                    # sample rate and centre before the checkbox
         self.wide_on.toggled.connect(self._wide_toggled)
@@ -2468,6 +2477,21 @@ class LiveTab(QtWidgets.QWidget):
         self.p_d2.setYRange(5, 57, padding=0)
         d2l.addWidget(self.p_d2, 1)
         self.views.addTab(d2w, "BeiDou D2 (beta)")
+        # stage 11: aircraft in the region (online ADS-B) – positions relative to the
+        # rounded centre of the query, coloured by the quality of their GNSS
+        acw = QtWidgets.QWidget()
+        acl = QtWidgets.QVBoxLayout(acw)
+        acl.setContentsMargins(0, 0, 0, 0)
+        self.ac_label = QtWidgets.QLabel("No aircraft data – switch on “Aircraft (online)” "
+                                         "(live with the HackRF, needs internet).")
+        self.ac_label.setWordWrap(True)
+        self.ac_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        acl.addWidget(self.ac_label)
+        self.p_ac = _plot("Aircraft GNSS: green good, orange degraded, red lost, "
+                          "purple implausible position", "east [km]", "north [km]")
+        self.p_ac.setAspectLocked(True)
+        acl.addWidget(self.p_ac, 1)
+        self.views.addTab(acw, "Aircraft")
         self.views.setCurrentIndex(int(settings.value("live/view", 0)))
         self.views.currentChanged.connect(lambda i: self.main.settings.setValue("live/view", i))
         _radar(self.p_radar)
@@ -2506,6 +2530,37 @@ class LiveTab(QtWidgets.QWidget):
             m.fc.setValue(1575.42)
 
     # ---- start/stop
+    def _show_aircraft(self, z: Optional[dict]) -> None:
+        """Tab 'Aircraft': summary and map of the aircraft (stage 11)."""
+        if not z:
+            return
+        from .guard import LEVELS
+        grey = _color("grey")
+        share = "–" if z["share"] is None else f"{100 * z['share']:.0f} %"
+        self.ac_label.setText(
+            f"<b>{z['summary']}</b><br>jamming indicator {LEVELS[z['jam_level']]}: "
+            f"{z['jam_text']}<br>spoofing indicator {LEVELS[z['spoof_level']]}: "
+            f"{z['spoof_text']}<br><span style='color:{grey}'>degraded share {share}; "
+            f"updated {time.strftime('%H:%M', time.localtime(z['t']))}; "
+            f"{z['credit']}</span>")
+        self.p_ac.clear()
+        r = z["radius_nm"] * 1.852
+        w = np.linspace(0, 2 * np.pi, 181)
+        self.p_ac.plot(r * np.sin(w), r * np.cos(w), pen=pg.mkPen(grey))
+        colours = {"good": "#2a9d3a", "degraded": "#e08a00", "lost": "#d62020",
+                   "spoofed": "#8a2be2"}
+        for q, c in colours.items():
+            pts = [p for p in z["points"] if p["q"] == q]
+            if pts:
+                self.p_ac.plot([p["e"] for p in pts], [p["n"] for p in pts], pen=None,
+                               symbol="t" if q != "good" else "o",
+                               symbolSize=11 if q != "good" else 7,
+                               symbolBrush=c, symbolPen=None)
+        self.p_ac.plot([0], [0], pen=None, symbol="+", symbolSize=14,
+                       symbolPen=pg.mkPen(grey, width=2))
+        self.p_ac.setRange(xRange=(-1.05 * r, 1.05 * r), yRange=(-1.05 * r, 1.05 * r),
+                           padding=0)
+
     def _show_d2(self, d2: Optional[dict]) -> None:
         """Tab 'BeiDou D2 (beta)': Δt/UDRE/RURA per satellite and the grid map."""
         if not d2:
@@ -2555,6 +2610,7 @@ class LiveTab(QtWidgets.QWidget):
         m.settings.setValue("live/cache", self.cache.isChecked())
         m.settings.setValue("live/guard", self.guard_on.isChecked())
         m.settings.setValue("live/sbas", self.sbas_on.isChecked())
+        m.settings.setValue("live/adsb", self.adsb_on.isChecked())
         m.settings.setValue("live/systems", self.systems.currentIndex())
         wide = self.wide_on.isChecked()
         m.settings.setValue("live/wide", wide)
@@ -2629,6 +2685,7 @@ class LiveTab(QtWidgets.QWidget):
                              wait_for_search=kind == 2,
                              guard=self.guard_on.isChecked(),
                              sbas=self.sbas_on.isChecked(),
+                             adsb=self.adsb_on.isChecked(),
                              systems=systems,
                              offset_prior=stored_offset() or None,
                              estimator=m.pos_tab.estimator_params(
@@ -2693,6 +2750,7 @@ class LiveTab(QtWidgets.QWidget):
         self.status.setText(" · ".join(parts))
         self._show_guard(z.get("guard"))
         self._show_d2(z.get("d2"))
+        self._show_aircraft(z.get("aircraft"))
 
         # channel table
         chans = z["channels"]
@@ -3198,8 +3256,8 @@ class MainWindow(QtWidgets.QMainWindow):
             "GLONASS L1OF and the L5 band: GPS L5, Galileo E5a, BeiDou B2a) for IQ "
             "recordings of the HackRF One – a "
             "learning project: satellite search, tracking, navigation message, "
-            "position, live operation, jamming/spoofing guard, OSNMA and space weather, "
-            "stage by stage.</p>"
+            "position, live operation, jamming/spoofing guard, OSNMA, space weather and "
+            "aircraft as GNSS observers (online ADS-B data), stage by stage.</p>"
             "<p><b>Receive only.</b> Synthetic signals are generated as files only "
             "and must never be transmitted.</p>"
             "<p>Copyright Stefan Junger<br>"

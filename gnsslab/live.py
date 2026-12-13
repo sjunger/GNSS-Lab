@@ -40,7 +40,7 @@ from collections import deque
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -874,6 +874,16 @@ class LiveParams:
     predict: bool = True
     predict_min_el: float = -5.0
     full_search_every: int = 4
+    # stage 11: online ADS-B data of the aircraft in the region as a guard source
+    # (live with the HackRF only: the data is of now, not of a recording). The
+    # query sends the centre rounded to adsb_round_deg; None = the first fix.
+    adsb: bool = False
+    adsb_source: str = "adsb.lol"
+    adsb_radius_nm: float = 150.0
+    adsb_interval_s: float = 300.0
+    adsb_round_deg: float = 0.5
+    adsb_center: Optional[Tuple[float, float]] = None
+    adsb_fetch: Optional[Callable] = None      # tests: replaces the online query
 
 
 @dataclass
@@ -979,6 +989,13 @@ class LiveReceiver:
         self.week: Optional[int] = None
         self.space = None                  # stage 8: spaceweather.Conditions
         self._space_next = 0.0             # signal time of the next look-up [s]
+        self.adsb = None                   # stage 11: adsb.Watch
+        self._adsb_thread: Optional[threading.Thread] = None
+        self._adsb_stop = threading.Event()
+        self._adsb_lock = threading.Lock()
+        self._adsb_new: list = []          # results of the query thread (assessment or error)
+        self._adsb_state: Optional[dict] = None
+        self._adsb_center: Optional[Tuple[float, float]] = None
         self._iono_seen: set = set()
         self._iono_source = "cache" if self.iono is not None else ""
         self._peaks = None
@@ -2238,6 +2255,7 @@ class LiveReceiver:
         self.solutions.append(sol)
         self.note = ""
         self._space_weather(sol, s)
+        self._aircraft(sol, s)
         if self.guard:
             expected = None
             if self.source.time_reliable:
@@ -2356,6 +2374,7 @@ class LiveReceiver:
             dict(self.osnma.status(), summary=self.osnma.summary()),
             "sbas": None if self.sbas is None else
             self.sbas.state(self._gps_time_of(self.ring.end)),
+            "aircraft": self._adsb_state,
             "d2": dict(self.d2.state(), applied=self.par.d2)
             if self.d2.geos or self.d2.grid else None,
         }
@@ -2425,6 +2444,73 @@ class LiveReceiver:
         if self.guard is not None:
             self.guard.space_weather(s / self.fs, c)
 
+    # ---- stage 11: aircraft (online ADS-B) ----------------------------------
+    def _realtime(self) -> bool:
+        src = self.source
+        if isinstance(src, WideSource):
+            src = src.inner
+        return isinstance(src, HackRFSource)
+
+    def _aircraft(self, sol, s: float) -> None:
+        """Starts the query thread at the first fix (centre: adsb_center or the fix,
+        rounded) and hands its results to the guard."""
+        if not self.par.adsb:
+            return
+        if self._adsb_thread is None:
+            if not self._realtime() and self.par.adsb_fetch is None:
+                if self.adsb is None:
+                    self.adsb = False
+                    self.report("aircraft (ADS-B): only live with the HackRF – the online "
+                                "data is of now, not of the recording")
+                return
+            from . import adsb
+            c = self.par.adsb_center or tuple(sol.lla[:2])
+            self._adsb_center = adsb.round_centre(c[0], c[1], self.par.adsb_round_deg)
+            self.adsb = adsb.Watch(source=self.par.adsb_source,
+                                   radius_nm=self.par.adsb_radius_nm)
+            self._adsb_thread = threading.Thread(target=self._adsb_loop, daemon=True,
+                                                 name="adsb")
+            self._adsb_thread.start()
+            self.report(f"aircraft (ADS-B): online data from {self.par.adsb_source} every "
+                        f"{self.par.adsb_interval_s / 60:.0f} min, "
+                        f"{self.par.adsb_radius_nm:.0f} NM around a point rounded to "
+                        f"{self.par.adsb_round_deg:g}°")
+        with self._adsb_lock:
+            new, self._adsb_new = self._adsb_new, []
+        for item in new:
+            if isinstance(item, str):
+                self.report(f"aircraft (ADS-B): {item}")
+                continue
+            z = self.adsb.assess(item)
+            first = self._adsb_state is None
+            self._adsb_state = z.as_dict(*self._adsb_center)
+            if first or z.jam_level or z.spoof_level:
+                self.report(f"aircraft (ADS-B): {z.summary()}")
+            if self.guard is not None:
+                self.guard.aircraft(s / self.fs, z)
+
+    def _adsb_loop(self) -> None:
+        from . import adsb
+        lat, lon = self._adsb_center
+        wait = 0.0
+        while not self._adsb_stop.wait(wait):
+            wait = max(self.par.adsb_interval_s, adsb.MIN_INTERVAL_S)
+            try:
+                if self.par.adsb_fetch is not None:
+                    data = self.par.adsb_fetch(lat, lon, self.par.adsb_radius_nm)
+                else:
+                    data = adsb.fetch(lat, lon, self.par.adsb_radius_nm, self.par.adsb_source,
+                                      step=0)                  # centre is already rounded
+                item = data
+            except adsb.FetchError as e:
+                item = f"query failed ({e})"
+                if e.retry_after:
+                    wait = max(wait, e.retry_after)
+            except Exception as e:                             # noqa: BLE001 – keep running
+                item = f"query failed ({type(e).__name__}: {e})"
+            with self._adsb_lock:
+                self._adsb_new.append(item)
+
     def _leap_seconds(self) -> int:
         """GPS − UTC: GPS page 18, else Galileo, else BeiDou (BDT − UTC + 14 s)."""
         if self.iono:
@@ -2454,6 +2540,7 @@ class LiveReceiver:
                         break
                     time.sleep(0.005)
         finally:
+            self._adsb_stop.set()
             self.source.stop()
             self.source.wait(5.0)
             if self._ex is not None:

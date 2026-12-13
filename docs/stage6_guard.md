@@ -221,6 +221,52 @@ one transmit antenna.
 | spoofer from the start, JO31nr, +60 s | distance 59 km, time +60 s, equal C/N0, double peaks (real signal 2–3 dB weaker) |
 | spoofer from 8 s | double peaks, “the weaker one is being tracked”; position still correct |
 
+## Real attack: FGI-SpoofRepo, scenario TG_SFMC (13 December 2026)
+
+The Finnish Geospatial Research Institute recorded a real spoofing attack on
+a stationary antenna in Espoo (FGI-SpoofRepo, CC BY 4.0, 3 October 2023, see
+`docs/references.md`). In TG_SFMC only L1/E1 is spoofed; the L5/E5a file of
+the same front-end is genuine and serves as truth. Both files were converted
+(`tools/convert_fgi_l1.py`, `tools/convert_fgi_l5.py`) and evaluated over all
+389 s:
+
+```bash
+python -I tools/convert_fgi_l1.py TGS_L1_E1.dat fgi_l1.bin 389
+gnsslab guard fgi_l1.bin --fs 6.5e6 --reference KP20je --start-time 1696342722
+gnsslab pos fgi_l1.bin --fs 6.5e6 --system both --no-stored-drift
+```
+
+| Time | L5/E5a/B2a (genuine) | L1/E1 (spoofed) | L1 − L5 |
+|---|---|---|---|
+| 0–136 s | steady, spread 0.2 m | steady; the filter rejects G07, G09, G14, G18 with ±25 m | 6 m |
+| 137 s | steady | jump of 70 m to the east | 68 m |
+| 137–389 s | steady | a circle of about 70 m radius around the true position, one turn in about 145 s (3 m/s); residuals 2 m | 67–74 m |
+
+The spoofer takes over GPS L1 and Galileo E1 and moves only the position;
+the receiver clock against L5 stays within a few metres. What the guard
+reported on L1/E1 alone:
+
+| Check | Finding |
+|---|---|
+| Double peaks | 15 s **alarm**: PRN 22, second peak 5 dB weaker – the spoofer transmits long before it takes over. Later PRN 8 and PRN 5 (suspicious) |
+| C/N0 pattern | from 140 s suspicious: up to 53–54 dB-Hz, repeatedly until the end |
+| Position jump | normal ("stable, deviation 86 m"): the 70 m jump and the steady circle stay below 300 m |
+| Distance to reference | normal: a locator square is several km wide |
+| Clock, Doppler/orbit, time, ephemeris | normal – the spoofer keeps the time and orbits consistent |
+
+Result: spoofing *suspicious*, in between *alarm*. The attack is noticed,
+but the position itself raises no finding. A comparison with the genuine
+L5 band (70 m against 0.2 m) or the knowledge that the antenna stands still
+(3 m/s) would show it at once.
+
+Both bands lie about 7 m east of the published reference coordinates
+(L5 +7.6 m, L1 before the attack +6.5 m in a 120 s run), the atmosphere
+models do not change this. Whether the reference refers to another antenna
+point or GNSS-Lab has a common error is open. In the 389 s run the L1
+position before the attack is 6 m west of the 120 s run of the same seconds,
+with the four rejected GPS satellites; probably the spoofer signals already
+present pull these channels.
+
 ## Limits
 
 * **Reference from the first 10 s:** if a jammer is already present at the

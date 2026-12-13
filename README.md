@@ -299,7 +299,8 @@ install.sh / install.bat, start.sh / start.bat
 tools/             helper scripts (icon, PDF manual: manual_screenshots.py, make_manual.py;
                    convert_sjtu_b1.py: public BeiDou GEO recording → B1I band file;
                    osnma_replay.py: check the OSNMA of a run again from --osnma-log;
-                   convert_fgi_l5.py: public FGI L5/E5a recording → 13 MS/s band file)
+                   convert_fgi_l5.py / convert_fgi_l1.py: public FGI spoofing recordings
+                   → 13 MS/s L5 band file / 6.5 MS/s L1 file)
 tests/             pytest tests (synthetic data)
 docs/              documentation per stage, user manual (GNSS-Lab-Manual.pdf)
 reference/         original script gps_acq.py (starting point)

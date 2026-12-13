@@ -363,6 +363,10 @@ B2a about +3 m): the estimated E5a–B2a bias has not settled completely in
 120 s. GPS L5 could not be checked in the position, since the satellites
 flag their L5 signal as unhealthy.
 
+Over all 389 s the L5 band stays steady (spread 0.2 m east and north), while
+the spoofer moves the L1/E1 position of the same front-end by 70 m – see
+"Real attack" in `docs/stage6_guard.md`.
+
 Side finding: `pos` took the stored clock drift of the own HackRF as the
 start value of the frequency offset; for recordings of other receivers
 `--no-stored-drift` is needed.

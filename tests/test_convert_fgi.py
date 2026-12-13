@@ -34,3 +34,22 @@ def test_conjugates_and_halves_the_rate(tmp_path):
     assert meta["fs"] == 13e6 and "conjugated" in meta["source"]
     cf.convert(src, dst, 0.15, conjugate=False)
     assert abs(_peak(dst) - 1.0e6) < 2e3
+
+
+def test_l1_real_samples_mixed_to_baseband(tmp_path):
+    """tools/convert_fgi_l1.py: real 26 MS/s at 1569.03 MHz → complex 6.5 MS/s
+    centred on L1; a tone 0.3 MHz above L1 ends at +0.3 MHz (−0.3 mirrored)."""
+    import convert_fgi_l1 as c1
+    n = int(0.2 * c1.FS)
+    t = np.arange(n) / c1.FS
+    x = 40 * np.cos(2 * np.pi * (c1.F_L1 - c1.FC_IN + 0.3e6) * t)
+    src, dst = str(tmp_path / "l1.dat"), str(tmp_path / "l1.bin")
+    np.round(x).astype(np.int8).tofile(src)
+    for mirrored, f in ((False, 0.3e6), (True, -0.3e6)):
+        c1.convert(src, dst, 0.15, mirrored=mirrored)
+        y = np.fromfile(dst, np.int8).astype(np.float32)
+        z = y[0::2] + 1j * y[1::2]
+        assert z.size == int(0.15 * c1.FS / c1.DEC)
+        fr = np.fft.fftfreq(z.size, c1.DEC / c1.FS)
+        assert abs(fr[np.argmax(np.abs(np.fft.fft(z)))] - f) < 2e3
+    assert json.load(open(dst + ".json"))["fc"] == 1575.42e6

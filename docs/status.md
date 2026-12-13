@@ -51,7 +51,7 @@ recordings work too.
 | Function | Tested with | Notes |
 |---|---|---|
 | Position (Kalman filter, carrier smoothing, Doppler velocity) | ✅ | L1 systems and B1I; L5 band 🧪 |
-| Guard (jamming, spoofing, plausibility) | ✅ / 🧪 | real: CW lines, sample gaps, clock jumps. Spoofers only synthetic (from files, never transmitted) |
+| Guard (jamming, spoofing, plausibility) | ✅ / 🧪 | real: CW lines, sample gaps, clock jumps; a real spoofing attack from the public FGI-SpoofRepo (TG_SFMC): double peaks alarm, C/N0 suspicious, the 70 m position shift itself not reported. Own spoofers only synthetic (from files, never transmitted) |
 | Space weather | ✅ | download of public indices, ΔTEC and ROTI from a 118 s recording |
 | Ephemeris cache, almanac and search prediction | ✅ | GPS, Galileo, BeiDou, GLONASS |
 | Ionosphere: Klobuchar, NeQuick G, BDGIM | ✅ | BDGIM and NeQuick from L5-band messages 🧪 |

@@ -1778,6 +1778,9 @@ def cmd_live(args):
                          adsb_radius_nm=args.adsb_radius, adsb_interval_s=args.adsb_interval,
                          satstatus_file=args.satstatus_file,
                          satstatus_online=args.satstatus_online)
+    lp.guard_params.stationary = args.stationary
+    if args.stationary:
+        print("Fixed antenna: the guard reports when the position moves")
     if args.satstatus_online:
         print("Operator status: NAVCEN (GPS) and GSC (Galileo) pages, at most once an hour; "
               "nothing about the receiver is sent")
@@ -1889,12 +1892,26 @@ def cmd_guard(args):
                              duration=args.duration, reference_time=_start_time(args.start_time))
     lp = live.LiveParams(fs=args.fs, reference=args.reference or None, cache=args.cache,
                          wait_for_search=args.speed <= 0)
+    lp.guard_params.stationary = args.stationary
+    second = None
+    if args.second_band:
+        from .guard import second_band_positions
+        try:
+            second = second_band_positions(args.second_band)
+        except (OSError, ValueError, KeyError) as e:
+            sys.exit(f"--second-band: {e}")
     print(f"Guard checks {args.file} – reference location {args.reference or '–'}, time check "
           + ("with start time " + time.strftime("%Y-%m-%d %H:%M:%S",
                                                 time.localtime(source.reference_time))
              if source.time_reliable else "off (start time unknown)"))
     rx = live.LiveReceiver(source, lp, message=lambda t: print("  " + t)
                            if ("Guard" in t or "lost" in t or "first position" in t) else None)
+    if second is not None:
+        print(f"Second band: {second[0]}, {len(second[1])} positions from {args.second_band}")
+        for tg, x in second[1]:
+            rx.guard.second_band(tg, x, second[0])
+    if args.stationary:
+        print("The antenna stands still: positions must not move.")
     try:
         z = rx.run()
     except KeyboardInterrupt:
@@ -2611,6 +2628,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", metavar="FILE", help="save the solutions as JSON at the end")
     p.add_argument("--no-guard", action="store_true",
                    help="switch off the jamming and spoofing guard")
+    p.add_argument("--stationary", action="store_true",
+                   help="stage 13: the antenna stands still – the guard reports when the "
+                        "position moves")
     _spaceweather_options(p)
     _osnma_options(p)
     p.add_argument("--sbas", action="store_true",
@@ -2657,6 +2677,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--save", metavar="PNG", help="save the history as an image")
     p.add_argument("--show", action="store_true", help="show the history in a window")
     p.add_argument("--json", metavar="FILE", help="save the finding as JSON")
+    p.add_argument("--stationary", action="store_true",
+                   help="the antenna stands still: report when the position moves (stage 13)")
+    p.add_argument("--second-band", metavar="JSON",
+                   help="positions of a second band of the same antenna ('gnsslab pos --json', "
+                        "e.g. of the L5 recording): report when only one band moves (stage 13)")
     p.set_defaults(func=cmd_guard)
 
     p = sub.add_parser("synth", help="generate a synthetic GPS recording (file only)")

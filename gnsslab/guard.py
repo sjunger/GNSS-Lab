@@ -26,6 +26,10 @@ Spoofing – someone transmits counterfeit GPS signals:
   * operator     a satellite's own message says healthy while its operator
                  (NAVCEN, GSC) lists it as not usable (stage 12, online,
                  suspicious at most – the page may lag)
+  * motion       a fixed antenna (setting) moves away from its anchor or
+                 drifts at walking speed (stage 13)
+  * cross_band   the position differs from the one of a second band of the
+                 same antenna, e.g. L5/E5a against L1/E1 (stage 13)
 
 Regional, from aircraft (stage 11, online ADS-B data, adsb.py):
   * aircraft     share of aircraft in the region reporting degraded GNSS
@@ -43,6 +47,7 @@ files. They are never transmitted.
 
 from __future__ import annotations
 
+import bisect
 import math
 from collections import deque
 from dataclasses import dataclass
@@ -69,6 +74,8 @@ CHECKS = (
     ("ephemeris", "Ephemeris", SPOOFING),
     ("osnma", "OSNMA", SPOOFING),
     ("operator", "Operator status", SPOOFING),
+    ("motion", "Stationary antenna", SPOOFING),
+    ("cross_band", "Second band", SPOOFING),
     ("aircraft", "Aircraft GNSS (ADS-B)", JAMMING),
     ("aircraft_pos", "Aircraft positions (ADS-B)", SPOOFING),
 )
@@ -108,7 +115,7 @@ def semi_major_axis(eph: dict) -> Optional[float]:
 # These spoofing checks also trigger when a jammer corrupts the measurements.
 # If they only become suspicious after a jamming onset, they count as its
 # consequence.
-CONSEQUENCES = ("jump", "clock", "doppler", "cn0_pattern")
+CONSEQUENCES = ("jump", "clock", "doppler", "cn0_pattern", "motion", "cross_band")
 
 
 @dataclass
@@ -157,6 +164,27 @@ class GuardParams:
     # clock time): solutions of the next lost_quiet_s are not judged, and the
     # clock may step by up to the lost time (+ gap_clock_ms) with the next gap
     lost_quiet_s: float = 10.0
+    # stage 13: the antenna stands still (setting). After motion_settle_s from the
+    # first fix the median position of the next motion_anchor_s is the anchor;
+    # afterwards the horizontal distance from it and the horizontal speed (slope of
+    # the positions over motion_window_s) are judged. A real attack (FGI-SpoofRepo
+    # TG_SFMC) moved a fixed antenna by 70 m at 3 m/s; the position jump check
+    # (300 m) saw nothing.
+    stationary: bool = False
+    motion_settle_s: float = 30.0
+    motion_anchor_s: float = 60.0
+    motion_m: Sequence[float] = (30.0, 60.0)        # suspicious, alarm
+    motion_m_per_pdop: float = 15.0                 # limit grows with weak geometry
+    motion_speed: Sequence[float] = (0.5, 1.5)      # m/s
+    motion_window_s: float = 30.0
+    motion_epochs: int = 3                          # this many epochs in a row
+    # stage 13: positions of a second band of the same antenna (e.g. L5/E5a while
+    # L1/E1 is checked). A spoofer of one band moves only that one; the horizontal
+    # distance between the bands at the same GPS time is judged.
+    cross_m: Sequence[float] = (20.0, 50.0)         # suspicious, alarm
+    cross_m_per_pdop: float = 15.0
+    cross_dt_s: float = 0.6                         # counterpart at most this far apart
+    cross_epochs: int = 3
 
 
 def orbit_kind(eph: dict) -> Optional[str]:
@@ -240,6 +268,15 @@ class Guard:
         self._clock_deviating = 0
         self._n_sol = 0
         self.space = None            # stage 8: spaceweather.Conditions (context only)
+        # stage 13: stationary antenna and second band
+        self._first_fix: Optional[float] = None
+        self._anchor: Optional[np.ndarray] = None
+        self._anchor_pts: List[np.ndarray] = []
+        self._moving = 0
+        self.second_name = ""
+        self._second_t: List[float] = []            # GPS time of week, ascending
+        self._second_x: List[np.ndarray] = []
+        self._cross_deviating = 0
 
     # ---- space weather (stage 8) --------------------------------------------
     def space_weather(self, t: float, cond) -> None:
@@ -284,6 +321,81 @@ class Guard:
         else:
             self._set(t, "operator", 0, "signal and operators agree" if not findings
                       else f"{len(findings)} note(s): " + findings[0]["text"])
+
+    # ---- second band (stage 13) ---------------------------------------------
+    def second_band(self, t_gps: float, ecef, name: str = "") -> None:
+        """Position of a second band of the same antenna at GPS time t_gps (s of
+        week), e.g. from `gnsslab pos --json` of the L5 recording or a second
+        receiver. Positions must come in ascending time."""
+        if name:
+            self.second_name = name
+        self._second_t.append(float(t_gps))
+        self._second_x.append(np.asarray(ecef, float))
+
+    def _cross(self, t: float, sol, x: np.ndarray, pdop: float) -> None:
+        if not self._second_t:
+            return
+        from . import position as po
+        tg = sol.t_gps
+        i = bisect.bisect_left(self._second_t, tg)
+        best = min((j for j in (i - 1, i) if 0 <= j < len(self._second_t)),
+                   key=lambda j: abs(self._second_t[j] - tg))
+        if abs(self._second_t[best] - tg) > self.par.cross_dt_s:
+            return                              # no position of the other band now
+        la, lo, _ = po.ecef_to_lla(x)
+        enu = po.enu_matrix(la, lo) @ (x - self._second_x[best])
+        d = float(np.hypot(enu[0], enu[1]))
+        limit = max(self.par.cross_m[0], self.par.cross_m_per_pdop * pdop)
+        alarm = max(self.par.cross_m[1], 2 * limit)
+        name = self.second_name or "second band"
+        self._cross_deviating = self._cross_deviating + 1 if d >= limit else 0
+        if self._cross_deviating >= self.par.cross_epochs:
+            self._set(t, "cross_band", 2 if d >= alarm else 1,
+                      f"{d:.0f} m from the {name} position (height {enu[2]:+.0f} m) – "
+                      f"only one band moved")
+        else:
+            self._set(t, "cross_band", 0, f"agrees with the {name}: {d:.0f} m apart")
+
+    # ---- stationary antenna (stage 13) ---------------------------------------
+    def _motion(self, t: float, x: np.ndarray, pdop: float) -> None:
+        if not self.par.stationary:
+            return
+        from . import position as po
+        if self._first_fix is None:
+            self._first_fix = t
+        age = t - self._first_fix
+        if age < self.par.motion_settle_s:
+            return
+        if self._anchor is None:
+            self._anchor_pts.append(x)
+            if age >= self.par.motion_settle_s + self.par.motion_anchor_s \
+                    and len(self._anchor_pts) >= 10:
+                self._anchor = np.median(np.array(self._anchor_pts), axis=0)
+                self._anchor_pts = []
+                self._set(t, "motion", 0, "anchor set – the antenna stands still")
+            return
+        la, lo, _ = po.ecef_to_lla(self._anchor)
+        m = po.enu_matrix(la, lo)
+        e = m @ (x - self._anchor)
+        d = float(np.hypot(e[0], e[1]))
+        limit = max(self.par.motion_m[0], self.par.motion_m_per_pdop * pdop)
+        alarm = max(self.par.motion_m[1], 2 * limit)
+        level = 2 if d >= alarm else 1 if d >= limit else 0
+        speed = None
+        win = [(tt, xx, q) for tt, xx, _, q in self._pos if t - self.par.motion_window_s <= tt <= t]
+        if len(win) >= 10 and np.median([q for _, _, q in win]) <= 5.0:
+            tt = np.array([a for a, _, _ in win])
+            en = np.array([(m @ (xx - self._anchor))[:2] for _, xx, _ in win])
+            if np.ptp(tt) >= self.par.motion_window_s / 2:
+                k = np.polyfit(tt - t, en, 1)[0]
+                speed = float(np.hypot(k[0], k[1]))
+                level = max(level, _level(speed, self.par.motion_speed))
+        self._moving = self._moving + 1 if level else 0
+        how = f"{d:.0f} m from the anchor" + (f", {speed:.1f} m/s" if speed is not None else "")
+        if self._moving >= self.par.motion_epochs:
+            self._set(t, "motion", level, how + " – the fixed antenna seems to move")
+        else:
+            self._set(t, "motion", 0, "still (" + how + ")")
 
     # ---- levels and events -------------------------------------------------
     def _set(self, t: float, key: str, level: int, text: str) -> None:
@@ -638,6 +750,8 @@ class Guard:
             else:
                 self._set(t, "clock", 0, f"steady (drift {k[0] / 299.792458:+.3f} µs/s)")
         self._pos.append((t, x, float(sol.clock_m), pdop))
+        self._motion(t, x, pdop)
+        self._cross(t, sol, x, pdop)
         # Doppler versus orbit (every 5 solutions; paused after a data gap)
         if channels and self._n_sol % 5 == 1 and t > self._quiet_until:
             dk = po.doppler_check(channels, sol)
@@ -832,6 +946,25 @@ def peak_job(iq: np.ndarray, start: int, fs: float, channels: Sequence[tuple],
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+def second_band_positions(path: str):
+    """Positions of a second band from `gnsslab pos --json`: (name, [(t_gps, ecef)]).
+    The name says which signals were used, e.g. "L5 band (E5a, B2a)"."""
+    import json
+    from . import position as po
+    with open(path, encoding="utf-8") as fh:
+        d = json.load(fh)
+    epochs = [(float(e["t_gps"]), np.asarray(e["ecef"], float)) for e in d.get("epochs", [])]
+    if not epochs:
+        raise ValueError(f"{path}: no positions (expected the JSON of 'gnsslab pos --json')")
+    ids = {int(i) for e in d["epochs"] for i in e.get("satellites", [])}
+    kinds = sorted({po.sat_label(i).split(" ")[1] if " " in po.sat_label(i)
+                    else {"G": "GPS", "E": "E1", "C": "B1C", "S": "SBAS", "R": "GLONASS"}
+                    .get(po.sat_label(i)[0], "?") for i in ids})
+    band = "L5 band" if ids and min(ids) > po.L5_ID else "L1 band"
+    epochs.sort(key=lambda e: e[0])
+    return f"{band} ({', '.join(kinds)})", epochs
+
+
 def time_from_filename(path: str) -> Optional[float]:
     """Start time from names like gps_live_20261209_182533.bin (local time) – otherwise None."""
     import os

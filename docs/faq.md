@@ -236,7 +236,9 @@ Slowly changing errors – ionosphere, multipath as the satellites move,
 switching between satellites – shift the solution by metres over minutes.
 This is normal for a single-frequency code receiver and is not a sign of
 spoofing; the guard (stage 6A) looks for other patterns (sudden jumps, equal
-C/N0, clock steps).
+C/N0, clock steps). With *Fixed antenna* (stage 13) it does report a
+position that leaves its anchor by 30 m or more, or drifts at 0.5 m/s or
+faster – far beyond this wandering.
 
 ---
 

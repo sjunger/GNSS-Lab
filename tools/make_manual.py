@@ -399,6 +399,10 @@ gnsslab guard spoof.bin --fs 2M"""))
          "genuine – far from the last good fix, several at one point, jumps"],
         ["Operator status", "stage 12, online: a satellite healthy in its own message but not "
          "usable for its operator (NAVCEN, GSC) – suspicious at most"],
+        ["Stationary antenna", "stage 13, with <i>Fixed antenna</i>: the position moves away "
+         "from its anchor (30 / 60 m) or drifts (0.5 / 1.5 m/s)"],
+        ["Second band", "stage 13, " + c("guard --second-band") + ": the position differs "
+         "from the one of a second band of the same antenna (20 / 50 m)"],
     ], [26, 74]))
     a("<p><b>Aircraft as GNSS observers (stage 11).</b> With the check box <i>Aircraft "
       "(online)</i> in tab 6 or " + c("gnsslab live --adsb") + " GNSS-Lab asks the "
@@ -593,6 +597,7 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
         [c("stage10_l5.md"), "L5 band: GPS L5 (CNAV), Galileo E5a (F/NAV), BeiDou B2a (B-CNAV2)"],
         [c("stage11_adsb.md"), "aircraft as GNSS observers: online ADS-B data for the guard"],
         [c("stage12_satstatus.md"), "satellite status: signal, operators (NAVCEN, GSC), info file"],
+        [c("stage13_motion_bands.md"), "fixed antenna and second band: two guard checks from a real attack"],
         [c("status.md"), "test status of all bands and modes: tested, synthetic, open"],
         [c("faq.md"), "FAQ: weather, ionosphere, reception set-up, accuracy"],
         [c("references.md"), "references: standards, literature, software"],

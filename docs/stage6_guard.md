@@ -50,6 +50,8 @@ therefore compares with the spectrum of the first 10 s and only reports
 | Time/computer clock | GPS time against the computer clock at the first sample | 5 / 30 s |
 | Ephemeris | received ephemeris deviates from the cache, or semi-major axis and eccentricity fit no real orbit (also the eccentric one of Galileo E14/E18) | 200 m / 5 km |
 | OSNMA | Galileo TESLA key, root key signature or tags do not check out (stage 6B step 6); wrong tags of a satellite that flags itself out of service are only a note | wrong tag / wrong key, ≥ 3 wrong tags |
+| Stationary antenna | with *Fixed antenna* / `--stationary`: the position leaves its anchor or drifts (stage 13) | 30 / 60 m, 0.5 / 1.5 m/s |
+| Second band | positions of a second band of the same antenna (`--second-band`) differ (stage 13) | 20 / 50 m |
 
 **Ephemeris findings decay:** the ephemeris check only runs when a data set
 arrives, at most every 30 s per satellite and often minutes apart. Other
@@ -257,7 +259,10 @@ reported on L1/E1 alone:
 Result: spoofing *suspicious*, in between *alarm*. The attack is noticed,
 but the position itself raises no finding. A comparison with the genuine
 L5 band (70 m against 0.2 m) or the knowledge that the antenna stands still
-(3 m/s) would show it at once.
+(3 m/s) would show it at once – stage 13 added both checks
+(`docs/stage13_motion_bands.md`): with `--stationary --second-band` both
+report an alarm at 139.1 s, 2 s after the takeover, and the result is
+*Spoofing – alarm*.
 
 Both bands lie about 7 m east of the published reference coordinates
 (L5 +7.6 m, L1 before the attack +6.5 m in a 120 s run), the atmosphere

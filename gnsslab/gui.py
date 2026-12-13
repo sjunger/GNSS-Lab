@@ -2394,6 +2394,15 @@ class LiveTab(QtWidgets.QWidget):
             "about the receiver is sent. The status from the signal is written to "
             "satstatus.json/.txt in the cache folder in any case.")
         opts.addWidget(self.status_on)
+        self.fixed_on = QtWidgets.QCheckBox("Fixed antenna")
+        self.fixed_on.setChecked(settings.value("live/stationary", "false") in ("true", True))
+        self.fixed_on.setToolTip(
+            "stage 13: the antenna stands still. After the first minute the guard takes the "
+            "mean position as anchor and reports when the position moves away from it "
+            "(30 m suspicious, 60 m alarm, more with weak geometry) or drifts at walking "
+            "speed (0.5 / 1.5 m/s). A real spoofing attack moved a fixed antenna by 70 m at "
+            "3 m/s without any other position finding. Leave it off in a car or when walking.")
+        opts.addWidget(self.fixed_on)
         opts.addStretch(1)
         self._narrow = None                    # sample rate and centre before the checkbox
         self.wide_on.toggled.connect(self._wide_toggled)
@@ -2672,6 +2681,7 @@ class LiveTab(QtWidgets.QWidget):
         m.settings.setValue("live/sbas", self.sbas_on.isChecked())
         m.settings.setValue("live/adsb", self.adsb_on.isChecked())
         m.settings.setValue("live/satstatus", self.status_on.isChecked())
+        m.settings.setValue("live/stationary", self.fixed_on.isChecked())
         m.settings.setValue("live/systems", self.systems.currentIndex())
         wide = self.wide_on.isChecked()
         m.settings.setValue("live/wide", wide)
@@ -2754,6 +2764,7 @@ class LiveTab(QtWidgets.QWidget):
                                  _band_offset("glonass" if glonass else "l5" if l5band
                                               else "gps", e["fc"])
                                  if kind and e and not wide else 0.0))
+        lp.guard_params.stationary = self.fixed_on.isChecked()
         self._drift_origin = "live" if kind == 0 else e["file"]
         self.worker = LiveWorker(live.LiveReceiver(source, lp), self)
         self.worker.state.connect(self.show_state)
@@ -3352,8 +3363,9 @@ class MainWindow(QtWidgets.QMainWindow):
             "recordings of the HackRF One – a "
             "learning project: satellite search, tracking, navigation message, "
             "position, live operation, jamming/spoofing guard, OSNMA, space weather, "
-            "aircraft as GNSS observers (online ADS-B data) and the satellite status of "
-            "signal and operators, stage by stage.</p>"
+            "aircraft as GNSS observers (online ADS-B data), the satellite status of "
+            "signal and operators and checks for a fixed antenna and a second band, "
+            "stage by stage.</p>"
             "<p><b>Receive only.</b> Synthetic signals are generated as files only "
             "and must never be transmitted.</p>"
             "<p>Copyright Stefan Junger<br>"

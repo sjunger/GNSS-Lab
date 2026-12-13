@@ -595,3 +595,19 @@ def test_gui_satellite_status_tab(app, tmp_path):
     assert t.item(1, 0).foreground().color().name() != red
     assert "1 disagreement" in lt.ss_label.text() and "beidou: none" in lt.ss_label.text()
     w.close()
+
+
+def test_gui_fixed_antenna_setting(app, tmp_path):
+    """Stage 13: the check box 'Fixed antenna' is off by default and read from
+    the settings."""
+    from PySide6 import QtCore
+    from gnsslab.gui import MainWindow
+    settings = QtCore.QSettings(str(tmp_path / "s.ini"), QtCore.QSettings.IniFormat)
+    w = MainWindow(settings)
+    assert not w.live_tab.fixed_on.isChecked()
+    assert "anchor" in w.live_tab.fixed_on.toolTip()
+    w.close()
+    settings.setValue("live/stationary", True)
+    w = MainWindow(settings)
+    assert w.live_tab.fixed_on.isChecked()
+    w.close()

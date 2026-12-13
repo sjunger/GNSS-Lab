@@ -485,3 +485,109 @@ def test_clock_step_beyond_the_gap_threshold_stays_an_alarm():
     g.data_gap(40.0, [3, 8, 14, 22], "channels faded at once")
     _steady(g, here, 46, 50, jump_m=0.2 * 299792458.0)        # 200 ms
     assert g.p["clock"].level == 2 and g.state()["gaps"][0]["clock_ms"] is None
+
+
+# ---- stage 13: fixed antenna and second band ---------------------------------
+
+def _here():
+    f = po.maidenhead_square("JO31jf")
+    lat, lon = f["lat"] + 0.005, f["lon"]
+    return lat, lon, po.lla_to_ecef(lat, lon, 80.0)
+
+
+def _east_north(lat, lon, e, n):
+    return np.linalg.inv(po.enu_matrix(lat, lon)) @ np.array([e, n, 0.0])
+
+
+def test_fixed_antenna_that_moves():
+    """FGI-SpoofRepo TG_SFMC: the spoofer moved a fixed antenna by 70 m and on a
+    circle at 3 m/s; the jump check (300 m) saw nothing."""
+    lat, lon, here = _here()
+    rng = np.random.default_rng(5)
+    g = gd.Guard(2e6, gd.GuardParams(stationary=True))
+    for t in range(0, 120):
+        g.solution(float(t), _S(here + rng.normal(0, 3, 3), 1000.0 + 105.0 * t, T_START + t,
+                                pdop=1.5))
+        assert g.p["motion"].level == 0, (t, g.p["motion"].text)
+    assert g.p["motion"].active and g.p["motion"].text.startswith("still (")
+    for t in range(120, 180):                       # 70 m away, then around in circles
+        a = 2 * math.pi * (t - 120) / 145.0
+        x = here + _east_north(lat, lon, 70 * math.cos(a), 70 * math.sin(a))
+        g.solution(float(t), _S(x + rng.normal(0, 3, 3), 1000.0 + 105.0 * t, T_START + t,
+                                pdop=1.5))
+    assert g.p["motion"].level == 2 and "seems to move" in g.p["motion"].text
+    assert g.p["jump"].level == 0                   # the old check stays quiet
+    assert g.traffic_light()["spoofing"] == 2
+
+
+def test_fixed_antenna_walking_away_slowly():
+    """A spoofer that drags the position off at 1 m/s: the speed is noticed long
+    before the distance limit of 30 m."""
+    lat, lon, here = _here()
+    rng = np.random.default_rng(6)
+    g = gd.Guard(2e6, gd.GuardParams(stationary=True))
+    for t in range(0, 100):
+        g.solution(float(t), _S(here + rng.normal(0, 3, 3), 1000.0 + 105.0 * t, T_START + t,
+                                pdop=1.5))
+    first = None
+    for t in range(100, 160):
+        x = here + _east_north(lat, lon, 1.0 * (t - 100), 0.0)
+        g.solution(float(t), _S(x + rng.normal(0, 3, 3), 1000.0 + 105.0 * t, T_START + t,
+                                pdop=1.5))
+        if first is None and g.p["motion"].level:
+            first = t - 100
+    assert first is not None and first < 30, first
+    assert "m/s" in g.p["motion"].max_text
+
+
+def test_fixed_antenna_noise_and_weak_geometry_stay_quiet():
+    """Scatter of a real fix: 3 m with good, 15 m with weak geometry – no finding.
+    Without the setting the check is not active."""
+    lat, lon, here = _here()
+    rng = np.random.default_rng(7)
+    g = gd.Guard(2e6, gd.GuardParams(stationary=True))
+    off = gd.Guard(2e6)
+    for t in range(0, 900):
+        weak = 300 <= t < 500
+        x = here + rng.normal(0, 15 if weak else 3, 3)
+        for guard in (g, off):
+            guard.solution(float(t), _S(x, 1000.0 + 105.0 * t, T_START + t,
+                                        pdop=6.0 if weak else 1.5))
+        assert g.p["motion"].level == 0, (t, g.p["motion"].text)
+    assert g.p["motion"].max_level == 0 and not off.p["motion"].active
+
+
+def test_second_band_disagrees():
+    """L1/E1 is spoofed, L5/E5a of the same antenna is not: the two positions part."""
+    lat, lon, here = _here()
+    rng = np.random.default_rng(8)
+    g = gd.Guard(2e6)
+    for t in range(0, 300):
+        g.second_band(T_START + t + 0.02, here + rng.normal(0, 0.3, 3), "L5 band (B2a, E5a)")
+    for t in range(0, 60):                          # 6 m apart: a bias, no finding
+        x = here + _east_north(lat, lon, 6.0, 0.0) + rng.normal(0, 3, 3)
+        g.solution(float(t), _S(x, 1000.0 + 105.0 * t, T_START + t, pdop=1.1))
+        assert g.p["cross_band"].level == 0, g.p["cross_band"].text
+    assert "agrees with the L5 band (B2a, E5a)" in g.p["cross_band"].text
+    for t in range(60, 70):
+        x = here + _east_north(lat, lon, 70.0, 0.0)
+        g.solution(float(t), _S(x, 1000.0 + 105.0 * t, T_START + t, pdop=1.1))
+    assert g.p["cross_band"].level == 2 and "70 m from the L5 band" in g.p["cross_band"].text
+    # no position of the other band at this time: no judgement
+    h = gd.Guard(2e6)
+    h.second_band(T_START + 1000.0, here)
+    h.solution(0.0, _S(here, 1000.0, T_START, pdop=1.1))
+    assert not h.p["cross_band"].active
+
+
+def test_second_band_positions_from_pos_json(tmp_path):
+    import json
+    p = tmp_path / "l5.json"
+    ep = [{"t_gps": T_START + 1, "ecef": [1.0, 2.0, 3.0], "satellites": [po.E5A_ID + 2]},
+          {"t_gps": T_START, "ecef": [1.0, 2.0, 4.0], "satellites": [po.B2A_ID + 20]}]
+    p.write_text(json.dumps({"epochs": ep}))
+    name, pos = gd.second_band_positions(str(p))
+    assert name == "L5 band (B2a, E5a)" and [t for t, _ in pos] == [T_START, T_START + 1]
+    p.write_text(json.dumps({"epochs": []}))
+    with pytest.raises(ValueError):
+        gd.second_band_positions(str(p))

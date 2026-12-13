@@ -1775,7 +1775,12 @@ def cmd_live(args):
                          sbas_ranging=args.sbas_ranging,
                          sbas_ranging_anyway=args.sbas_ranging_anyway,
                          adsb=args.adsb, adsb_source=args.adsb_source,
-                         adsb_radius_nm=args.adsb_radius, adsb_interval_s=args.adsb_interval)
+                         adsb_radius_nm=args.adsb_radius, adsb_interval_s=args.adsb_interval,
+                         satstatus_file=args.satstatus_file,
+                         satstatus_online=args.satstatus_online)
+    if args.satstatus_online:
+        print("Operator status: NAVCEN (GPS) and GSC (Galileo) pages, at most once an hour; "
+              "nothing about the receiver is sent")
     if args.adsb:
         from . import adsb
         print(f"Aircraft (ADS-B): online data from {args.adsb_source} – the query sends a "
@@ -1794,6 +1799,8 @@ def cmd_live(args):
         z = rx.state()
     if z.get("error"):
         print(f"\nSource error: {z['error']}")
+    if rx.satstatus_path:
+        print(f"\nSatellite status: {rx.satstatus_path} (and .txt)")
     print(f"\nRun time {z['runtime_s']:.1f} s, compute load "
           f"{100 * rx.compute_time / max(z['runtime_s'], 1e-9):.0f} % of one core, "
           f"dropped {z['dropped_s']:.1f} s")
@@ -2056,6 +2063,34 @@ def _recording_time(path: str):
     fs = getattr(_recording_time, "fs", 4e6)
     end = dt.datetime.fromtimestamp(os.path.getmtime(path), UTC)
     return end - dt.timedelta(seconds=n / fs), "file time minus length (approximate)"
+
+
+def cmd_satstatus(args):
+    """Status pages of the operators, without reception."""
+    import time as _time
+    from . import satstatus
+    systems = [s for s in args.system.lower().split("+") if s]
+    op, notes = satstatus.operator_status(systems, max_age_s=args.max_age)
+    for n in notes:
+        print("  " + n)
+    if not op:
+        return 1
+    print(f"{'Sat':<4} {'Status':<16} {'Type':<10} Reason")
+    for name in sorted(op, key=lambda n: (n[0], n)):
+        r = op[name]
+        if r["status"] == satstatus.USABLE and not args.all:
+            continue
+        why = r.get("subject") or ""
+        if r.get("start") and r["status"] in (satstatus.PLANNED, satstatus.NOT_USABLE):
+            why += f" [{satstatus._iso(r['start'])} – {satstatus._iso(r['end'])}]"
+        print(f"{name:<4} {r['status']:<16} {r.get('type') or '':<10} {why}")
+    n_ok = sum(r["status"] == satstatus.USABLE for r in op.values())
+    print(f"\n{len(op)} satellites, {n_ok} usable; "
+          + "; ".join(satstatus.SOURCES[s]["credit"] for s in systems if s in satstatus.SOURCES))
+    if args.json:
+        satstatus.write_info(args.json, satstatus.info({}, op, [], notes, _time.time()))
+        print(f"Saved: {args.json}")
+    return 0
 
 
 def _adsb_centre(args):
@@ -2517,6 +2552,16 @@ def build_parser() -> argparse.ArgumentParser:
                    "to the rounded centre in km)")
     p.set_defaults(func=cmd_adsb)
 
+    p = sub.add_parser("satstatus", help="stage 12: satellite status of the operators "
+                                         "(NAVCEN for GPS, GSC for Galileo; internet)")
+    p.add_argument("--system", default="gps+galileo",
+                   help="gps, galileo, beidou, joined with + (default gps+galileo)")
+    p.add_argument("--all", action="store_true", help="list the usable satellites too")
+    p.add_argument("--max-age", type=float, default=3600.0,
+                   help="use the cached pages if younger than … s (default 3600)")
+    p.add_argument("--json", metavar="FILE", help="save as JSON (and FILE.txt)")
+    p.set_defaults(func=cmd_satstatus)
+
     p = sub.add_parser("split", help="split a wideband recording into the L1 and B1I bands")
     p.add_argument("file", help="wideband IQ file ('gnsslab record --wide')")
     from .wideband import WIDE_FC, WIDE_FS
@@ -2584,6 +2629,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--adsb-radius", type=float, default=150.0, help="radius [NM] (default 150)")
     p.add_argument("--adsb-interval", type=float, default=300.0,
                    help="query every … s (default 300; adsb.lol allows 500 a day)")
+    p.add_argument("--satstatus-file", metavar="FILE",
+                   help="stage 12: write the satellite status (signal and operators) to FILE "
+                        "as JSON and FILE.txt every minute (default live: satstatus.json in "
+                        "the cache folder; '' = off)")
+    p.add_argument("--satstatus-online", action="store_true",
+                   help="stage 12: compare with the status pages of NAVCEN (GPS) and GSC "
+                        "(Galileo), at most once an hour (internet)")
     _estimator_options(p)
     p.set_defaults(func=cmd_live)
 

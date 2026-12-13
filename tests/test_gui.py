@@ -554,7 +554,7 @@ def test_enlarge_again_from_tabs_and_splitters(app, tmp_path):
             app.processEvents()
             assert plot._large is None and plot.parentWidget() is parent
     assert [views.tabText(i) for i in range(views.count())] == \
-        ["Cloud", "Radar", "BeiDou D2 (beta)", "Aircraft"]
+        ["Cloud", "Radar", "BeiDou D2 (beta)", "Aircraft", "Satellite status"]
     assert views.indexOf(w.live_tab.p_radar) == 1
     w.close()
 
@@ -564,3 +564,34 @@ def test_osnma_labels_have_known_colours():
     from gnsslab import gui
     assert all(c in gui._TEXT for c, _ in gui.LiveTab.OSNMA_TIPS.values())
     assert "out of service" in gui.LiveTab.OSNMA_TIPS
+
+
+def test_gui_satellite_status_tab(app, tmp_path):
+    """Stage 12: the tab lists the satellites with a status in the signal and those
+    the operator lists as not usable; disagreements in red."""
+    from PySide6 import QtCore
+    from gnsslab import gui
+    from gnsslab.gui import MainWindow
+    settings = QtCore.QSettings(str(tmp_path / "s.ini"), QtCore.QSettings.IniFormat)
+    w = MainWindow(settings)
+    lt = w.live_tab
+    assert not lt.status_on.isChecked()
+    d = {"time": "2026-12-13 18:00:00 UTC", "credits": ["GSC"], "notes": ["beidou: none"],
+         "disagreements": ["E09: signal says healthy, GSC says not usable (…)"],
+         "satellites": {
+             "E09": {"signal": {"healthy": True, "text": "healthy", "source": "ephemeris"},
+                     "operator": {"status": "not usable", "subject": "UNAVAILABLE"}},
+             "E11": {"signal": None, "operator": {"status": "usable"}},
+             "E14": {"signal": {"healthy": False, "text": "out of service",
+                                "source": "ephemeris"},
+                     "operator": {"status": "not usable", "subject": "GSAT0201 AND 0202"}},
+             "E22": {"signal": None, "operator": {"status": "not usable"}}}}
+    lt._show_satstatus(d)
+    t = lt.ss_table
+    assert t.rowCount() == 3                                  # E11: no signal, usable
+    assert [t.item(i, 0).text() for i in range(3)] == ["E09", "E14", "E22"]
+    red = gui.QtGui.QColor(gui._color("red")).name()
+    assert t.item(0, 0).foreground().color().name() == red          # disagreement
+    assert t.item(1, 0).foreground().color().name() != red
+    assert "1 disagreement" in lt.ss_label.text() and "beidou: none" in lt.ss_label.text()
+    w.close()

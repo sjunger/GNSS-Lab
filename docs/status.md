@@ -57,6 +57,7 @@ recordings work too.
 | Ionosphere: Klobuchar, NeQuick G, BDGIM | ✅ | BDGIM and NeQuick from L5-band messages 🧪 |
 | Radar view (deviation from an exact position) | ✅ | |
 | Aircraft as GNSS observers (online ADS-B, stage 11) | ✅ / 🧪 | query and assessment with real data of a test area (jamming suspicious); levels, spoofing patterns and the live hand-over with invented answers. Live with the HackRF at the antenna ⏳ |
+| Satellite status, signal and operators (stage 12) | ✅ / 🧪 | both operator pages of 13 Dec 2026 read (NAVCEN 32 GPS, GSC 32 Galileo; E14 agrees with its signal); comparison, guard check and live hand-over with test pages. A live run at the antenna with `--satstatus-online` is still to be done |
 | LDPC decoding (B1C, B2a): belief propagation over GF(64) | 🧪 | about 8 dB better than the earlier flip search (simulation). Real B1C frames were already error-free before |
 | Inter-system biases (Galileo, BeiDou, B1I, GLONASS, E5a, B2a) | ✅ / 🧪 | E5a and B2a 🧪. With few satellites the EKF converges slowly (see stage 10) |
 

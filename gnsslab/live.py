@@ -45,6 +45,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from . import almanac as alm_mod
+from . import satstatus
 from . import estimation as es
 from . import guard as gd
 from . import hackrf
@@ -921,6 +922,15 @@ class LiveParams:
     adsb_round_deg: float = 0.5
     adsb_center: Optional[Tuple[float, float]] = None
     adsb_fetch: Optional[Callable] = None      # tests: replaces the online query
+    # stage 12: satellite status. The status in the signal is written every
+    # satstatus_every_s to satstatus_file (None: live with the HackRF
+    # satstatus.json in the cache folder, on recordings none; "" = off);
+    # satstatus_online adds the operators' pages (opt-in).
+    satstatus_file: Optional[str] = None
+    satstatus_every_s: float = 60.0
+    satstatus_online: bool = False
+    satstatus_fetch: Optional[Callable] = None  # tests: url → page
+    satstatus_cache: Optional[str] = None       # folder of the pages (None: cache folder)
 
 
 @dataclass
@@ -1033,6 +1043,18 @@ class LiveReceiver:
         self._adsb_new: list = []          # results of the query thread (assessment or error)
         self._adsb_state: Optional[dict] = None
         self._adsb_center: Optional[Tuple[float, float]] = None
+        self.satstatus = satstatus.SignalStatus()          # stage 12
+        self._sat_operator: dict = {}
+        self._sat_notes: List[str] = []
+        self._sat_findings: List[dict] = []
+        self._sat_next = 0.0
+        self._sat_thread: Optional[threading.Thread] = None
+        self._sat_new: list = []
+        self._sat_info: Optional[dict] = None
+        self.satstatus_path = self.par.satstatus_file
+        if self.satstatus_path is None:
+            self.satstatus_path = (os.path.join(satstatus.default_dir(), "satstatus.json")
+                                   if self._realtime() else "")
         self._iono_seen: set = set()
         self._iono_source = "cache" if self.iono is not None else ""
         self._peaks = None
@@ -1150,6 +1172,7 @@ class LiveReceiver:
             self._check_search()
             self._navigation()
             self._position()
+            self._sat_status()
             dt = time.time() - t
             self.compute_time += dt
             self._last.append((iq.size / self.fs, dt))
@@ -2428,6 +2451,7 @@ class LiveReceiver:
             "sbas": None if self.sbas is None else
             self.sbas.state(self._gps_time_of(self.ring.end)),
             "aircraft": self._adsb_state,
+            "satstatus": self._sat_info,
             "d2": dict(self.d2.state(), applied=self.par.d2)
             if self.d2.geos or self.d2.grid else None,
         }
@@ -2563,6 +2587,91 @@ class LiveReceiver:
                 item = f"query failed ({type(e).__name__}: {e})"
             with self._adsb_lock:
                 self._adsb_new.append(item)
+
+    # ---- stage 12: satellite status ---------------------------------------
+    def _unix_now(self) -> float:
+        """Time of the newest signal: wall clock live, else the recording's time."""
+        src = self.source.inner if isinstance(self.source, WideSource) else self.source
+        if self._realtime() or not getattr(src, "time_reliable", False):
+            return time.time()
+        return src.reference_time + self.ring.end / self.fs
+
+    def _sat_status(self) -> None:
+        """Health of every satellite from its ephemeris (else from the almanac),
+        changes reported; every satstatus_every_s the info file is written and,
+        opt-in, compared with the operators' status."""
+        now = self._unix_now()
+        for lc in self.channels.values():
+            if lc.eph is not None and satstatus.sat_name(lc.prn):
+                msg = self.satstatus.update(now, lc.prn, lc.system, lc.eph, "ephemeris")
+                if msg:
+                    self.report(msg)
+        if self.ring.end < self._sat_next:
+            return
+        self._sat_next = self.ring.end + self.par.satstatus_every_s * self.fs
+        for sid, a in self.almanac.items.items():
+            if a.get("system") in ("gps", "galileo", "beidou") and satstatus.sat_name(sid):
+                self.satstatus.update(now, sid, a["system"], a, "almanac")
+        if self.par.satstatus_online:
+            if self._sat_thread is None:
+                if not self._realtime() and self.par.satstatus_fetch is None:
+                    self.par.satstatus_online = False
+                    self.report("operator status: only live with the HackRF – the pages "
+                                "show the status of now, not of the recording")
+                else:
+                    self._sat_thread = threading.Thread(target=self._sat_loop, daemon=True,
+                                                        name="satstatus")
+                    self._sat_thread.start()
+                    self.report("operator status: NAVCEN (GPS) and GSC (Galileo) pages, "
+                                "at most once an hour")
+            with self._adsb_lock:
+                new, self._sat_new = self._sat_new, []
+            for op, notes in new:
+                first = not self._sat_operator
+                self._sat_operator, self._sat_notes = op, notes
+                for n in notes:
+                    self.report(f"operator status: {n}")
+                if first and op:
+                    bad = sorted(k for k, r in op.items() if r["status"] != satstatus.USABLE)
+                    self.report(f"operator status: {len(op)} satellites, not usable/planned: "
+                                f"{', '.join(bad) or 'none'}")
+        if self._sat_operator:
+            used = set()
+            if self.solutions:
+                used = {satstatus.sat_name(i) for i in self.solutions[-1].sats}
+            findings = satstatus.compare(self.satstatus.sats, self._sat_operator, used)
+            for f in findings:
+                if f["text"] not in {x["text"] for x in self._sat_findings}:
+                    self.report(f"operator status: {f['text']}")
+            self._sat_findings = findings
+            if self.guard is not None:
+                self.guard.operator(self.ring.end / self.fs, findings)
+        self._sat_info = satstatus.info(self.satstatus.sats, self._sat_operator,
+                                        self._sat_findings, self._sat_notes, now)
+        if self.satstatus_path:
+            try:
+                satstatus.write_info(self.satstatus_path, self._sat_info)
+            except OSError as e:
+                self.report(f"satellite status: cannot write {self.satstatus_path} ({e})")
+                self.satstatus_path = ""
+
+    def _sat_loop(self) -> None:
+        systems = [s for s in ("gps", "galileo", "beidou") if s in self.par.systems
+                   or (s == "beidou" and "b1i" in self.par.systems)]
+        wait = 0.0
+        while not self._adsb_stop.wait(wait):
+            wait = satstatus.MIN_INTERVAL_S
+            try:
+                fetch = None
+                if self.par.satstatus_fetch is not None:
+                    fetch = self.par.satstatus_fetch
+                item = satstatus.operator_status(systems, cache=self.par.satstatus_cache,
+                                                 fetch=fetch,
+                                                 max_age_s=satstatus.MIN_INTERVAL_S)
+            except Exception as e:                             # noqa: BLE001 – keep running
+                item = ({}, [f"query failed ({type(e).__name__}: {e})"])
+            with self._adsb_lock:
+                self._sat_new.append(item)
 
     def _leap_seconds(self) -> int:
         """GPS − UTC: GPS page 18, else Galileo, else BeiDou (BDT − UTC + 14 s)."""

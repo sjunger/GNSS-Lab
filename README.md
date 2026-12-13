@@ -9,7 +9,7 @@
 A GNSS receiver in Python (GPS L1 C/A; since stage 6B Galileo E1, since stage 7 BeiDou B1C and B1I,
 since stage 9 GLONASS L1OF on its own band, since stage 10 the L5 band with GPS L5,
 Galileo E5a and BeiDou B2a; since stage 11 the aircraft in the region as GNSS
-observers for the guard),
+observers for the guard, since stage 12 the satellite status of signal and operators),
 built step by step, that processes IQ data
 from a **HackRF One** – from the satellite search to your own position.
 It is a learning project: every stage can be followed, visualised and tested
@@ -57,6 +57,7 @@ channels:
 | 9 | GLONASS L1OF: 14 FDMA channels, 511-chip code, meander and time marks, strings with Hamming code, state-vector orbit (Runge-Kutta, PZ-90.02), GLONASS-only position from its own band recording (10 MS/s at 1601.71875 MHz), also live; almanac and search prediction, hot start from the computer clock; real signals decoded without bit errors (position from real signals still needs a fourth visible satellite) | done | `gnsslab record --glonass`, `pos`/`live --system glonass` → [docs](docs/stage9_glonass.md) |
 | 10 | L5 band (1176.45 MHz): GPS L5 (IS-GPS-705J: I5/Q5 codes, NH10, CNAV), Galileo E5a (OS SIS ICD 2.1: E5a codes, CS20, F/NAV pages) and BeiDou B2a (BDS-SIS-ICD-B2a-1.0: Gold codes, 00010 and Weil secondary codes, B-CNAV2 with LDPC(96,48)) – tracking of the data components with secondary-code symbol sync, positions from each system alone or all three from one band recording, also live (10 MS/s) and in the user interface; tested with synthetic signals – real ones need a multi-band antenna | done | `gnsslab synth --l5 --e5a --b2a`, `pos`/`live --system l5+e5a+b2a` → [docs](docs/stage10_l5.md) |
 | 11 | Aircraft as GNSS observers: online ADS-B data (adsb.lol, adsb.fi) of the region – share of aircraft whose NIC/NACp report degraded or lost GNSS as a regional jamming indicator, implausible aircraft positions as a spoofing indicator; two guard checks (context: alone at most "suspicious"), live with the HackRF and in the user interface; the query sends only a point rounded to 0.5° | done | `gnsslab adsb`, `live --adsb` → [docs](docs/stage11_adsb.md) |
+| 12 | Satellite status: health of every satellite from its own message (GPS, Galileo HS/DVS, BeiDou) and the almanac, written live every minute to an info file (satstatus.json and .txt); opt-in the status pages of the operators – NAVCEN (GPS, latest NANU with its outage window) and GSC (Galileo, status and NAGU) – at most once an hour; a satellite healthy in its signal but not usable for its operator is a spoofing hint for the guard (check *Operator status*, suspicious at most). BeiDou: signal only | done | `gnsslab satstatus`, `live --satstatus-online` → [docs](docs/stage12_satstatus.md) |
 
 Planned and possible extensions:
 
@@ -279,6 +280,7 @@ gnsslab/
   bcnav2.py        stage 10: B-CNAV2 frames (preamble, LDPC(96,48), CRC), message types, encoder
   radar.py         radar view: deviation from an exact position, fading cloud
   adsb.py          stage 11: online ADS-B data of aircraft (NIC/NACp) as guard source
+  satstatus.py     stage 12: satellite status from the signal and the operators (NAVCEN, GSC)
   wideband.py      stage 7: split a 20 MS/s wideband recording (file or live stream) into L1 and B1I
   spaceweather.py  stage 8: space weather files (NOAA SWPC, GFZ), scales, conditions
   ionomon.py       stage 8: S4, ΔTEC/ROTI from code minus carrier, B1C/B1I carrier pair

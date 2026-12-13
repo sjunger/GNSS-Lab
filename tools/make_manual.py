@@ -159,6 +159,9 @@ Source code: <a href="https://github.com/sjunger/GNSS-Lab">https://github.com/sj
         ["11", "Aircraft as GNSS observers: online ADS-B data of the region as a "
                "regional jamming and spoofing indicator for the guard",
               c("adsb") + ", " + c("live --adsb")],
+        ["12", "Satellite status from the signal and from the operators (NAVCEN, GSC): "
+               "info file, comparison as a spoofing hint",
+              c("satstatus") + ", " + c("live --satstatus-online")],
     ], [10, 60, 30]))
 
     # ---------------------------------------------------------------- 2
@@ -276,7 +279,9 @@ gnsslab live --system both                      # live with the HackRF"""))
       "checks (chapter 8). Optionally the raw data are captured to a file. The plots on "
       "the right: <i>Cloud</i> (positions around their mean), <i>Radar</i> (deviation from "
       "the exact position of tab 5), <i>BeiDou D2</i> (GEO corrections, wideband) and "
-      "<i>Aircraft</i> (stage 11, check box <i>Aircraft (online)</i>). Double click "
+      "<i>Aircraft</i> (stage 11, check box <i>Aircraft (online)</i>) and <i>Satellite "
+      "status</i> (stage 12: health in the signal and, with <i>Operator status (online)</i>, "
+      "at the operators). Double click "
       "enlarges a plot; the positions of the splitters are kept.</p>")
     a(figure(shots, "tab6_live.png", "Tab 6: live operation (replay of a synthetic recording)"))
 
@@ -322,7 +327,10 @@ gnsslab live --system both                      # live with the HackRF"""))
          "--duration, --doppler HZ, --messages"),
         ("live", "stage 5: live operation or replay",
          "--file, --speed, --capture BIN, --duration, --system, --no-guard, --no-osnma, "
-         "--sbas, --sbas-ranging, --adsb, --osnma-log FILE"),
+         "--sbas, --sbas-ranging, --adsb, --osnma-log FILE, --satstatus-online, "
+         "--satstatus-file FILE"),
+        ("satstatus", "stage 12: satellite status of the operators (NAVCEN, GSC)",
+         "--system, --all, --max-age S, --json"),
         ("adsb", "stage 11: aircraft GNSS quality of a region (online ADS-B data)",
          "--locator, --center LAT,LON, --radius NM, --source, --list, --json"),
         ("guard FILE", "stage 6A: check a recording for jamming and spoofing",
@@ -389,6 +397,8 @@ gnsslab guard spoof.bin --fs 2M"""))
          "NIC/NACp report degraded or lost GNSS (regional jamming)"],
         ["Aircraft positions (ADS-B)", "stage 11, online: aircraft positions that cannot be "
          "genuine – far from the last good fix, several at one point, jumps"],
+        ["Operator status", "stage 12, online: a satellite healthy in its own message but not "
+         "usable for its operator (NAVCEN, GSC) – suspicious at most"],
     ], [26, 74]))
     a("<p><b>Aircraft as GNSS observers (stage 11).</b> With the check box <i>Aircraft "
       "(online)</i> in tab 6 or " + c("gnsslab live --adsb") + " GNSS-Lab asks the "
@@ -403,6 +413,14 @@ gnsslab guard spoof.bin --fs 2M"""))
       "with the HackRF only. The tab <i>Aircraft</i> next to the radar shows the map. "
       + c("gnsslab adsb --locator XX99 --list") + " makes one query on the command line. "
       "Aircraft data © adsb.lol contributors, ODbL.</p>")
+    a("<p><b>Satellite status (stage 12).</b> Live, GNSS-Lab writes the health flags of "
+      "every satellite – from its own message, else from the almanac – every minute to "
+      + c("satstatus.json") + " and " + c("satstatus.txt") + " in the cache folder. With the "
+      "check box <i>Operator status (online)</i> or " + c("gnsslab live --satstatus-online")
+      + " it also reads the status pages of NAVCEN (GPS) and the GSC (Galileo) at most once "
+      "an hour and compares: a satellite healthy in its signal but not usable for its "
+      "operator turns the check <i>Operator status</i> orange. " + c("gnsslab satstatus")
+      + " lists the satellites the operators do not use. BeiDou: signal only.</p>")
     a("<p>" + c("gnsslab guard FILE") + " checks a recording afterwards and prints the "
       "table; " + c("--start-time") + " enables the time check for recordings whose "
       "start time is not in the file name.</p>")
@@ -574,6 +592,7 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
         [c("stage9_glonass.md"), "GLONASS L1OF: FDMA, strings, orbit integration"],
         [c("stage10_l5.md"), "L5 band: GPS L5 (CNAV), Galileo E5a (F/NAV), BeiDou B2a (B-CNAV2)"],
         [c("stage11_adsb.md"), "aircraft as GNSS observers: online ADS-B data for the guard"],
+        [c("stage12_satstatus.md"), "satellite status: signal, operators (NAVCEN, GSC), info file"],
         [c("status.md"), "test status of all bands and modes: tested, synthetic, open"],
         [c("faq.md"), "FAQ: weather, ionosphere, reception set-up, accuracy"],
         [c("references.md"), "references: standards, literature, software"],

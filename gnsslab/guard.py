@@ -23,6 +23,9 @@ Spoofing – someone transmits counterfeit GPS signals:
                  impossible
   * osnma        Galileo navigation data whose OSNMA tags or TESLA keys do not
                  check out (stage 6B, step 6)
+  * operator     a satellite's own message says healthy while its operator
+                 (NAVCEN, GSC) lists it as not usable (stage 12, online,
+                 suspicious at most – the page may lag)
 
 Regional, from aircraft (stage 11, online ADS-B data, adsb.py):
   * aircraft     share of aircraft in the region reporting degraded GNSS
@@ -65,6 +68,7 @@ CHECKS = (
     ("time", "Time/computer clock", SPOOFING),
     ("ephemeris", "Ephemeris", SPOOFING),
     ("osnma", "OSNMA", SPOOFING),
+    ("operator", "Operator status", SPOOFING),
     ("aircraft", "Aircraft GNSS (ADS-B)", JAMMING),
     ("aircraft_pos", "Aircraft positions (ADS-B)", SPOOFING),
 )
@@ -268,6 +272,18 @@ class Guard:
         """Assessment of the online ADS-B data (adsb.Assessment)."""
         self._set(t, "aircraft", z.jam_level, z.jam_text)
         self._set(t, "aircraft_pos", z.spoof_level, z.spoof_text)
+
+    def operator(self, t: float, findings: List[dict]) -> None:
+        """Comparison of the satellite status in the signal with the operators'
+        (satstatus.compare): a satellite healthy in its own ephemeris that the
+        operator lists as not usable is suspicious – never more, the page may
+        lag behind a return to service."""
+        bad = [f for f in findings if f["level"] >= 1]
+        if bad:
+            self._set(t, "operator", 1, "; ".join(f["text"] for f in bad[:3]))
+        else:
+            self._set(t, "operator", 0, "signal and operators agree" if not findings
+                      else f"{len(findings)} note(s): " + findings[0]["text"])
 
     # ---- levels and events -------------------------------------------------
     def _set(self, t: float, key: str, level: int, text: str) -> None:

@@ -2384,6 +2384,16 @@ class LiveTab(QtWidgets.QWidget):
             "Needs internet; the query sends a point rounded to 0.5° (about 55 km) around the "
             "first position fix, nothing else. Aircraft data © adsb.lol contributors, ODbL.")
         opts.addWidget(self.adsb_on)
+        self.status_on = QtWidgets.QCheckBox("Operator status (online)")
+        self.status_on.setChecked(settings.value("live/satstatus", "false") in ("true", True))
+        self.status_on.setToolTip(
+            "stage 12: compare the satellite status in the signal with the status pages of "
+            "the operators – NAVCEN (US Coast Guard) for GPS and GSC for Galileo – at most "
+            "once an hour. A satellite healthy in its own message but not usable for its "
+            "operator is a spoofing hint. Live with the HackRF only; needs internet, nothing "
+            "about the receiver is sent. The status from the signal is written to "
+            "satstatus.json/.txt in the cache folder in any case.")
+        opts.addWidget(self.status_on)
         opts.addStretch(1)
         self._narrow = None                    # sample rate and centre before the checkbox
         self.wide_on.toggled.connect(self._wide_toggled)
@@ -2494,6 +2504,22 @@ class LiveTab(QtWidgets.QWidget):
         self.p_ac.setAspectLocked(True)
         acl.addWidget(self.p_ac, 1)
         self.views.addTab(acw, "Aircraft")
+        # stage 12: satellite status – signal and operators
+        ssw = QtWidgets.QWidget()
+        ssl = QtWidgets.QVBoxLayout(ssw)
+        ssl.setContentsMargins(0, 0, 0, 0)
+        self.ss_label = QtWidgets.QLabel("No satellite status yet – it is collected from "
+                                         "the navigation messages during reception.")
+        self.ss_label.setWordWrap(True)
+        self.ss_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        ssl.addWidget(self.ss_label)
+        self.ss_table = QtWidgets.QTableWidget(0, 4)
+        self.ss_table.setHorizontalHeaderLabels(["Satellite", "Signal", "Operator", "Reason"])
+        self.ss_table.horizontalHeader().setStretchLastSection(True)
+        self.ss_table.verticalHeader().setVisible(False)
+        self.ss_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        ssl.addWidget(self.ss_table, 1)
+        self.views.addTab(ssw, "Satellite status")
         self.views.setCurrentIndex(int(settings.value("live/view", 0)))
         self.views.currentChanged.connect(lambda i: self.main.settings.setValue("live/view", i))
         _radar(self.p_radar)
@@ -2563,6 +2589,38 @@ class LiveTab(QtWidgets.QWidget):
         self.p_ac.setRange(xRange=(-1.05 * r, 1.05 * r), yRange=(-1.05 * r, 1.05 * r),
                            padding=0)
 
+    def _show_satstatus(self, d: Optional[dict]) -> None:
+        """Tab 'Satellite status': per satellite the status in its signal and at
+        its operator; disagreements in red (stage 12)."""
+        if not d:
+            return
+        grey = _color("grey")
+        bad = set(x.split(":")[0] for x in d["disagreements"])
+        rows = [(n, r) for n, r in d["satellites"].items()
+                if r["signal"] is not None or (r["operator"] or {}).get("status") != "usable"]
+        self.ss_table.setRowCount(len(rows))
+        for i, (name, r) in enumerate(rows):
+            s, o = r["signal"], r["operator"] or {}
+            sig = "–" if s is None else f"{s['text']} ({s['source']})"
+            why = o.get("subject") or ""
+            if o.get("outage"):
+                why = f"{why} [{o['outage'][0]} – {o['outage'][1]}]".strip()
+            for j, w in enumerate((name, sig, o.get("status", "–"), why)):
+                it = QtWidgets.QTableWidgetItem(w)
+                if name in bad:
+                    it.setForeground(QtGui.QColor(_color("red")))
+                elif j == 1 and s is not None and not s["healthy"] or \
+                        j == 2 and o.get("status") not in (None, "usable"):
+                    it.setForeground(QtGui.QColor(_color("grey")))
+                self.ss_table.setItem(i, j, it)
+        self.ss_table.resizeColumnsToContents()
+        parts = [f"<b>{len(d['disagreements'])} disagreement(s)</b>: "
+                 + "; ".join(d["disagreements"])] if d["disagreements"] else []
+        parts += [f"<span style='color:{grey}'>{n}</span>" for n in d["notes"]]
+        parts.append(f"<span style='color:{grey}'>{d['time']}; "
+                     f"{'; '.join(d['credits'])}</span>")
+        self.ss_label.setText("<br>".join(parts))
+
     def _show_d2(self, d2: Optional[dict]) -> None:
         """Tab 'BeiDou D2 (beta)': Δt/UDRE/RURA per satellite and the grid map."""
         if not d2:
@@ -2613,6 +2671,7 @@ class LiveTab(QtWidgets.QWidget):
         m.settings.setValue("live/guard", self.guard_on.isChecked())
         m.settings.setValue("live/sbas", self.sbas_on.isChecked())
         m.settings.setValue("live/adsb", self.adsb_on.isChecked())
+        m.settings.setValue("live/satstatus", self.status_on.isChecked())
         m.settings.setValue("live/systems", self.systems.currentIndex())
         wide = self.wide_on.isChecked()
         m.settings.setValue("live/wide", wide)
@@ -2688,6 +2747,7 @@ class LiveTab(QtWidgets.QWidget):
                              guard=self.guard_on.isChecked(),
                              sbas=self.sbas_on.isChecked(),
                              adsb=self.adsb_on.isChecked(),
+                             satstatus_online=self.status_on.isChecked(),
                              systems=systems,
                              offset_prior=stored_offset() or None,
                              estimator=m.pos_tab.estimator_params(
@@ -2753,6 +2813,7 @@ class LiveTab(QtWidgets.QWidget):
         self._show_guard(z.get("guard"))
         self._show_d2(z.get("d2"))
         self._show_aircraft(z.get("aircraft"))
+        self._show_satstatus(z.get("satstatus"))
 
         # channel table
         chans = z["channels"]
@@ -3290,8 +3351,9 @@ class MainWindow(QtWidgets.QMainWindow):
             "GLONASS L1OF and the L5 band: GPS L5, Galileo E5a, BeiDou B2a) for IQ "
             "recordings of the HackRF One – a "
             "learning project: satellite search, tracking, navigation message, "
-            "position, live operation, jamming/spoofing guard, OSNMA, space weather and "
-            "aircraft as GNSS observers (online ADS-B data), stage by stage.</p>"
+            "position, live operation, jamming/spoofing guard, OSNMA, space weather, "
+            "aircraft as GNSS observers (online ADS-B data) and the satellite status of "
+            "signal and operators, stage by stage.</p>"
             "<p><b>Receive only.</b> Synthetic signals are generated as files only "
             "and must never be transmitted.</p>"
             "<p>Copyright Stefan Junger<br>"

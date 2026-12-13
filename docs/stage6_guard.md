@@ -101,6 +101,16 @@ They describe the region, not the own receiver: alone they raise the
 traffic light to orange at most, with the note “(aircraft in the region)”.
 Details: [stage 11](stage11_adsb.md).
 
+### Operator status (stage 12)
+
+With `live --satstatus-online` (check box *Operator status (online)*) the
+guard compares the health in each satellite's own message with the status
+pages of NAVCEN (GPS) and GSC (Galileo). A satellite healthy in its signal
+but not usable, in test or in commissioning for its operator is
+*suspicious* – a simple spoofer generates every satellite as healthy. It
+never goes beyond suspicious: the pages lag behind a return to service.
+Details: [stage 12](stage12_satstatus.md).
+
 ### Consequences of jamming
 
 A jammer also corrupts the measurements: position jumps, wrong Doppler,

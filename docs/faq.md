@@ -254,11 +254,13 @@ for others.
 No. Everything is processed locally. The documentation shows only
 statistics; screenshots come from synthetic recordings.
 
-Two functions use the internet, both only when switched on: space weather
+Three functions use the internet, all only when switched on: space weather
 (`gnsslab spaceweather fetch` loads public indices, nothing is sent) and the
 aircraft data of stage 11 (`gnsslab adsb`, `live --adsb`, check box
 *Aircraft (online)*). That query has to name a region: it sends a point
-rounded to 0.5° (about 55 km), nothing else.
+rounded to 0.5° (about 55 km), nothing else. A third, the operators' status
+pages of stage 12 (`gnsslab satstatus`, `live --satstatus-online`), sends
+nothing but the request for the page.
 
 ### Can aircraft tell me whether there is jamming?
 
@@ -270,3 +272,14 @@ counts the share of degraded aircraft. Spoofing shows as implausible
 positions. It is context for the guard, not proof: aircraft have better
 antennas and filters, small local jammers are not seen by them, and at night
 there is little traffic. See docs/stage11_adsb.md.
+
+### How do I know whether a satellite is out of service?
+
+Its own message says so: GPS, Galileo and BeiDou carry health flags, and
+GNSS-Lab leaves a flagged satellite out of the position. Live it writes the
+flags of every satellite to `satstatus.json`/`.txt` in the cache folder.
+The operators publish the status with the reason: NAVCEN for GPS (NANUs),
+the GSC for Galileo (NAGUs). `gnsslab satstatus` reads both pages;
+`live --satstatus-online` compares them with the signal – a satellite that
+is healthy in the signal but out of service for its operator is a spoofing
+hint. See docs/stage12_satstatus.md.

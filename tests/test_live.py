@@ -349,3 +349,39 @@ def test_wide_backlog_counts_samples_on_their_way(tmp_path):
     assert ws.backlog == 0
     ws._sent = SimpleNamespace(value=ws.read + 5000)
     assert ws.backlog == 5000
+
+
+def test_live_satellite_status(live_file, tmp_path):
+    """Stage 12: the health of every satellite goes to the info file; with the
+    operators' status (test hook instead of the internet) a satellite healthy in
+    its signal but 'unusable until further notice' at NAVCEN is suspicious."""
+    import json
+    from gnsslab import satstatus
+    from test_satstatus import navcen_page, navcen_row
+    path, sz, rx = live_file
+    prn = sz.sats[0].prn
+    page = navcen_page(navcen_row(str(prn), "01 DEC 2026", "UNUSUFN",
+                                  f"SVN99 (PRN{prn:02d}) UNUSABLE UNTIL FURTHER NOTICE"))
+    msgs = []
+    info = tmp_path / "satstatus.json"
+    q = live.FileSource(path, sz.fs, speed=0)
+    r = live.LiveReceiver(q, live.LiveParams(
+        fs=sz.fs, wait_for_search=True, satstatus_file=str(info), satstatus_every_s=4.0,
+        satstatus_online=True, satstatus_fetch=lambda url: page,
+        satstatus_cache=str(tmp_path / "pages")), message=msgs.append)
+    z = r.run()
+    d = json.loads(info.read_text())
+    name = f"G{prn:02d}"
+    assert d["satellites"][name]["signal"]["healthy"]
+    assert d["satellites"][name]["operator"]["status"] == satstatus.NOT_USABLE
+    assert any(name in x for x in d["disagreements"]), d
+    checks = {c["key"]: c for c in z["guard"]["checks"]}
+    assert checks["operator"]["level"] == 1
+    assert (tmp_path / "satstatus.txt").exists() and z["satstatus"]["time"]
+    # a recording without a file name writes nothing, and no online query
+    q = live.FileSource(path, sz.fs, speed=0)
+    r = live.LiveReceiver(q, live.LiveParams(fs=sz.fs, wait_for_search=True,
+                                             satstatus_online=True), message=msgs.append)
+    assert r.satstatus_path == ""
+    r.run()
+    assert any("only live with the HackRF" in m and "operator status" in m for m in msgs)

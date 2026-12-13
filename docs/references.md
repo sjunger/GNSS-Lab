@@ -49,6 +49,8 @@ added here when they are used.
 | [adsb.fi](https://adsb.fi) open data, `https://opendata.adsb.fi/api/v3/lat/…/lon/…/dist/…` (personal non-commercial use) | Stage 11: alternative source in the same format. |
 | readsb, [README-json.md](https://github.com/wiedehopf/readsb/blob/dev/README-json.md) (wiedehopf) | Meaning of the fields `nic`, `nac_p`, `sil`, `rc`, `type`, `gpsOkBefore`, `seen_pos` in the answers. Read only. |
 | [gpsjam.org](https://gpsjam.org) (J. Wiseman) | Idea: share of aircraft with degraded navigation accuracy as a map of GNSS interference. |
+| US Coast Guard Navigation Center (NAVCEN), [GPS constellation status](https://www.navcen.uscg.gov/gps-constellation) | Stage 12: latest NANU per GPS satellite (type, subject with outage window) |
+| European GNSS Service Centre (GSC), [constellation information](https://www.gsc-europa.eu/system-service-status/constellation-information) | Stage 12: status and active NAGU per Galileo satellite |
 | NOAA Space Weather Prediction Center | Stage 8: space weather indices (see stage 8). |
 
 ## Recordings of others

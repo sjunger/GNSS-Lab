@@ -514,7 +514,7 @@ def _radar_plot(title: str):
     return hp
 
 
-def _radar(hp, enu=None, ages=None, tau: float = 30.0, note: str = "", sigmas=None):
+def _radar(hp, enu=None, ages=None, tau: float = 4.0, note: str = "", sigmas=None):
     """Radar view of the deviations from the exact receiver position: diffuse
     cloud fading with age, newest fix as a red dot (radar.py)."""
     from . import radar
@@ -2152,7 +2152,8 @@ class PosTab(QtWidgets.QWidget):
         t = np.array([l.sample / self.fs for l in self.solutions])
         span = max(t[-1] - t[0], 1.0)
         sig = [radar.horizontal_sigma(l) for l in self.solutions]
-        return _radar_text(_radar(self.p_radar, enu, t[-1] - t, tau=span / 3, sigmas=sig))
+        tau = min(max(span / 8, 2.0), 10.0)             # the last fixes dominate
+        return _radar_text(_radar(self.p_radar, enu, t[-1] - t, tau=tau, sigmas=sig))
 
     def estimator_params(self, offset_hz: float = 0.0) -> "es.EstimatorParams":
         self.main.settings.setValue("position/solver", self.solver.currentIndex())
@@ -2419,7 +2420,7 @@ class LiveTab(QtWidgets.QWidget):
         self.p_cloud.setAspectLocked(True)
         self.p_cloud.setRange(xRange=(-5, 5), yRange=(-5, 5), padding=0)    # before the first fix
         self.p_radar = _radar_plot("Deviation from the exact position (newest red, "
-                                   "older fading over about a minute)")
+                                   "older fading within about 15 s)")
         self.views = QtWidgets.QTabWidget()
         self.views.addTab(self.p_cloud, "Cloud")
         self.views.addTab(self.p_radar, "Radar")
@@ -2782,14 +2783,15 @@ class LiveTab(QtWidgets.QWidget):
                               symbolPen=pg.mkPen("r", width=2))
             extent = max(30.0, 1.2 * float(np.abs(enu[-120:, :2]).max()))
             self.p_cloud.setRange(xRange=(-extent, extent), yRange=(-extent, extent))
-        # radar view: deviation from the exact position, fading (τ = 20 s)
+        # radar view: deviation from the exact position, fading (τ = 4 s)
         ref = self.main.pos_tab.exact_position()
         if ref is not None and zz and z["points"]:
             from . import radar
             pts = np.array(z["points"])
             enu_x = radar.deviations(pts[:, :3], ref)
             sig = pts[:, 4] if pts.shape[1] > 4 else None
-            rz = _radar(self.p_radar, enu_x, pts[-1, 3] - pts[:, 3], tau=20.0, sigmas=sig)
+            rz = _radar(self.p_radar, enu_x, pts[-1, 3] - pts[:, 3], tau=radar.TAU_LIVE,
+                        sigmas=sig)
             self.radar_label.setText(_radar_text(rz))
         else:
             _radar(self.p_radar, note="" if ref is None else "waiting for the first position")

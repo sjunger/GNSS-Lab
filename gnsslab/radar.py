@@ -70,19 +70,23 @@ def horizontal_sigma(sol) -> float:
     return float(hdop * max(s, SIGMA_RANGE_MIN))
 
 
+TAU_LIVE = 4.0                   # fading time constant in live operation [s]
+
+
 def heat(en: np.ndarray, ages: np.ndarray, radius: float, n: int = 201,
-         tau: float = 30.0, spread: float = 0.18, gamma: float = 0.35,
-         sigmas: Optional[Sequence[float]] = None) -> np.ndarray:
+         tau: float = TAU_LIVE, spread: float = 0.09, gamma: float = 0.6,
+         sigmas: Optional[Sequence[float]] = None, floor: float = 0.03) -> np.ndarray:
     """Image [n, n] (row 0 = south, column 0 = west) of the fading cloud, 0…1.
 
     en: east/north [m] of the fixes, ages: their age [s]. Each fix adds a
     Gaussian of width spread·radius, weighted with exp(−age/τ); outside the
-    radar circle the image is 0. Scaled to its maximum and raised to the power
-    gamma < 1: a bright core with a wide, faint halo.
+    radar circle the image is 0. Scaled to its maximum; values below floor
+    become black (the circle stays dark away from the fixes), the rest is
+    raised to the power gamma < 1: a bright core with a soft, short halo.
 
     sigmas: estimated horizontal error of each fix [m] (horizontal_sigma). The
-    spot then has that width (between 4 % and 50 % of the radius) and the
-    same volume: an uncertain fix spreads wide and faint, a good one stays
+    spot then has that width (between 4 % and 20 % of the radius) and the
+    same volume: an uncertain fix spreads wider and fainter, a good one stays
     small and bright."""
     en = np.atleast_2d(np.asarray(en, dtype=float))
     w = np.exp(-np.asarray(ages, dtype=float) / max(tau, 1e-6))
@@ -90,7 +94,7 @@ def heat(en: np.ndarray, ages: np.ndarray, radius: float, n: int = 201,
     if sigmas is None:
         sig = np.full(len(w), spread * radius)
     else:
-        sig = np.clip(np.asarray(sigmas, dtype=float), 0.04 * radius, 0.5 * radius)
+        sig = np.clip(np.asarray(sigmas, dtype=float), 0.04 * radius, 0.2 * radius)
         w = w * (spread * radius / sig) ** 2            # same volume per fix
     keep = fresh
     en, w, sig = en[keep], w[keep], sig[keep]
@@ -103,7 +107,7 @@ def heat(en: np.ndarray, ages: np.ndarray, radius: float, n: int = 201,
         img = (gy * w[:, None]).T @ gx                              # [n north, n east]
         peak = img.max()
         if peak > 0:
-            img = (img / peak) ** gamma
+            img = np.clip((img / peak - floor) / (1.0 - floor), 0.0, 1.0) ** gamma
     xx, yy = np.meshgrid(axis, axis)
     img[xx ** 2 + yy ** 2 > radius ** 2] = 0.0
     return img

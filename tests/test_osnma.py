@@ -267,6 +267,23 @@ def test_load_material_names_the_store(tmp_path):
     assert mat["store"].endswith(on.STORE_NAME) and notes == []
 
 
+def test_default_folder_is_created_with_readme(tmp_path, monkeypatch):
+    """The default OSNMA folder appears on first use, with a README that says
+    where the GSC files come from; README and root key store are not keys."""
+    import os
+    folder = tmp_path / "cache" / "osnma"
+    monkeypatch.setenv(on.ENV, str(folder))
+    mat, notes = on.load_material()
+    assert folder.is_dir() and notes == [] and not mat["public_keys"]
+    text = (folder / on.README_NAME).read_text(encoding="utf-8")
+    assert "gsc-europa.eu" in text and "Merkle" in text
+    (folder / on.STORE_NAME).write_text("{}", encoding="utf-8")
+    assert on.load_material()[1] == []
+    # an explicitly given folder that does not exist is not created
+    assert on.load_material(str(tmp_path / "elsewhere"))[1] == []
+    assert not os.path.exists(tmp_path / "elsewhere")
+
+
 def test_public_key_from_signal_signs_waiting_root_key(tmp_path):
     """Without a public key file: the root key waits unchecked; a DSM-PKR that
     fits the Merkle tree delivers the key, the root key is verified then, and

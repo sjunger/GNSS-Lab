@@ -3084,6 +3084,7 @@ class MainWindow(QtWidgets.QMainWindow):
         a = m.addAction("Open recording …", self.open_file)
         a.setShortcut(QtGui.QKeySequence.Open)
         m.addAction("Generate test signal …", self.test_signal)
+        m.addAction("OSNMA keys …", self.osnma_keys)
         m.addSeparator()
         a = m.addAction("Quit", self.close)
         a.setShortcut(QtGui.QKeySequence.Quit)
@@ -3245,6 +3246,37 @@ class MainWindow(QtWidgets.QMainWindow):
             self.log(f"Test signal written: {p} (expected values in {p}.json)")
 
         self.run_job("Generating test signal …", job, done, [])
+
+    def osnma_keys(self):
+        """Folder for the OSNMA public key and Merkle tree of the GSC: path, what
+        is there, a button to open it in the Finder / Explorer."""
+        from . import osnma
+        folder = osnma.ensure_dir(os.environ.get(osnma.ENV) or None)
+        mat, notes = osnma.load_material(folder)
+        found = "<br>".join(notes) if notes else "no key files yet"
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle("OSNMA keys")
+        box.setTextFormat(QtCore.Qt.RichText)
+        box.setText(
+            "<p>Galileo OSNMA checks the signature of the TESLA root key with a public "
+            "key, and new public keys from the signal with the Merkle tree. Both are "
+            "published by the European GNSS Service Centre: register at "
+            "<a href=\"https://www.gsc-europa.eu\">gsc-europa.eu</a>, then "
+            "<i>GSC Products → OSNMA</i>, and put the files into this folder:</p>"
+            f"<p><b>{folder}</b></p>"
+            f"<p>Found: {found}</p>"
+            "<p>Another folder: environment variable GNSSLAB_OSNMA_DIR, or "
+            "<code>--osnma-dir</code> on the command line.</p>")
+        for label in box.findChildren(QtWidgets.QLabel):
+            label.setOpenExternalLinks(True)
+            label.setTextInteractionFlags(QtCore.Qt.TextBrowserInteraction)
+        open_btn = box.addButton("Open folder", QtWidgets.QMessageBox.ActionRole)
+        box.addButton(QtWidgets.QMessageBox.Close)
+        open_btn.clicked.disconnect()          # keep the dialog open after opening
+        open_btn.clicked.connect(lambda: QtGui.QDesktopServices.openUrl(
+            QtCore.QUrl.fromLocalFile(folder)))
+        self._osnma_box = box                  # kept for tests
+        box.open()
 
     def about(self):
         box = QtWidgets.QMessageBox(self)

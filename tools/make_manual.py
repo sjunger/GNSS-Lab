@@ -464,11 +464,16 @@ gnsslab guard spoof.bin --fs 2M"""))
                                   "Merkle tree): do not rely on OSNMA for now"],
     ], [32, 68]))
     a("<p>To check the root key signature, register at the European GNSS Service Centre "
-      "(GSC) OSNMA server, download the public key (" + c(".crt") + " or " + c(".xml") +
-      ") and optionally the Merkle tree file, and copy them into the folder " +
+      "(<a href='https://www.gsc-europa.eu'>gsc-europa.eu</a>), download under <i>GSC "
+      "Products → OSNMA</i> the public key (" + c(".crt") + " or " + c(".xml") +
+      ") and the Merkle tree file, and copy them into the folder " +
       c("osnma") + " in the cache folder (chapter 11) or give the folder with " +
-      c("--osnma-dir") + ". With the Merkle tree file, public keys sent by the "
-      "satellites themselves (DSM-PKR) are verified and used as well.</p>")
+      c("--osnma-dir") + ". GNSS-Lab creates the folder with a short README on first "
+      "use; <i>File → OSNMA keys …</i> shows its path, the key files found, and opens "
+      "it in the Finder. With the Merkle tree file, public keys sent by the "
+      "satellites themselves (DSM-PKR) are verified and used as well. macOS may empty "
+      "the cache folder when the disk is nearly full – keep a copy of the files, or "
+      "use a folder of your own (" + c("GNSSLAB_OSNMA_DIR") + ").</p>")
 
     # ---------------------------------------------------------------- 10
     a(PAGE + "<h2>10 EGNOS (SBAS)</h2>")

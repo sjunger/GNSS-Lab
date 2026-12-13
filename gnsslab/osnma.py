@@ -897,11 +897,46 @@ def default_dir() -> str:
     return os.path.join(_cache_dir("GNSS-Lab", "gnsslab"), "osnma")
 
 
-def load_material(folder: Optional[str] = None) -> Tuple[dict, List[str]]:
-    """Public keys and Merkle tree root from the files in a folder:
-    ({"public_keys": …, "merkle_root": …}, notes). Missing folder: nothing."""
+README_NAME = "README"               # no .txt: text files are read as keys
+README_TEXT = """GNSS-Lab – OSNMA folder
+
+Put the cryptographic material of Galileo OSNMA here:
+
+  * the public key (OSNMA_PublicKey_*.xml or a .crt/.pem certificate)
+  * the Merkle tree (OSNMA_MerkleTree_*.xml)
+
+Both come from the European GNSS Service Centre (GSC): register at
+https://www.gsc-europa.eu, then GSC Products → OSNMA. GNSS-Lab reads every
+file in this folder at the start of a run. Without a public key the TESLA root
+key is only checked for consistency, not for its signature.
+
+GNSS-Lab also keeps the root keys of earlier runs here (tesla_chains.json).
+"""
+
+
+def ensure_dir(folder: Optional[str] = None) -> str:
+    """Creates the OSNMA folder (default: in the cache folder) with a short
+    README, so that the user finds where the GSC files belong."""
     import os
     folder = folder or default_dir()
+    try:
+        os.makedirs(folder, exist_ok=True)
+        readme = os.path.join(folder, README_NAME)
+        if not os.path.exists(readme):
+            with open(readme, "w", encoding="utf-8") as fh:
+                fh.write(README_TEXT)
+    except OSError:
+        pass                              # read-only location: work without the folder
+    return folder
+
+
+def load_material(folder: Optional[str] = None) -> Tuple[dict, List[str]]:
+    """Public keys and Merkle tree root from the files in a folder:
+    ({"public_keys": …, "merkle_root": …}, notes). The default folder is created
+    when missing; a missing folder given explicitly yields nothing."""
+    import os
+    if not folder:
+        folder = ensure_dir()
     out: dict = {"public_keys": {}, "merkle_root": None,
                  "store": os.path.join(folder, STORE_NAME)}
     notes: List[str] = []
@@ -910,7 +945,8 @@ def load_material(folder: Optional[str] = None) -> Tuple[dict, List[str]]:
     for name in sorted(os.listdir(folder)):
         path = os.path.join(folder, name)
         low = name.lower()
-        if low.endswith((".md5", ".crl", ".p256")) or not os.path.isfile(path):
+        if (low.endswith((".md5", ".crl", ".p256")) or name in (README_NAME, STORE_NAME)
+                or not os.path.isfile(path)):
             continue
         try:
             if "merkle" in low and low.endswith((".xml", ".txt")):

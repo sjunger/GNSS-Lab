@@ -231,6 +231,31 @@ def test_about_with_web_link_and_no_footer(app, tmp_path):
     w.close()
 
 
+def test_osnma_keys_dialog_creates_and_opens_folder(app, tmp_path, monkeypatch):
+    """File → OSNMA keys: the folder exists afterwards, the dialog names it and
+    'Open folder' opens it without closing the dialog."""
+    from PySide6 import QtCore, QtGui, QtWidgets
+    from gnsslab.gui import MainWindow
+    folder = tmp_path / "osnma_gui"
+    monkeypatch.setenv("GNSSLAB_OSNMA_DIR", str(folder))
+    opened = []
+    monkeypatch.setattr(QtGui.QDesktopServices, "openUrl",
+                        lambda url: opened.append(url.toLocalFile()) or True)
+    settings = QtCore.QSettings(str(tmp_path / "a.ini"), QtCore.QSettings.IniFormat)
+    w = MainWindow(settings)
+    assert any(a.text() == "OSNMA keys …" for m in w.menuBar().findChildren(QtWidgets.QMenu)
+               for a in m.actions())
+    w.osnma_keys()
+    box = w._osnma_box
+    assert folder.is_dir() and str(folder) in box.text() and "no key files yet" in box.text()
+    btn = [b for b in box.buttons() if b.text() == "Open folder"][0]
+    btn.click()
+    app.processEvents()
+    assert opened == [str(folder)] and box.isVisible()
+    box.close()
+    w.close()
+
+
 def test_bar_chart_ticks(app):
     from gnsslab import gui
     ticks, div = gui._bar_ticks(["gps", "galileo"])

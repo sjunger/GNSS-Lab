@@ -295,7 +295,8 @@ gnsslab/
                    parameters and LDPC matrices
 install.sh / install.bat, start.sh / start.bat
 tools/             helper scripts (icon, PDF manual: manual_screenshots.py, make_manual.py;
-                   convert_sjtu_b1.py: public BeiDou GEO recording → B1I band file)
+                   convert_sjtu_b1.py: public BeiDou GEO recording → B1I band file;
+                   osnma_replay.py: check the OSNMA of a run again from --osnma-log)
 tests/             pytest tests (synthetic data)
 docs/              documentation per stage, user manual (GNSS-Lab-Manual.pdf)
 reference/         original script gps_acq.py (starting point)

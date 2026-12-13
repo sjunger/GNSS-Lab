@@ -424,13 +424,23 @@ MAX_LOAD = 0.8
 LOAD_PER_CHANNEL = 0.05
 
 
-def _lower_priority() -> None:
+def _lower_priority(background: bool = False) -> None:
     """Search process: a long search must not slow down tracking (live test:
-    the receiver fell 4 s behind real time during a 25 s search)."""
+    the receiver fell 4 s behind real time during a 25 s search). On macOS the
+    process also goes into the background band: it runs on the efficiency
+    cores and leaves the performance cores to tracking and the wideband split
+    (60-min live test, MacBook Air: searches drove the tracking to 132 % of a
+    core and the split process lost 5.6 s of signal)."""
     try:
         os.nice(10)
     except (AttributeError, OSError):          # pragma: no cover - Windows
         pass
+    if background and hasattr(os, "PRIO_DARWIN_BG"):    # pragma: no cover - macOS only
+        # real time only: on a replay the slow cores would only make it slower
+        try:
+            os.setpriority(os.PRIO_DARWIN_PROCESS, 0, os.PRIO_DARWIN_BG)
+        except OSError:
+            pass
 
 
 def _source_spec(src: Source) -> tuple:
@@ -599,10 +609,18 @@ class WideSource(Source):
         else:
             self._run_thread()
 
+    # blocks the split process may queue for the receiver: while the tracking is
+    # busy (a satellite search), the thread that collects them gets little time.
+    # With 40 blocks (~2 s) the split process stalled, hackrf_transfer's buffer
+    # overflowed and 5.6 s of signal were lost in the 60-min live test; 10 s of
+    # int8 bands are about 160 MB.
+    SPLIT_QUEUE_S = 10.0
+
     def _run_process(self) -> None:
         import multiprocessing as mp
         ctx = mp.get_context("spawn")
-        q = ctx.Queue(maxsize=40)
+        block_s = self.inner.block / self.inner.fs
+        q = ctx.Queue(maxsize=max(40, int(self.SPLIT_QUEUE_S / block_s)))
         stop = ctx.Event()
         proc = ctx.Process(target=split_worker, args=(_source_spec(self.inner), q, stop),
                            name="gnsslab-split", daemon=True)
@@ -864,6 +882,7 @@ class LiveParams:
     # GSC OSNMA server (public key, Merkle tree) are read from this folder
     osnma: bool = True
     osnma_dir: Optional[str] = None
+    osnma_log: Optional[str] = None            # append the Galileo pages (JSON lines)
     # EGNOS/SBAS (stage 6D): track the SBAS satellites and apply their corrections
     sbas: bool = False
     sbas_test: bool = False            # use corrections even while type 0 is sent
@@ -874,6 +893,9 @@ class LiveParams:
     predict: bool = True
     predict_min_el: float = -5.0
     full_search_every: int = 4
+    # epochs whose geometry is this weak are dropped: the 60-min live test fed
+    # fixes with PDOP 749 and 3592 to the display and the guard – 800–1800 km off
+    max_pdop: float = 100.0
     # stage 11: online ADS-B data of the aircraft in the region as a guard source
     # (live with the HackRF only: the data is of now, not of a recording). The
     # query sends the centre rounded to adsb_round_deg; None = the first fix.
@@ -1016,7 +1038,7 @@ class LiveReceiver:
         self._osnma_notes: List[str] = []
         if self.par.osnma and "galileo" in self.par.systems:
             mat, self._osnma_notes = osnma.load_material(self.par.osnma_dir)
-            self.osnma = osnma.Receiver(**mat)
+            self.osnma = osnma.Receiver(**mat, log=self.par.osnma_log)
         self.sbas: Optional[sbas.LiveSbas] = None
         self._sbas_search = None
         self.next_sbas_search = int(10.0 * self.fs)
@@ -1035,6 +1057,7 @@ class LiveReceiver:
         self.data_gaps: List[dict] = []          # (t, satellites) of every bridged gap
         self._wall0: Optional[float] = None
         self._short_seen = 0.0
+        self._weak_noted = False
         self._full_noted = False
         self.compute_time = 0.0
         self._last = deque(maxlen=200)      # (signal time, compute time) for the load (~10 s)
@@ -1074,7 +1097,8 @@ class LiveReceiver:
                 try:
                     import multiprocessing as mp
                     self._ex = ProcessPoolExecutor(1, mp_context=mp.get_context("spawn"),
-                                                   initializer=_lower_priority)
+                                                   initializer=_lower_priority,
+                                                   initargs=(self._realtime(),))
                 except (OSError, ValueError):
                     self._ex = None
             if self._ex is None:
@@ -1135,6 +1159,8 @@ class LiveReceiver:
                     self.report(f"signal {short - self._short_seen:.2f} s shorter than the time "
                                 f"that passed – samples lost before the receiver "
                                 f"(USB or split process)")
+                    if self.guard:
+                        self.guard.samples_lost(self.ring.end / self.fs, short - self._short_seen)
                     self._short_seen = short
         d = self.source.dropped
         if d > self._dropped_seen + 0.05 * self.fs:
@@ -2249,6 +2275,16 @@ class LiveReceiver:
         if sol is None:
             self.note = "no solution (geometry or measurement errors)"
             return
+        pdop = max(float((getattr(x, "dop", None) or {}).get("pdop", 0.0) or 0.0)
+                   for x in (sol, snapshot) if x is not None)
+        if not pdop <= self.par.max_pdop:                  # also inf / nan
+            self.note = f"geometry too weak (PDOP {pdop:.0f}) – epoch dropped"
+            if not self._weak_noted:
+                self._weak_noted = True
+                self.report(f"position dropped: geometry too weak (PDOP {pdop:.0f}, limit "
+                            f"{self.par.max_pdop:.0f}) – {len(chans)} satellites")
+            return
+        self._weak_noted = False
         if self.sbas is not None:
             sol.integrity = sbas.protection_for_solution(
                 sol, self.sbas.corr, chans, self.iono or nv.EXAMPLE_IONO_UTC, s)

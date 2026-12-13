@@ -1653,6 +1653,9 @@ def _osnma_options(p) -> None:
     p.add_argument("--osnma-dir", metavar="DIR",
                    help="folder with the public key and Merkle tree files of the GSC OSNMA "
                         "server (default: osnma in the cache folder)")
+    p.add_argument("--osnma-log", metavar="FILE",
+                   help="append every Galileo page (OSNMA field and word) to FILE as JSON "
+                        "lines, to check the tags again with tools/osnma_replay.py")
 
 
 def _osnma_report(channels, args) -> None:
@@ -1661,7 +1664,7 @@ def _osnma_report(channels, args) -> None:
     if getattr(args, "no_osnma", False):
         return
     mat, notes = osnma.load_material(getattr(args, "osnma_dir", None))
-    rx = osnma.Receiver(**mat)
+    rx = osnma.Receiver(**mat, log=getattr(args, "osnma_log", None))
     osnma.feed_channels(rx, channels)
     msgs = rx.process()
     rx.save_chains()                    # root key for later runs
@@ -1766,6 +1769,7 @@ def cmd_live(args):
                          systems=systems, d2=not args.no_d2,
                          offset_prior=None if args.no_stored_drift else (_drift_start() or None),
                          osnma=not args.no_osnma, osnma_dir=args.osnma_dir,
+                         osnma_log=args.osnma_log,
                          predict=not args.no_predict,
                          sbas=args.sbas, sbas_test=args.sbas_test,
                          sbas_ranging=args.sbas_ranging,

@@ -595,6 +595,27 @@ from the GSC OSNMA server. In the live run only E23 was tracked at the time,
 so its single DSM block per subframe did not complete the root key (6 blocks
 in 6 minutes) – with one satellite a DSM-KROOT takes 4–7 minutes.
 
+### Live with the public key (13 December 2026)
+
+With the public key 2 and the Merkle tree of the GSC in the OSNMA folder,
+the 60-minute live run (wideband, at a window, four Galileo satellites in
+view) checked the whole chain:
+
+| Item | Result |
+|---|---|
+| Root key | complete after 431 s (DSM-KROOT 8, chain 1); **ECDSA signature verified** with public key 2 |
+| TESLA keys | 123 correct, 0 wrong |
+| Tags | 446 correct, 37 wrong |
+| Authenticated | E04, E19, E23, E28 |
+
+All 37 wrong tags are ADKD 0 tags of E14 for its own data, every subframe
+from its first ephemeris (IODnav 92) on. E14 flags itself as out of service
+(E1-B health). Whether the tags of a satellite out of service are computed
+over other data, or whether GNSS-Lab assembles its words wrongly, is open:
+`--osnma-log FILE` (live and `nav`) now writes every page, and
+`tools/osnma_replay.py FILE --words 14` checks the tags again and lists the
+words behind them.
+
 The recording found a fault: MACKs received before the root key was complete
 were only queued again and their tags never checked in an offline run; and a
 MACK with a slow-MAC tag (ADKD 12) held back all its tags for ten subframes.

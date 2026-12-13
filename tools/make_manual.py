@@ -313,7 +313,8 @@ gnsslab live --system both                      # live with the HackRF"""))
          "--acq JSON, --prn, --duration, --bn-pll, --npz FILE, --plot, --channel PRN"),
         ("trackplot NPZ", "show saved tracking results", "--channel PRN"),
         ("nav FILE", "stage 3: navigation message (Galileo with OSNMA)",
-         "--tracks NPZ, --json, --plot, --no-osnma, --osnma-dir DIR, --system b1i"),
+         "--tracks NPZ, --json, --plot, --no-osnma, --osnma-dir DIR, --osnma-log FILE, "
+         "--system b1i"),
         ("pos FILE", "stage 4: position",
          "--solver ekf|ls, --no-smoothing, --dynamics, --isb, --reference, --plot, --sbas, "
          "--sbas-ranging, --b1i FILE, --klobuchar"),
@@ -321,7 +322,7 @@ gnsslab live --system both                      # live with the HackRF"""))
          "--duration, --doppler HZ, --messages"),
         ("live", "stage 5: live operation or replay",
          "--file, --speed, --capture BIN, --duration, --system, --no-guard, --no-osnma, "
-         "--sbas, --sbas-ranging, --adsb"),
+         "--sbas, --sbas-ranging, --adsb, --osnma-log FILE"),
         ("adsb", "stage 11: aircraft GNSS quality of a region (online ADS-B data)",
          "--locator, --center LAT,LON, --radius NM, --source, --list, --json"),
         ("guard FILE", "stage 6A: check a recording for jamming and spoofing",

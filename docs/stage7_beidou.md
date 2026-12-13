@@ -646,7 +646,16 @@ three more limits, now handled:
   behind, and signal that is shorter than the wall clock are reported the
   moment they happen.
 
-A full 60-minute run with these changes is still to be done.
+**60-minute run (13 December 2026).** 29 data gaps, all detected; the short
+ones (3–42 ms) bridged as planned. Most gaps came in bursts during satellite
+searches: the tracking then reached 132 % of a core, the thread collecting
+the split bands got too little time, the split process stalled, and the
+buffer of `hackrf_transfer` overflowed – 5.6 s of signal in the hour. Since
+then the queue between split process and receiver holds 10 s instead of 2 s,
+and on macOS the search process runs in the background band (efficiency
+cores). Epochs with PDOP above 100 are dropped (`LiveParams.max_pdop`): after
+the losses, fixes with PDOP 749 and 3592 had reached the display, up to
+1845 km off.
 
 The B1I search uses the frequency offset of the GPS search scaled to
 1561.098 MHz; D1 is decoded every 2 s from the stored window, subframes

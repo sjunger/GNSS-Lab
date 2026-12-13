@@ -169,6 +169,28 @@ def test_receiver_collects_dsm_blocks():
     assert rx.chains[0].signed
 
 
+def test_page_log_and_replay(tmp_path):
+    """--osnma-log: every new page once (live feeds pages again); replay_log feeds
+    the log to a fresh receiver and finds the root key and its signature again."""
+    import json
+    log = tmp_path / "pages.jsonl"
+    rx = on.Receiver(log=str(log))
+    blocks = [DSM_KROOT[13 * i:13 * (i + 1)] for i in range(8)]
+    for i, blk in enumerate(blocks):
+        hk = on.ibits(HEADER, 8) + on.ibits(2, 4) + on.ibits(i, 4) + on.from_bytes(blk)
+        t0 = WN * on.WEEK_S + 345000 + 30 * i
+        for k in range(15):
+            field = int(hk[8 * k:8 * k + 8], 2) << 32
+            rx.add_page(2, t0 + 1 + 2 * k, field, None, True)
+            rx.add_page(2, t0 + 1 + 2 * k, field, None, True)     # fed again: logged once
+        rx.add_page(2, t0 + 3, 0, None, False)                     # CRC error: not logged
+    lines = [json.loads(x) for x in log.read_text().splitlines()]
+    assert len(lines) == 8 * 15 and lines[0]["prn"] == 2 and lines[0]["word"] is None
+    again, msgs = on.replay_log(str(log), public_keys={2: PUBLIC_KEY})
+    assert any("signature verified" in m for m in msgs), msgs
+    assert again.chains[0].signed
+
+
 def test_public_key_from_certificate(tmp_path):
     cert = """-----BEGIN CERTIFICATE-----
 MIICbDCCAhKgAwIBAgIQR8TxQ8P6YaUpTmPVVysBYjAKBggqhkjOPQQDAjA3MQsw

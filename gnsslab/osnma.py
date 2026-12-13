@@ -42,6 +42,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -416,8 +417,12 @@ class Receiver:
     KEEP_S = 900                       # words and pending tags kept for 15 minutes
 
     def __init__(self, public_keys: Optional[Dict[Optional[int], bytes]] = None,
-                 merkle_root: Optional[bytes] = None, store: Optional[str] = None):
+                 merkle_root: Optional[bytes] = None, store: Optional[str] = None,
+                 log: Optional[str] = None):
+        """log: file to append every new page to (JSON lines: prn, gst, osnma,
+        word) – to check the tags of a run again afterwards (replay_log)."""
         self.public_keys = dict(public_keys or {})
+        self._log = open(log, "a", encoding="utf-8") if log else None
         self.merkle_root = merkle_root
         self.store = store                                  # JSON file for root keys
         self._kroot_raw: Dict[int, Tuple[int, bytes]] = {}  # cid → (NMA header, DSM)
@@ -454,6 +459,10 @@ class Receiver:
         if gst > self._last_page.get(prn, -1):           # live mode feeds pages again
             self._last_page[prn] = gst
             self.seen[prn] = self.seen.get(prn, 0) + 1
+            if self._log is not None:
+                self._log.write(json.dumps({"prn": prn, "gst": gst, "osnma": int(osnma),
+                                            "word": word}) + "\n")
+                self._log.flush()
         if word is not None:
             wt = int(word[:6], 2)
             if wt in (1, 2, 3, 4, 5, 6, 10):
@@ -959,6 +968,27 @@ def load_material(folder: Optional[str] = None) -> Tuple[dict, List[str]]:
         except (OSError, ValueError) as e:
             notes.append(f"{name}: {e}")
     return out, notes
+
+
+def replay_log(path: str, **material) -> Tuple["Receiver", List[str]]:
+    """Feed a page log (Receiver(log=…)) to a new receiver: (receiver, messages).
+    material: public_keys, merkle_root as from load_material."""
+    rx = Receiver(**{k: v for k, v in material.items() if k in ("public_keys", "merkle_root")})
+    msgs: List[str] = []
+    last_sf = None
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            p = json.loads(line)
+            rx.add_page(int(p["prn"]), int(p["gst"]), int(p["osnma"]), p.get("word"), True)
+            sf = (int(p["gst"]) - 1) // SUBFRAME_S
+            if sf != last_sf:
+                msgs += rx.process()
+                last_sf = sf
+    msgs += rx.process()
+    return rx, msgs
 
 
 def gst_now(unix_time: float, leap_s: float = 18.0) -> int:

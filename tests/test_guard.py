@@ -422,6 +422,34 @@ def test_data_gap_without_return_counts_as_losses():
     assert g.p["losses"].level == 1 and "3 satellites lost" in g.p["losses"].text
 
 
+def test_signal_lost_before_the_receiver_quiets_the_guard():
+    """60-min live test: the wideband split lost 0.25–0.42 s; the solutions of the
+    next seconds jumped and the clock stepped by 109 ms – clock, Doppler, distance
+    and jump alarms. Now the signal lost opens a quiet time, and a clock step up
+    to the lost time is explained by it, with or without a detected gap."""
+    f = po.maidenhead_square("JO31jf")
+    here = po.lla_to_ecef(f["lat"] + 0.005, f["lon"], 80.0)
+    notes = []
+    g = gd.Guard(2e6, reference_ecef=here, message=lambda t, m: notes.append(m))
+    _steady(g, here, 0, 40)
+    g.samples_lost(40.0, 0.25)
+    far = here + np.array([90e3, 0.0, 0.0])                   # corrupted fixes, 90 km off
+    for t in range(40, 49):
+        g.solution(float(t), _S(far, 5e7, T_START + t))
+    g.data_gap(43.0, [3, 8, 14, 22], "channels faded at once")
+    _steady(g, here, 52, 70, jump_m=0.109 * 299792458.0)       # 109 ms < 250 ms + 50 ms
+    assert all(p.level == 0 for p in g.p.values()), [(k, p.text) for k, p in g.p.items()
+                                                    if p.level]
+    assert any("stepped by 109.000 ms" in n for n in notes), notes
+    # signal lost without a gap the receiver noticed: the step is judged the same way
+    g2 = gd.Guard(2e6)
+    _steady(g2, here, 0, 40)
+    g2.samples_lost(40.0, 0.3)
+    _steady(g2, here, 51, 70, jump_m=0.2 * 299792458.0)
+    assert g2.p["clock"].level == 0
+    assert g2.state()["gaps"] == []
+
+
 def test_clock_step_beyond_the_gap_threshold_stays_an_alarm():
     """A clock step of more than gap_clock_ms after a gap is not explained by it."""
     f = po.maidenhead_square("JO31jf")

@@ -136,6 +136,18 @@ the end of `gnsslab live` lists them. The position-jump check is not
 affected: a gap moves the clock, not the position. A gap is only accepted
 while the level stays unchanged – with a rising level it is a jammer.
 
+**Signal lost before the receiver.** Live, the receiver also compares the
+signal it got with the wall clock. When samples went missing before it (USB,
+or the wideband split process fell behind), it reports “signal … s shorter
+than the time that passed” and tells the guard at once – often a few
+seconds before the satellites visibly lose their code phase. For
+`lost_quiet_s` (10 s) the guard then judges no position, clock or Doppler
+(the measurements are corrupted), and the next clock step may be up to the
+lost time plus `gap_clock_ms`. The 60-minute live run of 13 December 2026
+needed this: the split process lost 0.25–0.42 s at a time, the clock then
+stepped by 75–179 ms, and clock, Doppler, distance and jump alarms followed
+without any interference.
+
 ## Traffic light
 
 | Colour | Meaning |

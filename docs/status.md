@@ -26,7 +26,7 @@ written to files, never transmitted.
 |---|---|---|---|---|---|---|
 | L1 (1575.42 MHz, 4 MS/s) | GPS L1 C/A | ✅ | ✅ | ✅ | ✅ | many recordings and live runs at a window antenna; positions with 4–6 satellites |
 | L1 | Galileo E1 (I/NAV) | ✅ | ✅ | ✅ | ✅ | ephemerides of all satellites within 60 s; joint GPS + Galileo position |
-| L1 | Galileo OSNMA | ✅ | ✅ | ✅ (partly) | ✅ | offline: 12/12 TESLA keys, 13/13 tags correct. Live with only one OSNMA satellite the root key was not completed. Signature of the root key: needs public key 2 |
+| L1 | Galileo OSNMA | ✅ | ✅ | ✅ | ✅ | offline: 12/12 TESLA keys, 13/13 tags correct. Live (60 min, 13 Dec 2026): root key signature verified with public key 2, 123/123 keys, 446 tags correct; 37 tags of E14 (out of service) do not match – open |
 | L1 | BeiDou B1C (B-CNAV1) | ✅ | ✅ | ✅ | ✅ | 3 satellites, all frames without symbol errors, all CRCs valid |
 | L1 | EGNOS (SBAS L1) | ✅ | ✅ | ✅ | ✅ | S121: 877 of 898 messages with valid CRC (15 min) |
 | wide (1568.259 MHz, 20 MS/s) | BeiDou B1I D1 | ✅ | ✅ | ✅ | ✅ | live with GPS, Galileo, B1C and B1I: 10 satellites, PDOP 2.7 |
@@ -69,8 +69,8 @@ recordings work too.
   satellite (recording outdoors). Live in real time with 8 or more channels
   is still to be tested.
 * **BeiDou B1I D2:** checked with only one real recording (60 s, Shanghai). Whether D2 improves the position needs longer recordings; live with the HackRF needs a site in East Asia (beta).
-* **OSNMA:** root key signature (public key 2) and the live root key with
-  more than one OSNMA satellite.
+* **OSNMA, E14:** its ADKD 0 tags do not match (satellite out of service).
+  Next live run with `--osnma-log`, then `tools/osnma_replay.py --words 14`.
 * **Other bands:** GPS L2C, Galileo E5b/E6, BeiDou B2b/B3I, GLONASS G2 –
   band plans only, processing is a future stage.
 * **Second HackRF:** two bands at the same time, e.g. L1 and L5 for

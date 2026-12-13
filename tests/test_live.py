@@ -324,3 +324,16 @@ def test_live_hands_aircraft_to_the_guard(live_file):
                           message=msgs.append)
     z = r.run()
     assert z["aircraft"] is None and any("only live with the HackRF" in m for m in msgs)
+
+
+def test_weak_geometry_epochs_are_dropped(live_file):
+    """60-min live test: fixes with PDOP 749 and 3592 reached the display and the
+    guard, 800–1800 km off. Epochs above max_pdop are dropped with one note."""
+    path, sz, rx = live_file
+    msgs = []
+    q = live.FileSource(path, sz.fs, speed=0)
+    r = live.LiveReceiver(q, live.LiveParams(fs=sz.fs, wait_for_search=True, max_pdop=1.0),
+                          message=msgs.append)
+    r.run()
+    assert not r.solutions
+    assert sum("geometry too weak" in m for m in msgs) == 1, msgs

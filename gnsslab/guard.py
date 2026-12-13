@@ -149,6 +149,10 @@ class GuardParams:
     # with it – then the gap is only a note, no finding
     gap_grace_s: float = 10.0
     gap_clock_ms: float = 50.0
+    # signal lost before the receiver (live: the stream is shorter than the wall
+    # clock time): solutions of the next lost_quiet_s are not judged, and the
+    # clock may step by up to the lost time (+ gap_clock_ms) with the next gap
+    lost_quiet_s: float = 10.0
 
 
 def orbit_kind(eph: dict) -> Optional[str]:
@@ -222,6 +226,8 @@ class Guard:
         self._clock_since = -1e30                    # clock check only with epochs from here
         self._clock_gap: Optional[dict] = None       # gap whose clock step is still to be seen
         self._quiet_until = -1e30                    # C/N0 drop and Doppler check paused
+        self._lost_until = -1e30                     # solutions not judged (signal lost)
+        self._lost_ms = 0.0                          # signal lost since the last gap clock step
         # solutions
         self._pos: deque = deque(maxlen=120)        # (t, ecef, clock_m, pdop)
         self._deviating = 0
@@ -308,6 +314,22 @@ class Guard:
                 p = self.p["losses"]
                 p.level, p.text = 0, "no clustered losses (data gap)"
 
+    def samples_lost(self, t: float, seconds: float) -> None:
+        """Live: signal went missing before the receiver (USB or the wideband split
+        process fell behind). The measurements of the next seconds are corrupted
+        before the satellites visibly lose their code phase: position, clock and
+        Doppler are not judged for lost_quiet_s, and the receiver clock may step
+        by the lost time with the data gap that follows (60-min live test: steps
+        of 75–179 ms after 0.25–0.42 s lost raised clock, Doppler, distance and
+        jump alarms)."""
+        self._lost_ms += 1000.0 * seconds
+        self._lost_until = max(self._lost_until, t + self.par.lost_quiet_s)
+        self._quiet_until = max(self._quiet_until, t + self.par.lost_quiet_s)
+        self._deviating = 0
+        self._clock_deviating = 0
+        if self._clock_gap is None:            # the clock step is judged after the quiet time
+            self._clock_gap = {"t": t, "clock_ms": None, "lost": True}
+
     def gap_recovered(self, t: float, prn: int) -> None:
         g = self._gap
         if g is not None and prn in g["sats"]:
@@ -340,10 +362,13 @@ class Guard:
             return False
         self._clock_gap = None
         ms = error_m / 299792.458
-        if ms <= self.par.gap_clock_ms:
+        allowed = self.par.gap_clock_ms + self._lost_ms
+        self._lost_ms = 0.0
+        if ms <= allowed:
             g["clock_ms"] = ms
             self._clock_since = t
-            self._event(t, f"Note: receiver clock stepped by {ms:.3f} ms with the data gap "
+            what = "the signal lost" if g.get("lost") else "the data gap"
+            self._event(t, f"Note: receiver clock stepped by {ms:.3f} ms with {what} "
                            f"at {g['t']:.1f} s – the length of the missing piece")
             return True
         return False
@@ -512,6 +537,8 @@ class Guard:
         x = np.asarray(sol.ecef, float)
         self._n_sol += 1
         self._decay_ephemeris(t)
+        if t < self._lost_until:
+            return                  # signal lost just before: measurements not trustworthy
         # reference location
         if self.reference is not None:
             la, lo, _ = po.ecef_to_lla(x)

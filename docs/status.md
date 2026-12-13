@@ -76,6 +76,6 @@ recordings work too.
 * **Second HackRF:** two bands at the same time, e.g. L1 and L5 for
   ionosphere-free dual-frequency positions. Hardware on hand, not yet used.
 * **Own ADS-B reception (wish list):** decode 1090 MHz with the HackRF as a
-  local jamming/spoofing indicator next to the online aircraft data. A
-  second HackRF and a SAWbird+ ADS-B filter/LNA are on hand; a 1090 MHz
-  antenna is still needed.
+  local jamming/spoofing indicator next to the online aircraft data. All
+  hardware is on hand: a second HackRF, a SAWbird+ ADS-B filter/LNA and a
+  1090 MHz antenna.

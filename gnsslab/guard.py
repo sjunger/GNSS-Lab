@@ -228,6 +228,8 @@ class Guard:
         self._quiet_until = -1e30                    # C/N0 drop and Doppler check paused
         self._lost_until = -1e30                     # solutions not judged (signal lost)
         self._lost_ms = 0.0                          # signal lost since the last gap clock step
+        self._deficit = 0.0                          # live: signal behind the wall clock [s]
+        self._deficit_ref = 0.0                      # … at the last gap clock step
         # solutions
         self._pos: deque = deque(maxlen=120)        # (t, ecef, clock_m, pdop)
         self._deviating = 0
@@ -313,6 +315,13 @@ class Guard:
             if n < self.par.losses:
                 p = self.p["losses"]
                 p.level, p.text = 0, "no clustered losses (data gap)"
+        # the common C/N0 drop of the last seconds was the gap: the channels fade
+        # before the receiver sees the code phases go (2nd 60-min run: alarm 1.2 s
+        # before the gap was detected)
+        p = self.p["cn0_drop"]
+        if p.level and p.since is not None and p.since >= t - 6.0:
+            p.level, p.text = 0, "C/N0 drop was a data gap"
+            self._event(t, "Note: the common C/N0 drop just before was the data gap")
 
     def samples_lost(self, t: float, seconds: float) -> None:
         """Live: signal went missing before the receiver (USB or the wideband split
@@ -329,6 +338,13 @@ class Guard:
         self._clock_deviating = 0
         if self._clock_gap is None:            # the clock step is judged after the quiet time
             self._clock_gap = {"t": t, "clock_ms": None, "lost": True}
+
+    def wall_deficit(self, seconds: float) -> None:
+        """Live, every block: how far the signal received is behind the wall clock
+        (its maximum so far). Small losses (below the 0.2 s that are reported)
+        still step the clock: the step after a gap may be as long as the deficit
+        grew since the last one (2nd 60-min run: 108 ms step, nothing reported)."""
+        self._deficit = max(self._deficit, seconds)
 
     def gap_recovered(self, t: float, prn: int) -> None:
         g = self._gap
@@ -362,8 +378,10 @@ class Guard:
             return False
         self._clock_gap = None
         ms = error_m / 299792.458
-        allowed = self.par.gap_clock_ms + self._lost_ms
+        allowed = self.par.gap_clock_ms + max(self._lost_ms,
+                                              1000.0 * (self._deficit - self._deficit_ref))
         self._lost_ms = 0.0
+        self._deficit_ref = self._deficit
         if ms <= allowed:
             g["clock_ms"] = ms
             self._clock_since = t

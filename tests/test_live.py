@@ -337,3 +337,15 @@ def test_weak_geometry_epochs_are_dropped(live_file):
     r.run()
     assert not r.solutions
     assert sum("geometry too weak" in m for m in msgs) == 1, msgs
+
+
+def test_wide_backlog_counts_samples_on_their_way(tmp_path):
+    """Band samples already sent by the split process but not yet collected are
+    waiting, not lost (2nd 60-min run: queued signal looked like 0.2–0.3 s lost)."""
+    from types import SimpleNamespace
+    path = tmp_path / "w.bin"
+    path.write_bytes(bytes(400000))
+    ws = live.WideSource(live.FileSource(str(path), 20e6, speed=0))
+    assert ws.backlog == 0
+    ws._sent = SimpleNamespace(value=ws.read + 5000)
+    assert ws.backlog == 5000

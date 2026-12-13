@@ -557,3 +557,10 @@ def test_enlarge_again_from_tabs_and_splitters(app, tmp_path):
         ["Cloud", "Radar", "BeiDou D2 (beta)", "Aircraft"]
     assert views.indexOf(w.live_tab.p_radar) == 1
     w.close()
+
+
+def test_osnma_labels_have_known_colours():
+    """Every label of the OSNMA/EGNOS column has a colour of the palette."""
+    from gnsslab import gui
+    assert all(c in gui._TEXT for c, _ in gui.LiveTab.OSNMA_TIPS.values())
+    assert "out of service" in gui.LiveTab.OSNMA_TIPS

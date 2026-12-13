@@ -468,7 +468,7 @@ def _quantize(y: np.ndarray) -> bytes:
     return np.clip(np.round(out), -128, 127).astype(np.int8).tobytes()
 
 
-def split_worker(spec: tuple, out, stop) -> None:
+def split_worker(spec: tuple, out, stop, sent=None) -> None:
     """Runs in its own process: reads the 20-MS/s source and splits it into the
     L1 and the B1I band. Sends ("data", start, l1, b1i), ("info", dict) and at
     the end ("end", error)."""
@@ -496,6 +496,8 @@ def split_worker(spec: tuple, out, stop) -> None:
                 while not stop.is_set():
                     try:
                         out.put(msg, timeout=0.2)
+                        if sent is not None:              # band samples on their way
+                            sent.value = n_out
                         break
                     except queue.Full:
                         continue
@@ -622,7 +624,9 @@ class WideSource(Source):
         block_s = self.inner.block / self.inner.fs
         q = ctx.Queue(maxsize=max(40, int(self.SPLIT_QUEUE_S / block_s)))
         stop = ctx.Event()
-        proc = ctx.Process(target=split_worker, args=(_source_spec(self.inner), q, stop),
+        self._sent = ctx.Value("q", 0, lock=False)
+        proc = ctx.Process(target=split_worker,
+                           args=(_source_spec(self.inner), q, stop, self._sent),
                            name="gnsslab-split", daemon=True)
         proc.start()
         try:
@@ -682,6 +686,17 @@ class WideSource(Source):
             self.error = self.error or self.inner.error
             self.filled = self.splitter.filled
             self.info = dict(self.inner.info, filled=self.filled)
+
+    @property
+    def backlog(self) -> int:
+        """Samples waiting for the receiver, including those still in the queue
+        from the split process: up to 10 s – without them the wall-clock check
+        took queued signal for lost (2nd 60-min run)."""
+        waiting = super().backlog
+        sent = getattr(self, "_sent", None)
+        if sent is not None:
+            waiting += max(0, int(sent.value) - self.read)
+        return waiting
 
     def take_band(self, start: int) -> Optional[np.ndarray]:
         with self._side_lock:
@@ -1155,6 +1170,8 @@ class LiveReceiver:
                 self._wall0 = now - got
             else:
                 short = (now - self._wall0) - got
+                if self.guard:
+                    self.guard.wall_deficit(short)
                 if short > self._short_seen + 0.2:
                     self.report(f"signal {short - self._short_seen:.2f} s shorter than the time "
                                 f"that passed – samples lost before the receiver "

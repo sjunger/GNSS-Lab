@@ -409,6 +409,22 @@ def test_data_gap_is_a_note_not_a_finding():
                                   "clock_ms": pytest.approx(3.24), "open": False}]
 
 
+def test_cn0_drop_just_before_a_gap_is_withdrawn():
+    """2nd 60-min run: the common C/N0 alarm came 1.2 s before the receiver
+    detected the gap; the gap withdraws it."""
+    g = gd.Guard(2e6)
+    values = {3: 44.0, 8: 41.0, 14: 43.0, 22: 39.0, 27: 42.0}
+    for t in range(0, 40):
+        g.channels(float(t), values)
+    t = 40.0
+    while g.p["cn0_drop"].level == 0 and t < 45:
+        g.channels(t, {p: c - 12.0 for p, c in values.items()})
+        t += 0.2
+    assert g.p["cn0_drop"].level >= 1
+    g.data_gap(t + 1.2, list(values), "channels faded at once")
+    assert g.p["cn0_drop"].level == 0 and "data gap" in g.p["cn0_drop"].text
+
+
 def test_data_gap_without_return_counts_as_losses():
     """If the satellites do not come back within the grace time it was more than a
     gap (shadow, jammer): the losses count as usual."""
@@ -448,6 +464,16 @@ def test_signal_lost_before_the_receiver_quiets_the_guard():
     _steady(g2, here, 51, 70, jump_m=0.2 * 299792458.0)
     assert g2.p["clock"].level == 0
     assert g2.state()["gaps"] == []
+    # 2nd 60-min run: 108 ms lost – below the 0.2 s that are reported – and a gap:
+    # the deficit to the wall clock explains the step, a bigger step stays an alarm
+    for lost, level in ((0.12, 0), (0.0, 2)):
+        g3 = gd.Guard(2e6)
+        _steady(g3, here, 0, 40)
+        g3.wall_deficit(0.01)
+        g3.wall_deficit(0.01 + lost)
+        g3.data_gap(40.0, [3, 8, 14, 22], "channels faded at once")
+        _steady(g3, here, 46, 70, jump_m=0.108 * 299792458.0)
+        assert g3.p["clock"].max_level == level
 
 
 def test_clock_step_beyond_the_gap_threshold_stays_an_alarm():

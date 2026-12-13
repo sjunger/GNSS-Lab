@@ -440,9 +440,10 @@ class Receiver:
         self.transmitting: set = set()
         self.n = {"tags_ok": 0, "tags_failed": 0, "keys_ok": 0, "keys_failed": 0,
                   "macseq_failed": 0, "sequence_failed": 0, "no_data": 0,
-                  "sig_failed": 0}
+                  "sig_failed": 0, "tags_unhealthy": 0}
         self.authenticated: Dict[int, int] = {}             # prn → GST of the last ADKD0 tag ok
         self.tag_failed: Dict[int, int] = {}                # prn → GST of the last wrong tag
+        self.tag_unhealthy: Dict[int, int] = {}             # … of a satellite out of service
         self.failures: List[str] = []
         self.latest = 0
         self.seen: Dict[int, int] = {}                      # prn → pages with CRC ok
@@ -815,6 +816,17 @@ class Receiver:
                     if first:
                         msgs.append(f"E{target:02d}: ephemeris and clock authenticated "
                                     f"(tag of E{prna:02d}, {gst_text(sf)})")
+            elif adkd in (0, 12) and e1b_health(words[5]):
+                # the satellite flags itself out of service (E1-B health): its tags
+                # do not match the data it sends (E14, two 60-min live runs, no
+                # combination of its words or health bits matches) – a note, it is
+                # not used anyway
+                self.n["tags_unhealthy"] += 1
+                if target not in self.tag_unhealthy:
+                    msgs.append(f"E{target:02d}: tag ADKD{adkd} does not match – the "
+                                f"satellite flags itself out of service, not used "
+                                f"(no finding)")
+                self.tag_unhealthy[target] = sf
             else:
                 self.n["tags_failed"] += 1
                 self.tag_failed[target] = sf
@@ -855,6 +867,8 @@ class Receiver:
             return "wrong tag"
         if now - self.authenticated.get(prn, -10 ** 9) <= hold_s:
             return "authenticated"
+        if now - self.tag_unhealthy.get(prn, -10 ** 9) <= hold_s:
+            return "out of service"
         return "OSNMA" if prn in self.transmitting else ""
 
     def summary(self) -> str:
@@ -875,8 +889,13 @@ class Receiver:
                     f"; TESLA root key not yet complete ({got or 'no blocks'})")
         c = s["counts"]
         auth = ", ".join(f"E{p:02d}" for p in s["authenticated"]) or "none"
-        return (f"root key {s['root_key']}; keys {c['keys_ok']} ok / {c['keys_failed']} wrong; "
-                f"tags {c['tags_ok']} ok / {c['tags_failed']} wrong; authenticated: {auth}")
+        out = (f"root key {s['root_key']}; keys {c['keys_ok']} ok / {c['keys_failed']} wrong; "
+               f"tags {c['tags_ok']} ok / {c['tags_failed']} wrong; authenticated: {auth}")
+        if c["tags_unhealthy"]:
+            sats = ", ".join(f"E{p:02d}" for p in sorted(self.tag_unhealthy))
+            out += (f"; {c['tags_unhealthy']} tag(s) of {sats} (out of service) do not "
+                    f"match – not used, no finding")
+        return out
 
 
 def feed_channels(rx: Receiver, channels) -> None:
@@ -968,6 +987,12 @@ def load_material(folder: Optional[str] = None) -> Tuple[dict, List[str]]:
         except (OSError, ValueError) as e:
             notes.append(f"{name}: {e}")
     return out, notes
+
+
+def e1b_health(word5: str) -> int:
+    """E1-B signal health status (0 = ok, 1 out of service, 2 will be, 3 in test)
+    from word type 5 (bits 69–70 of the 128-bit word)."""
+    return int(word5[69:71], 2)
 
 
 def replay_log(path: str, **material) -> Tuple["Receiver", List[str]]:

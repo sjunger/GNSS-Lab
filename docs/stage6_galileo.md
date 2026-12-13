@@ -610,11 +610,27 @@ view) checked the whole chain:
 
 All 37 wrong tags are ADKD 0 tags of E14 for its own data, every subframe
 from its first ephemeris (IODnav 92) on. E14 flags itself as out of service
-(E1-B health). Whether the tags of a satellite out of service are computed
-over other data, or whether GNSS-Lab assembles its words wrongly, is open:
-`--osnma-log FILE` (live and `nav`) now writes every page, and
-`tools/osnma_replay.py FILE --words 14` checks the tags again and lists the
-words behind them.
+(E1-B health).
+
+A second 60-minute run the same evening, with `--osnma-log`, gave the same
+picture: two root keys (DSM-KROOT 10 and, after the change at 3501 s,
+DSM-KROOT 11) with verified signatures, 160 keys and 340 tags correct (E23,
+E26, E31 authenticated) – and 8 wrong ADKD 0 tags, all of E14. The replay of
+the page log (`tools/osnma_replay.py FILE --words 14`) gives exactly these 8
+and checks two explanations:
+
+* **Word assembly:** E14 sent three versions of words 1–4 (IODnav 107 and
+  108). No combination of the words it sent matches any of its tags.
+* **Health bits:** none of the 64 values of the six signal health and data
+  validity bits in word 5 makes a tag match.
+
+The same code verifies every tag of the other satellites, so the tags of E14
+are computed over data that E14 does not send. A public statement on this
+was not found. Since then a wrong ADKD 0/12 tag of a satellite that flags
+itself out of service (E1-B health ≠ 0) is counted separately
+(`tags_unhealthy`): one note, the label “out of service” in grey, no guard
+finding – such a satellite is not used for the position anyway. A wrong tag
+of a healthy satellite stays a finding.
 
 The recording found a fault: MACKs received before the root key was complete
 were only queued again and their tags never checked in an offline run; and a

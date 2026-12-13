@@ -657,6 +657,26 @@ cores). Epochs with PDOP above 100 are dropped (`LiveParams.max_pdop`): after
 the losses, fixes with PDOP 749 and 3592 had reached the display, up to
 1845 km off.
 
+**Second 60-minute run (the same evening).** The split process lost no
+signal at all (first run: 5.6 s). 12 data gaps remained (first run 29), of
+3–45 ms, mostly during satellite searches, 9 satellite losses (41), positions
+within 0.6 m east, 0.3 m north and 0.2 m up. Some of the gaps may have come
+from test runs started on the same Mac during the run. Four guard alarms
+were still consequences of gaps; three causes are fixed since:
+
+* A piece lost below the 0.2 s that are reported still stepped the clock by
+  108 ms. The guard now gets the deficit of the signal against the wall clock
+  with every block, and a clock step after a gap may be as long as the
+  deficit grew since the last step.
+* The common C/N0 alarm came 1.2 s before the receiver detected the gap (the
+  channels fade first). A gap now withdraws a C/N0 alarm of the last 6 s.
+* With the 10-s queue, signal on its way from the split process was taken for
+  lost signal. The backlog now counts the band samples the split process has
+  already sent.
+
+The fifth alarm was a real one: a narrow line 441 kHz below L1, 22 dB above
+the noise, probably a device nearby; no satellite was affected.
+
 The B1I search uses the frequency offset of the GPS search scaled to
 1561.098 MHz; D1 is decoded every 2 s from the stored window, subframes
 are collected by absolute code period, the ephemeris is complete after

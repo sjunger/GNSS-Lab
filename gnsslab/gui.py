@@ -2303,6 +2303,8 @@ class LiveTab(QtWidgets.QWidget):
     OSNMA_TIPS = {
         "authenticated": ("green", "ephemeris and clock checked with an OSNMA tag"),
         "wrong tag": ("red", "an OSNMA tag does not match the navigation data"),
+        "out of service": ("grey", "the satellite flags itself out of service and is not "
+                                   "used; its OSNMA tags do not match its data (no finding)"),
         "alert": ("orange", "the Galileo operator sent the OSNMA alert message: "
                             "authentication must not be used"),
         "EGNOS": ("green", "EGNOS fast correction (and long-term correction if its IODE "

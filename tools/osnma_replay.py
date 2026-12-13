@@ -40,7 +40,9 @@ def main(argv=None) -> int:
             print(m)
     print(f"\nkeys {rx.n['keys_ok']} ok / {rx.n['keys_failed']} wrong; "
           f"tags {rx.n['tags_ok']} ok / {rx.n['tags_failed']} wrong; "
-          f"authenticated: {', '.join(f'E{p:02d}' for p in sorted(rx.authenticated)) or '–'}")
+          f"authenticated: {', '.join(f'E{p:02d}' for p in sorted(rx.authenticated)) or '–'}"
+          + (f"; {rx.n['tags_unhealthy']} tags of satellites out of service do not match"
+             if rx.n["tags_unhealthy"] else ""))
     if a.words is not None:
         print(f"\nE{a.words:02d}: words 1–5 (GST, type, IODnav, bits 6… as hex)")
         with open(a.log, encoding="utf-8") as fh:

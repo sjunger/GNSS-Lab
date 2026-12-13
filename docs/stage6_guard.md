@@ -49,7 +49,7 @@ therefore compares with the spectrum of the first 10 s and only reports
 | Doppler/orbit | measured Dopplers do not fit position and orbits (stage 4) | spread 30 / 80 Hz |
 | Time/computer clock | GPS time against the computer clock at the first sample | 5 / 30 s |
 | Ephemeris | received ephemeris deviates from the cache, or semi-major axis and eccentricity fit no real orbit (also the eccentric one of Galileo E14/E18) | 200 m / 5 km |
-| OSNMA | Galileo TESLA key, root key signature or tags do not check out (stage 6B step 6) | wrong tag / wrong key, ≥ 3 wrong tags |
+| OSNMA | Galileo TESLA key, root key signature or tags do not check out (stage 6B step 6); wrong tags of a satellite that flags itself out of service are only a note | wrong tag / wrong key, ≥ 3 wrong tags |
 
 **Ephemeris findings decay:** the ephemeris check only runs when a data set
 arrives, at most every 30 s per satellite and often minutes apart. Other
@@ -147,6 +147,13 @@ lost time plus `gap_clock_ms`. The 60-minute live run of 13 December 2026
 needed this: the split process lost 0.25–0.42 s at a time, the clock then
 stepped by 75–179 ms, and clock, Doppler, distance and jump alarms followed
 without any interference.
+
+Pieces below the 0.2 s that are reported count too: live, the guard gets
+the deficit of the signal against the wall clock with every block
+(`wall_deficit`), and a clock step after a gap may be as long as the deficit
+grew since the last step. A common C/N0 alarm of the last 6 s is withdrawn
+when a gap follows – the channels fade before the receiver sees the code
+phases go (second 60-min run: alarm 1.2 s before the gap).
 
 ## Traffic light
 

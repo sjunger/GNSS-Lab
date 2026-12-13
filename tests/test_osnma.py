@@ -191,6 +191,32 @@ def test_page_log_and_replay(tmp_path):
     assert again.chains[0].signed
 
 
+def test_wrong_tag_of_a_satellite_out_of_service_is_a_note():
+    """Two 60-min live runs: every ADKD0 tag of E14 (E1-B health 'out of service')
+    failed, with every combination of its words – a note, not a failure."""
+    def run(health):
+        rx = on.Receiver()
+        rx.chains[0] = kroot_chain()
+        rx.chains[0].keys.update({14: K14, 4: K4})
+        rx.transmitting.add(2)
+        rx.header = on.nma_header(HEADER)
+        t0 = WN * on.WEEK_S + 345630
+        for k, (word, _) in enumerate(pages()):
+            if int(word[:6], 2) == 5:
+                word = word[:69] + on.ibits(health, 2) + word[71:]
+            rx.add_page(2, t0 + 1 + 2 * k, 0, word, True)
+        rx.latest = t0 + 90
+        rx.pending.append({"prn": 2, "sf": t0 + 30, "parsed": True, "cid": 0, "nmas": 2,
+                           "mack": on.from_bytes(bytes.fromhex(MACK_345660))})
+        return rx, rx._check_pending()
+    rx, msgs = run(1)                       # health bits changed: the tag cannot match
+    assert rx.n["tags_failed"] == 0 and rx.n["tags_unhealthy"] >= 1
+    assert any("flags itself out of service" in m for m in msgs)
+    assert rx.label(2) == "out of service" and "out of service" in rx.summary()
+    rx, _ = run(0)                          # the data as sent: still authenticated
+    assert rx.n["tags_unhealthy"] == 0 and 2 in rx.authenticated
+
+
 def test_public_key_from_certificate(tmp_path):
     cert = """-----BEGIN CERTIFICATE-----
 MIICbDCCAhKgAwIBAgIQR8TxQ8P6YaUpTmPVVysBYjAKBggqhkjOPQQDAjA3MQsw

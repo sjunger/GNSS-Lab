@@ -225,8 +225,8 @@ def _table(columns):
     t.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
     t.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
     t.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
-    t.horizontalHeader().setStretchLastSection(False)
-    t.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
+    t.horizontalHeader().setStretchLastSection(True)
+    t.verticalHeader().setDefaultSectionSize(t.fontMetrics().height() + 8)
     return t
 
 
@@ -520,7 +520,7 @@ def _radar(hp, enu=None, ages=None, tau: float = 30.0, note: str = "", sigmas=No
     from . import radar
     hp.clear()
     if enu is None or len(enu) == 0:
-        t = pg.TextItem(note or "Set an exact position (tab 4) to see the deviation.",
+        t = pg.TextItem(note or "Enter the exact position in tab 5 · Position (field “Exact position”) to see the deviation.",
                         color="#aaa", anchor=(0.5, 0.5))
         t.setPos(0, 0)
         hp.addItem(t)
@@ -599,10 +599,19 @@ def _mark(it, state: str) -> None:
     it.setForeground(QtGui.QColor(fg))
 
 
-def _note(text):
-    lbl = QtWidgets.QLabel(text)
+def _note(text, compact=True):
+    """Grey help text. compact: only the first sentence, the full text as tooltip
+    (hover), so that the help does not take room from tables and plots."""
+    shown = text
+    if compact:
+        cut = text.find(". ")
+        if 0 < cut < len(text) - 2:
+            shown = text[:cut + 1] + " ⓘ"
+    lbl = QtWidgets.QLabel(shown)
     lbl.setWordWrap(True)
+    lbl.setToolTip("<p>" + text + "</p>")
     lbl.setStyleSheet(f"color: {_color('grey')};")
+    lbl.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Maximum)
     return lbl
 
 
@@ -960,7 +969,7 @@ class AcqTab(QtWidgets.QWidget):
         self.tab.itemSelectionChanged.connect(self.selection)
         top.addWidget(self.p_bars)
         top.addWidget(self.tab)
-        top.setSizes([500, 700])
+        top.setSizes([380, 820])
         bottom = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         self.p_surface = _plot("Correlation surface (choose a satellite in the table)",
                                "code phase [chips]", "Doppler [kHz]")
@@ -972,6 +981,7 @@ class AcqTab(QtWidgets.QWidget):
         bottom.addWidget(self.p_profile)
         split.addWidget(top)
         split.addWidget(bottom)
+        split.setSizes([360, 300])
         lay.addWidget(split, 1)
 
     @property
@@ -1210,9 +1220,10 @@ class TrackTab(QtWidgets.QWidget):
         lay.addLayout(form)
 
         self.tab = _table(self.COLUMNS)
-        self.tab.setMaximumHeight(170)
         self.tab.itemSelectionChanged.connect(self.show_channel)
-        lay.addWidget(self.tab)
+        tsplit = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        tsplit.setChildrenCollapsible(False)
+        tsplit.addWidget(self.tab)
 
         self.subtabs = QtWidgets.QTabWidget()
         # overview
@@ -1246,7 +1257,10 @@ class TrackTab(QtWidgets.QWidget):
         self.p_epl.setXLink(self.p_iqtime)
         self.p_disc.setXLink(self.p_iqtime)
         self.subtabs.addTab(chan, "Channel (choose in the table)")
-        lay.addWidget(self.subtabs, 1)
+        self.subtabs.setMinimumHeight(220)
+        tsplit.addWidget(self.subtabs)
+        tsplit.setSizes([200, 460])
+        lay.addWidget(tsplit, 1)
 
     def params(self, e):
         return TrackParams(fs=e["fs"], fmt=e["format"],
@@ -1459,31 +1473,30 @@ class NavTab(QtWidgets.QWidget):
             "from the pilot's secondary code, BCH, LDPC and CRC; every frame carries the "
             "complete ephemeris. Without a tracking "
             "result, tracking runs first."), 1)
+        head.setAlignment(QtCore.Qt.AlignTop)
         self.button = QtWidgets.QPushButton("Decode navigation message")
         self.button.clicked.connect(self.start)
         self.save_button = QtWidgets.QPushButton("Save result …")
         self.save_button.setEnabled(False)
         self.save_button.clicked.connect(self.save)
-        bt = QtWidgets.QVBoxLayout()
-        bt.addWidget(self.button)
-        bt.addWidget(self.save_button)
-        head.addLayout(bt)
+        head.addWidget(self.button)
+        head.addWidget(self.save_button)
         lay.addLayout(head)
 
         self.tab = _table(self.COLUMNS)
-        self.tab.setMaximumHeight(170)
         self.tab.itemSelectionChanged.connect(self.show_channel)
-        lay.addWidget(self.tab)
-
         split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        split.setChildrenCollapsible(False)
+        split.addWidget(self.tab)
         self.p_bits = _plot("Navigation bits and detected subframes (GPS) or pages (Galileo) "
                             "– colour = subframe or word type, red = parity/CRC error", "time [s]")
         split.addWidget(self.p_bits)
         self.tree = QtWidgets.QTreeWidget()
         self.tree.setHeaderLabels(["Field", "Value", "Unit"])
         self.tree.header().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        self.p_bits.setMinimumHeight(140)
         split.addWidget(self.tree)
-        split.setSizes([460, 200])
+        split.setSizes([200, 220, 220])
         lay.addWidget(split, 1)
 
     def start(self):
@@ -1963,7 +1976,7 @@ class PosTab(QtWidgets.QWidget):
                              ("Exact position", self.exact,
                               "exactly known antenna position: latitude, longitude [° decimal] "
                               "and height [m above the ellipsoid] – enables the radar view "
-                              "of the deviation (tabs 4 and live). Stored only on this "
+                              "of the deviation (tabs 5 and live). Stored only on this "
                               "computer.")):
             v = QtWidgets.QVBoxLayout()
             lbl = QtWidgets.QLabel(name)
@@ -1977,14 +1990,7 @@ class PosTab(QtWidgets.QWidget):
         v.addWidget(self.tropo)
         v.addWidget(self.smoothing)
         head.addLayout(v)
-        head.addWidget(_note(
-            "Pseudoranges from tracking (code periods) and navigation data (transmit time), "
-            "corrections for satellite clock, Earth rotation, ionosphere and troposphere, "
-            "least-squares solution or Kalman filter; velocity from the Doppler. Needs ≥ 4 satellites with a complete ephemeris; with GPS "
-            "and Galileo the time offset between the systems is estimated as a fifth unknown "
-            "(≥ 2 satellites of each system, ≥ 6 in all); BeiDou is moved to GPS time with "
-            "the broadcast offset (BDT = GPS − 14 s − BGTO); missing "
-            "steps run automatically first."), 1)
+        head.addStretch(1)
         bt = QtWidgets.QVBoxLayout()
         self.button = QtWidgets.QPushButton("Determine position")
         self.button.clicked.connect(self.start)
@@ -1995,6 +2001,18 @@ class PosTab(QtWidgets.QWidget):
         bt.addWidget(self.save_button)
         head.addLayout(bt)
         lay.addLayout(head)
+        note = _note(
+            "Position from at least 4 satellites with a complete ephemeris; missing steps run "
+            "automatically first. Pseudoranges from tracking (code periods) and navigation "
+            "data (transmit time), "
+            "corrections for satellite clock, Earth rotation, ionosphere and troposphere, "
+            "least-squares solution or Kalman filter; velocity from the Doppler. Needs ≥ 4 "
+            "satellites with a complete ephemeris; with GPS and Galileo the time offset between "
+            "the systems is estimated as a fifth unknown (≥ 2 satellites of each system, ≥ 6 in "
+            "all); BeiDou is moved to GPS time with the broadcast offset (BDT = GPS − 14 s − "
+            "BGTO); missing steps run automatically first.")
+        note.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Maximum)
+        lay.addWidget(note)
 
         split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         self.text = QtWidgets.QLabel("–")
@@ -2025,11 +2043,16 @@ class PosTab(QtWidgets.QWidget):
         _radar(self.p_radar)
         self.p_res = _plot("Residuals (measured − computed)", "time [s]", "m")
         _legend(self.p_res)
-        g.addWidget(self.p_sky, 0, 0)
-        g.addWidget(self.views, 0, 1)
-        g.addWidget(self.p_res, 1, 0, 1, 2)
-        g.setRowStretch(0, 3)
-        g.setRowStretch(1, 2)
+        upper = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        upper.addWidget(self.p_sky)
+        upper.addWidget(self.views)
+        rsplit = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        rsplit.setChildrenCollapsible(False)
+        rsplit.addWidget(upper)
+        rsplit.addWidget(self.p_res)
+        self.p_res.setMinimumHeight(120)
+        rsplit.setSizes([380, 240])
+        g.addWidget(rsplit, 0, 0)
         split.addWidget(right)
         split.setSizes([480, 900])
         lay.addWidget(split, 1)
@@ -2270,6 +2293,8 @@ class LiveTab(QtWidgets.QWidget):
         self.source = QtWidgets.QComboBox()
         self.source.addItems(self.SOURCES)
         self.source.setCurrentIndex(int(settings.value("live/source", 0)))
+        self.source.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.source.setMinimumContentsLength(26)
         self.capture = QtWidgets.QCheckBox("Capture raw data")
         self.capture.setToolTip("also writes the IQ data to a file "
                                 "(8 MB/s at 4 MS/s), same folder as the chosen recording")
@@ -2287,6 +2312,8 @@ class LiveTab(QtWidgets.QWidget):
         self.systems = QtWidgets.QComboBox()
         self.systems.addItems([n for n, _ in self.SYSTEMS])
         self.systems.setCurrentIndex(int(settings.value("live/systems", 0)))
+        self.systems.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.systems.setMinimumContentsLength(30)
         self.systems.setToolTip("satellite systems: GPS L1 C/A, Galileo E1 (stage 6B), "
                                 "BeiDou B1C (stage 7) or several – more satellites give a "
                                 "better geometry; the receiver's GPS–Galileo bias is "
@@ -2302,10 +2329,12 @@ class LiveTab(QtWidgets.QWidget):
         self.sbas_on.setToolTip("stage 6D: receive the EGNOS/SBAS satellites (geostationary, "
                                 "low in the south) and apply their corrections to the GPS "
                                 "satellites. Satellites in test mode (type 0) are not used.")
-        head.addWidget(self.capture)
-        head.addWidget(self.cache)
-        head.addWidget(self.guard_on)
-        head.addWidget(self.sbas_on)
+        # second row: the options; the first holds source, systems and Start
+        opts = QtWidgets.QHBoxLayout()
+        opts.addWidget(self.capture)
+        opts.addWidget(self.cache)
+        opts.addWidget(self.guard_on)
+        opts.addWidget(self.sbas_on)
         self.wide_on = QtWidgets.QCheckBox("B1I (wideband)")
         self.wide_on.setChecked(settings.value("live/wide", "false") in ("true", True))
         self.wide_on.setToolTip("adds BeiDou B1I (1561.098 MHz): the HackRF runs at 20 MS/s "
@@ -2314,16 +2343,20 @@ class LiveTab(QtWidgets.QWidget):
                                 "--wide'). Needs more computing time. GEO satellites (C01–C05, "
                                 "C59–C63, D2 message with corrections and ionosphere grid over China): "
                                 "beta, checked with one real recording (Shanghai, 2017).")
-        head.addWidget(self.wide_on)
+        opts.addWidget(self.wide_on)
+        opts.addStretch(1)
         self._narrow = None                    # sample rate and centre before the checkbox
         self.wide_on.toggled.connect(self._wide_toggled)
-        head.addWidget(_note(
-            "Live operation: search, tracking, navigation data and position run continuously. "
-            "HackRF gain as in the tab “1 · Recording”; receive only. Without cached "
-            "ephemerides the first position takes 30–40 s."), 1)
+        head.addStretch(1)
         head.addWidget(self.button)
         lay.addLayout(head)
-        self.status = QtWidgets.QLabel("–")
+        lay.addLayout(opts)
+        note = _note("Live operation: search, tracking, navigation data and position run "
+                     "continuously. HackRF gain as in the tab “1 · Recording”; receive only. "
+                     "Without cached ephemerides the first position takes 30–40 s.")
+        note.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Maximum)
+        lay.addWidget(note)
+        self.status = QtWidgets.QLabel("")
         row = QtWidgets.QHBoxLayout()
         row.addWidget(self.status, 1)
         self.light = QtWidgets.QLabel("")
@@ -2333,20 +2366,30 @@ class LiveTab(QtWidgets.QWidget):
         lay.addLayout(row)
 
         split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
-        left = QtWidgets.QWidget()
-        ll = QtWidgets.QVBoxLayout(left)
-        ll.setContentsMargins(0, 0, 0, 0)
+        # left column: result text, satellite table and guard table, each resizable
+        left = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        left.setChildrenCollapsible(False)
         self.text = QtWidgets.QLabel("Ready.")
         self.text.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         self.text.setWordWrap(True)
         self.text.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
-        ll.addWidget(self.text, 1)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setWidget(self.text)
+        scroll.setMinimumHeight(60)
+        left.addWidget(scroll)
         self.table = QtWidgets.QTableWidget(0, len(self.COLUMNS))
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
-        ll.addWidget(self.table, 1)
+        self.table.setMinimumHeight(90)
+        self.table.verticalHeader().setDefaultSectionSize(self.table.fontMetrics().height() + 8)
+        left.addWidget(self.table)
+        gw = QtWidgets.QWidget()
+        ll = QtWidgets.QVBoxLayout(gw)
+        ll.setContentsMargins(0, 4, 0, 0)
         ll.addWidget(QtWidgets.QLabel("<b>Guard</b> – jamming and spoofing"))
         self.g_table = QtWidgets.QTableWidget(0, len(self.G_COLUMNS))
         self.g_table.setHorizontalHeaderLabels(self.G_COLUMNS)
@@ -2355,7 +2398,14 @@ class LiveTab(QtWidgets.QWidget):
         head_g = self.g_table.horizontalHeader()
         head_g.setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
         head_g.setStretchLastSection(True)
+        self.g_table.setMinimumHeight(60)
+        self.g_table.verticalHeader().setDefaultSectionSize(self.g_table.fontMetrics().height() + 8)
         ll.addWidget(self.g_table, 1)
+        left.addWidget(gw)
+        left.setStretchFactor(0, 2)
+        left.setStretchFactor(1, 3)
+        left.setStretchFactor(2, 1)
+        left.setSizes([220, 300, 130])
         split.addWidget(left)
         right = QtWidgets.QWidget()
         g = QtWidgets.QVBoxLayout(right)
@@ -2367,6 +2417,7 @@ class LiveTab(QtWidgets.QWidget):
         self.p_sky.showGrid(False, False)
         self.p_cloud = _plot("Positions relative to the moving mean", "east [m]", "north [m]")
         self.p_cloud.setAspectLocked(True)
+        self.p_cloud.setRange(xRange=(-5, 5), yRange=(-5, 5), padding=0)    # before the first fix
         self.p_radar = _radar_plot("Deviation from the exact position (newest red, "
                                    "older fading over about a minute)")
         self.views = QtWidgets.QTabWidget()
@@ -2391,8 +2442,14 @@ class LiveTab(QtWidgets.QWidget):
         self.views.setCurrentIndex(int(settings.value("live/view", 0)))
         self.views.currentChanged.connect(lambda i: self.main.settings.setValue("live/view", i))
         _radar(self.p_radar)
-        g.addWidget(self.p_sky, 1)
-        g.addWidget(self.views, 1)
+        rs = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        rs.setChildrenCollapsible(False)
+        self.p_sky.setMinimumHeight(150)
+        self.views.setMinimumHeight(150)
+        rs.addWidget(self.p_sky)
+        rs.addWidget(self.views)
+        rs.setSizes([320, 320])
+        g.addWidget(rs, 1)
         self.radar_label = QtWidgets.QLabel("")
         self.radar_label.setWordWrap(True)
         g.addWidget(self.radar_label)
@@ -2780,7 +2837,7 @@ class TestSignalDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.setWindowTitle("Generate synthetic test signal")
         lay = QtWidgets.QFormLayout(self)
-        lay.addRow(_note("Generates a GPS recording as a file – for trying things out without "
+        lay.addRow(_note(compact=False, text="Generates a GPS recording as a file – for trying things out without "
                          "hardware. Such signals must never be transmitted."))
         self.duration = _number_field(3.0, 0.1, 120, 1, 1, "s")
         self.count = _number_field(6, 1, 12)

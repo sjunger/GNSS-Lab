@@ -85,17 +85,18 @@ def heat(en: np.ndarray, ages: np.ndarray, radius: float, n: int = 201,
     raised to the power gamma < 1: a bright core with a soft, short halo.
 
     sigmas: estimated horizontal error of each fix [m] (horizontal_sigma). The
-    spot then has that width (between 4 % and 20 % of the radius) and the
-    same volume: an uncertain fix spreads wider and fainter, a good one stays
-    small and bright."""
+    visible edge of a spot (where it falls to floor) then lies at that
+    distance from the fix, so the spot of the newest fix fills the ±σ circle
+    the user interface draws around it: an uncertain fix gives a large spot,
+    a good one a small spot."""
     en = np.atleast_2d(np.asarray(en, dtype=float))
     w = np.exp(-np.asarray(ages, dtype=float) / max(tau, 1e-6))
     fresh = w > 0.01                                    # older than 4.6 τ: gone
     if sigmas is None:
         sig = np.full(len(w), spread * radius)
     else:
-        sig = np.clip(np.asarray(sigmas, dtype=float), 0.04 * radius, 0.2 * radius)
-        w = w * (spread * radius / sig) ** 2            # same volume per fix
+        edge = math.sqrt(-2.0 * math.log(floor))        # Gaussian = floor at edge·width
+        sig = np.clip(np.asarray(sigmas, dtype=float) / edge, 0.02 * radius, radius)
     keep = fresh
     en, w, sig = en[keep], w[keep], sig[keep]
     axis = np.linspace(-radius, radius, n)

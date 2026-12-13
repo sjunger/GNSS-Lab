@@ -529,6 +529,8 @@ def _radar(hp, enu=None, ages=None, tau: float = 4.0, note: str = "", sigmas=Non
     enu = np.atleast_2d(enu)
     recent = enu[np.asarray(ages) <= 3 * tau] if ages is not None else enu
     big = float(np.hypot(recent[:, 0], recent[:, 1]).max()) if len(recent) else 0.0
+    if sigmas is not None and len(sigmas):            # the ±σ circle fits inside
+        big = max(big, float(np.hypot(*enu[-1, :2])) + float(sigmas[-1]))
     rad = radar.nice_radius(1.15 * big)
     img = radar.heat(enu[:, :2], ages, rad, tau=tau, sigmas=sigmas)
     im = pg.ImageItem(img.T)                      # ImageItem: first index = x (east)

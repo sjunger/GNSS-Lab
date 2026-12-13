@@ -50,11 +50,10 @@ def test_spot_size_follows_the_estimated_error():
     assert radar.horizontal_sigma(good) == pytest.approx(1.5)        # floor 1.5 m
     assert radar.horizontal_sigma(bad) == pytest.approx(2.5 * 6.0 * (6 / 2) ** 0.5)
     en, ages = np.array([[0.0, 0.0]]), np.array([0.0])
-    small = radar.heat(en, ages, 20.0, n=81, sigmas=[1.0], gamma=1.0)
+    small = radar.heat(en, ages, 20.0, n=81, sigmas=[2.0], gamma=1.0)
     wide = radar.heat(en, ages, 20.0, n=81, sigmas=[8.0], gamma=1.0)
-    mid = 40
-    assert small[mid, mid + 10] < 0.05 < wide[mid, mid + 10]          # 5 m east
-    # a sharp fresh fix outshines an equally fresh but uncertain one
-    two = radar.heat(np.array([[10.0, 0.0], [-10.0, 0.0]]), np.zeros(2), 20.0, n=81,
-                     sigmas=[1.0, 8.0], gamma=1.0)
-    assert two[mid, mid + 20] > 5 * two[mid, mid - 20]
+    mid = 40                                          # one pixel = 0.5 m
+    assert small[mid, mid + 10] == 0.0 < wide[mid, mid + 10]           # 5 m east
+    # the visible edge of the spot lies at ±σ (the red circle)
+    assert wide[mid, mid + 15] > 0.0 and wide[mid, mid + 17] == 0.0    # 7.5 / 8.5 m
+    assert small[mid, mid + 3] > 0.0 and small[mid, mid + 5] == 0.0    # 1.5 / 2.5 m

@@ -57,3 +57,7 @@ def test_spot_size_follows_the_estimated_error():
     # the visible edge of the spot lies at ±σ (the red circle)
     assert wide[mid, mid + 15] > 0.0 and wide[mid, mid + 17] == 0.0    # 7.5 / 8.5 m
     assert small[mid, mid + 3] > 0.0 and small[mid, mid + 5] == 0.0    # 1.5 / 2.5 m
+    # σ jumps from 2 to 8 m: the cloud grows with a delay of about τ
+    ages = np.arange(20.0, -1.0, -1.0)                 # one fix per second
+    assert 2.0 < radar.cloud_sigma([2.0] * 20 + [8.0], ages, tau=4.0) < 4.0
+    assert 7.0 < radar.cloud_sigma([2.0] * 11 + [8.0] * 10, ages, tau=4.0) < 8.0

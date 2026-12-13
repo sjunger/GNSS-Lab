@@ -73,6 +73,17 @@ def horizontal_sigma(sol) -> float:
 TAU_LIVE = 4.0                   # fading time constant in live operation [s]
 
 
+def cloud_sigma(sigmas: Sequence[float], ages: Sequence[float], tau: float = TAU_LIVE) -> float:
+    """Size of the cloud [m]: the σ of the fixes averaged with the weights
+    exp(−age/τ) – it follows the newest σ with a delay of about τ."""
+    s = np.asarray(sigmas, dtype=float)
+    w = np.exp(-np.asarray(ages, dtype=float) / max(tau, 1e-6))
+    ok = np.isfinite(s) & (w > 1e-6)
+    if not ok.any():
+        return float(s[-1]) if len(s) else 0.0
+    return float(np.sum(w[ok] * s[ok]) / np.sum(w[ok]))
+
+
 def heat(en: np.ndarray, ages: np.ndarray, radius: float, n: int = 201,
          tau: float = TAU_LIVE, spread: float = 0.09, gamma: float = 0.6,
          sigmas: Optional[Sequence[float]] = None, floor: float = 0.03) -> np.ndarray:
@@ -84,11 +95,11 @@ def heat(en: np.ndarray, ages: np.ndarray, radius: float, n: int = 201,
     become black (the circle stays dark away from the fixes), the rest is
     raised to the power gamma < 1: a bright core with a soft, short halo.
 
-    sigmas: estimated horizontal error of each fix [m] (horizontal_sigma). The
-    visible edge of a spot (where it falls to floor) then lies at that
-    distance from the fix, so the spot of the newest fix fills the ±σ circle
-    the user interface draws around it: an uncertain fix gives a large spot,
-    a good one a small spot."""
+    sigmas: estimated horizontal error of each fix [m] (horizontal_sigma). All
+    spots then share one size: the mean of the σ, weighted like the spots
+    with exp(−age/τ) (cloud_sigma). The visible edge of a spot (where it falls
+    to floor) lies at that distance. So the cloud follows the ±σ circle of the
+    newest fix with a delay of about τ: it grows and shrinks smoothly."""
     en = np.atleast_2d(np.asarray(en, dtype=float))
     w = np.exp(-np.asarray(ages, dtype=float) / max(tau, 1e-6))
     fresh = w > 0.01                                    # older than 4.6 τ: gone
@@ -96,7 +107,8 @@ def heat(en: np.ndarray, ages: np.ndarray, radius: float, n: int = 201,
         sig = np.full(len(w), spread * radius)
     else:
         edge = math.sqrt(-2.0 * math.log(floor))        # Gaussian = floor at edge·width
-        sig = np.clip(np.asarray(sigmas, dtype=float) / edge, 0.02 * radius, radius)
+        s = cloud_sigma(sigmas, ages, tau)
+        sig = np.full(len(w), float(np.clip(s / edge, 0.02 * radius, radius)))
     keep = fresh
     en, w, sig = en[keep], w[keep], sig[keep]
     axis = np.linspace(-radius, radius, n)

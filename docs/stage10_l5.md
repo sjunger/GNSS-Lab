@@ -318,6 +318,55 @@ gnsslab live --system l5+e5a+b2a
 Without `--fs` the commands take the sample rate from `NAME.rec.json` or
 `NAME.json`.
 
+## Real signals: FGI-SpoofRepo (13 December 2026)
+
+The Finnish Geospatial Research Institute publishes recordings of spoofing
+scenarios, each with an L1/E1 and an L5/E5a file (FGI-SpoofRepo, CC BY 4.0,
+[Fairdata](https://etsin.fairdata.fi/dataset/367379a8-7d78-4b08-91f0-8027ce7a621b)).
+The L5/E5a file of the scenario TG_SFMC (`TGS_L5_E5a.dat`, 20.2 GB, 389 s,
+3 October 2023, NSL stereo front-end) holds complex 8-bit samples at
+26 MS/s on 1176.45 MHz, values within ±7. Only L1/E1 is spoofed in this
+scenario; the L5 band is genuine.
+
+`tools/convert_fgi_l5.py` reads it as a stream (no copy needed), filters
+to 5.6 MHz, halves the rate to 13 MS/s and keeps the first seconds:
+
+```bash
+python -I tools/convert_fgi_l5.py TGS_L5_E5a.dat fgi_l5.bin 120
+gnsslab pos fgi_l5.bin --fs 13e6 --fc 1176.45e6 --system l5+e5a+b2a --no-stored-drift
+```
+
+**The spectrum is mirrored.** The search found the satellites either way
+(at the negated Doppler), but every channel was lost after 3–6 s; G30 L5
+reached 26 dB-Hz with 6 % lock. Conjugated, the same channel tracks at
+52.9 dB-Hz with 100 % lock – the front-end delivers I and Q swapped. The
+converter therefore conjugates (`--no-conjugate` keeps the samples).
+
+Result of the first 120 s:
+
+| | |
+|---|---|
+| Found | GPS L5: 6, Galileo E5a: 11, BeiDou B2a: 9 |
+| Tracked over 120 s | all 26 |
+| Ephemeris and time mark | E5a: 9, B2a: 9 (E13 E5a: ephemeris incomplete) |
+| Used | 18 (9 E5a + 9 B2a), 120 epochs |
+| Not used | the 6 GPS L5 satellites and E18 – flagged unhealthy in their own messages (E18 is out of service; GPS L5 was not yet declared operational) |
+| Position | within 0.1 m east and north, 0.3 m up over 120 s; PDOP 1.1; residuals 3.2 m RMS; at the FGI site in Espoo |
+| Time | 2023-10-03 14:18:42 UTC, GPS − UTC from B-CNAV2 |
+| Receiver oscillator | −1.535 ppm (clock) and −1.524 ppm (carrier Doppler), spread 0.1 Hz |
+| Ionosphere | NeQuick G from F/NAV, BDGIM from B-CNAV2 |
+
+These are the first real signals of the L5 band in GNSS-Lab: acquisition,
+tracking, F/NAV and B-CNAV2 decoding, the E5a + B2a position and the
+inter-system bias all work. The residuals show a pattern (E5a about −3 m,
+B2a about +3 m): the estimated E5a–B2a bias has not settled completely in
+120 s. GPS L5 could not be checked in the position, since the satellites
+flag their L5 signal as unhealthy.
+
+Side finding: `pos` took the stored clock drift of the own HackRF as the
+start value of the frequency offset; for recordings of other receivers
+`--no-stored-drift` is needed.
+
 ## Sources
 
 - IS-GPS-705J, *Navstar GPS Space Segment / User Segment L5 Interfaces*,

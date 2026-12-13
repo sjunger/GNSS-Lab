@@ -58,6 +58,7 @@ added here when they are used.
 | Source | Used for |
 |---|---|
 | ION GNSS SDR Metadata Standard, [sample data](https://sdr.ion.org/api-sample-data.html), data set "SJTU" (Shanghai Jiao Tong University), `SJTU_Beidou2-B1.dat` (750 MB, 60 s, 28 August 2017) | The only real BeiDou GEO signals available to GNSS-Lab: check of the D2 decoder (beta) and the D2 corrections. Downloaded, read only, not part of the repository; converted with `tools/convert_sjtu_b1.py`. Results in `docs/stage7_beidou.md`. |
+| Finnish Geospatial Research Institute (FGI), FGI-SpoofRepo, [Fairdata](https://etsin.fairdata.fi/dataset/367379a8-7d78-4b08-91f0-8027ce7a621b) (CC BY 4.0), scenario TG_SFMC, `TGS_L5_E5a.dat` (20.2 GB, 389 s, 26 MS/s, 3 October 2023) | Stage 10 with real signals: GPS L5, Galileo E5a, BeiDou B2a; found the mirrored spectrum of the front-end |
 
 ## Software
 

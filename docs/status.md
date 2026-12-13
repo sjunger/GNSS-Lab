@@ -32,9 +32,9 @@ written to files, never transmitted.
 | wide (1568.259 MHz, 20 MS/s) | BeiDou B1I D1 | ✅ | ✅ | ✅ | ✅ | live with GPS, Galileo, B1C and B1I: 10 satellites, PDOP 2.7 |
 | wide | BeiDou B1I D2 (GEOs) | ✅ | 🧪 | ⏳ | 🧪 | beta. Real: one public 60-s recording from Shanghai (2017), all five GEOs decoded, B1I-only position 0.5–1.2 m from the published antenna position. Live test: Δt removes synthetic range errors; GUI tab *BeiDou D2 (beta)* |
 | glonass (1601.71875 MHz, 10 MS/s) | GLONASS L1OF | ✅ (partly) | ✅ (partly) | ⏳ | ✅ (partly) | 3 satellites decoded without bit errors, ephemeris and almanac. No position yet: needs a fourth satellite |
-| l5 (1176.45 MHz, 10/20 MS/s) | GPS L5 (CNAV) | 🧪 | 🧪 | ⏳ | 🧪 | – (needs a multi-band antenna) |
-| l5 | Galileo E5a (F/NAV) | 🧪 | 🧪 | ⏳ | 🧪 | – (needs a multi-band antenna) |
-| l5 | BeiDou B2a (B-CNAV2) | 🧪 | 🧪 | ⏳ | 🧪 | – (needs a multi-band antenna) |
+| l5 (1176.45 MHz, 10/20 MS/s) | GPS L5 (CNAV) | ✅ | ✅ | ⏳ | 🧪 | public FGI recording (Espoo, 2023): 6 satellites tracked 120 s; not in the position – flagged unhealthy (L5 not yet operational). Own: needs a multi-band antenna |
+| l5 | Galileo E5a (F/NAV) | ✅ | ✅ | ⏳ | ✅ | public FGI recording: 9 ephemerides in 120 s, position with B2a 0.1 m spread, PDOP 1.1. Own: needs a multi-band antenna |
+| l5 | BeiDou B2a (B-CNAV2) | ✅ | ✅ | ⏳ | ✅ | public FGI recording: 9 ephemerides, BDGIM, GPS − UTC. Own: needs a multi-band antenna |
 | e5b (1207.14 MHz) | Galileo E5b, BeiDou B2b, B2I | – | – | – | – | band plan only (`gnsslab bands`, `record --band e5b`) |
 | l2 (1227.60 MHz) | GPS L2C | – | – | – | – | band plan only |
 | g2 (1245.78 MHz) | GLONASS L2OF | – | – | – | – | band plan only |
@@ -63,9 +63,10 @@ recordings work too.
 
 ## Open
 
-* **Real L5-band signals:** GPS L5, Galileo E5a and BeiDou B2a need a
-  multi-band antenna (e.g. SparkFun SPK6618H, option only, no hardware
-  bought). Live at the antenna (⏳) waits for that.
+* **Own L5-band signals:** a public recording (FGI-SpoofRepo) confirmed
+  E5a and B2a with real signals; own recordings and live at the antenna (⏳)
+  need a multi-band antenna (e.g. SparkFun SPK6618H, option only, no
+  hardware bought). GPS L5 in a position: the satellites flag L5 unhealthy.
 * **GLONASS:** a position from real signals needs a fourth visible
   satellite (recording outdoors). Live in real time with 8 or more channels
   is still to be tested.

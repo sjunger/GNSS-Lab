@@ -473,3 +473,62 @@ def test_gui_live_l5_band(app, tmp_path):
     log = w.log_view.toPlainText()
     assert "satellite search GPS L5" in log and "satellite search BeiDou B2a" in log
     w.close()
+
+
+def test_window_and_splitter_sizes_kept(app, tmp_path):
+    """Window size and the positions of all splitters survive a restart."""
+    from PySide6 import QtCore
+    from gnsslab.gui import MainWindow
+    settings = QtCore.QSettings(str(tmp_path / "s.ini"), QtCore.QSettings.IniFormat)
+    w = MainWindow(settings)
+    w.resize(1250, 820)
+    w.show()
+    app.processEvents()
+    keys = dict(w._splitters())
+    assert len(keys) >= 8 and "splitter/main/0" in keys
+    sp = keys["splitter/LiveTab/0"]
+    sp.setSizes([300, 700])
+    app.processEvents()
+    wanted = sp.sizes()
+    w.close()
+    settings.sync()
+    w2 = MainWindow(settings)
+    w2.show()
+    app.processEvents()
+    # the window geometry is stored (the offscreen test screen of 800×800 px
+    # clamps the restored window, a real screen keeps 1250×820)
+    assert settings.value("geometry") is not None
+    assert dict(w2._splitters())["splitter/LiveTab/0"].sizes() == wanted
+    w2.close()
+    # a changed arrangement ignores the stored sizes
+    settings.setValue("splitter/layout", 0)
+    w3 = MainWindow(settings)
+    w3.show()
+    app.processEvents()
+    assert dict(w3._splitters())["splitter/LiveTab/0"].sizes() != wanted
+    w3.close()
+
+
+def test_enlarge_again_from_tabs_and_splitters(app, tmp_path):
+    """Plots on a tab page (radar) or in a splitter can be enlarged repeatedly
+    and return to their place each time."""
+    from PySide6 import QtCore
+    from gnsslab.gui import MainWindow
+    settings = QtCore.QSettings(str(tmp_path / "e.ini"), QtCore.QSettings.IniFormat)
+    w = MainWindow(settings)
+    w.show()
+    app.processEvents()
+    views = w.live_tab.views
+    for plot in (w.live_tab.p_radar, w.pos_tab.p_res, w.acq_tab.p_bars):
+        parent = plot.parentWidget()
+        for _ in range(3):
+            plot.enlarge()
+            app.processEvents()
+            assert plot._large is not None and plot.window() is plot._large
+            plot._large.reject()
+            app.processEvents()
+            assert plot._large is None and plot.parentWidget() is parent
+    assert [views.tabText(i) for i in range(views.count())] == \
+        ["Cloud", "Radar", "BeiDou D2 (beta)"]
+    assert views.indexOf(w.live_tab.p_radar) == 1
+    w.close()

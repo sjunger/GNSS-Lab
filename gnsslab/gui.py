@@ -157,14 +157,38 @@ class PlotView(pg.PlotWidget):
 
     def enlarge(self) -> None:
         parent = self.parentWidget()
+        main = self.window()                       # before the plot leaves its place
         placeholder = QtWidgets.QLabel("enlarged – close the window or double click")
         placeholder.setAlignment(QtCore.Qt.AlignCenter)
-        if isinstance(parent, QtWidgets.QSplitter):
-            index = parent.indexOf(self)
-            parent.replaceWidget(index, placeholder)
+        tabs = parent.parentWidget() if isinstance(parent, QtWidgets.QStackedWidget) else None
+        if isinstance(tabs, QtWidgets.QTabWidget):           # a page of a tab widget
+            index = tabs.indexOf(self)
+            text, tip = tabs.tabText(index), tabs.tabToolTip(index)
+            tabs.blockSignals(True)                          # keep the stored current tab
+            tabs.removeTab(index)
+            tabs.insertTab(index, placeholder, text)
+            tabs.setCurrentIndex(index)
+            tabs.blockSignals(False)
 
             def back():
-                parent.replaceWidget(parent.indexOf(placeholder), self)
+                i = tabs.indexOf(placeholder)
+                tabs.blockSignals(True)
+                tabs.removeTab(i)
+                tabs.insertTab(i, self, text)
+                tabs.setTabToolTip(i, tip)
+                tabs.setCurrentIndex(i)
+                tabs.blockSignals(False)
+        elif isinstance(parent, QtWidgets.QSplitter):
+            index, sizes = parent.indexOf(self), parent.sizes()
+            parent.insertWidget(index, placeholder)
+            self.setParent(None)
+            parent.setSizes(sizes)
+
+            def back():
+                sizes_now = parent.sizes()
+                parent.insertWidget(parent.indexOf(placeholder), self)
+                placeholder.setParent(None)
+                parent.setSizes(sizes_now)
         elif parent is not None and parent.layout() is not None:
             lay = parent.layout()
             lay.replaceWidget(self, placeholder)
@@ -173,10 +197,11 @@ class PlotView(pg.PlotWidget):
                 lay.replaceWidget(placeholder, self)
         else:
             return
-        dlg = QtWidgets.QDialog(self.window())
+        dlg = QtWidgets.QDialog(main)
         dlg.setWindowTitle("GNSS-Lab – " + (self.getPlotItem().titleLabel.text or "Plot"))
         dlg.setAttribute(QtCore.Qt.WA_DeleteOnClose)
         v = QtWidgets.QVBoxLayout(dlg)
+        self.setParent(None)                       # out of the splitter/tab first
         v.addWidget(self)
         hint = QtWidgets.QLabel("double click or Esc closes · mouse wheel zooms · "
                                 "right click → “View All” resets, “Export…” saves")
@@ -189,12 +214,12 @@ class PlotView(pg.PlotWidget):
         self.show()
 
         def closed(*_):
+            self._large = None                     # first: enlarging must work again
             self._fonts(None)
             self.setParent(None)
             back()
             placeholder.deleteLater()
             self.show()
-            self._large = None
             if link is not None:
                 self.setXLink(link)
             else:
@@ -2991,6 +3016,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.restoreGeometry(geo)
         else:
             self.resize(1400, 950)
+        self._restore_splitters()
         self.log(f"GNSS-Lab {__version__} – receive only. Choose a file, then go through the tabs "
                  "from left to right.")
         self.file_changed()                 # a stored file may have been deleted meanwhile
@@ -3184,6 +3210,35 @@ class MainWindow(QtWidgets.QMainWindow):
         self._about_box = box                       # kept for tests
         box.open()
 
+    # raise when the arrangement of splitters changes: stored sizes are then ignored
+    SPLITTER_LAYOUT = 1
+
+    def _splitters(self):
+        """All splitters with a stable key: the owning tab and the position
+        within it (construction order)."""
+        owners = [("main", self)] + [(type(self.tabs.widget(i)).__name__, self.tabs.widget(i))
+                                     for i in range(self.tabs.count())]
+        seen = set()
+        for name, owner in reversed(owners):             # tabs before the main window
+            for k, sp in enumerate(s for s in owner.findChildren(QtWidgets.QSplitter)
+                                   if s not in seen):
+                seen.add(sp)
+                yield f"splitter/{name}/{k}", sp
+
+    def _save_splitters(self) -> None:
+        """Sizes of all splitters (between tables and plots, log pane)."""
+        self.settings.setValue("splitter/layout", self.SPLITTER_LAYOUT)
+        for key, sp in self._splitters():
+            self.settings.setValue(key, sp.saveState())
+
+    def _restore_splitters(self) -> None:
+        if int(self.settings.value("splitter/layout", 0) or 0) != self.SPLITTER_LAYOUT:
+            return
+        for key, sp in self._splitters():
+            state = self.settings.value(key)
+            if state is not None:
+                sp.restoreState(state)
+
     def closeEvent(self, ev):
         self.record_tab.stop_recording()
         self.live_tab.stop(wait=True)
@@ -3192,6 +3247,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.settings.setValue("fs_mhz", self.fs.value())
         self.settings.setValue("fc_mhz", self.fc.value())
         self.settings.setValue("geometry", self.saveGeometry())
+        self._save_splitters()
         for w in self.workers:
             w.wait(2000)
         super().closeEvent(ev)

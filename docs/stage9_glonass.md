@@ -252,6 +252,14 @@ Points still open or seen:
   problem. Live operation in real time with 8 or more channels is still to
   be tested.
 
+### Second recording (17 December 2026)
+
+120 s with the SparkFun SPK6618H indoors at a window: again three satellites
+(R-03, R-01, R+00; about 36–45 dB-Hz), all with time mark and ephemeris. A
+position still lacks the fourth. Started at the beginning of the file, every
+channel is lost after 3 s; with `--skip 5000` all three track for about
+111 s and are then lost together – probably gaps in the recording.
+
 ## Sources
 
 - GLONASS Interface Control Document, Navigational radiosignal in bands L1,

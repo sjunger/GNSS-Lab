@@ -1,7 +1,7 @@
 # Test status of all bands and modes
 
 What was tested for each signal, in each mode, and with which signals. As
-of 13 December 2026 (stage 11). Receive only: test signals are only ever
+of 17 December 2026 (stage 13). Receive only: test signals are only ever
 written to files, never transmitted.
 
 **Modes:**
@@ -31,10 +31,10 @@ written to files, never transmitted.
 | L1 | EGNOS (SBAS L1) | ✅ | ✅ | ✅ | ✅ | S121: 877 of 898 messages with valid CRC (15 min) |
 | wide (1568.259 MHz, 20 MS/s) | BeiDou B1I D1 | ✅ | ✅ | ✅ | ✅ | live with GPS, Galileo, B1C and B1I: 10 satellites, PDOP 2.7 |
 | wide | BeiDou B1I D2 (GEOs) | ✅ | 🧪 | ⏳ | 🧪 | beta. Real: one public 60-s recording from Shanghai (2017), all five GEOs decoded, B1I-only position 0.5–1.2 m from the published antenna position. Live test: Δt removes synthetic range errors; GUI tab *BeiDou D2 (beta)* |
-| glonass (1601.71875 MHz, 10 MS/s) | GLONASS L1OF | ✅ (partly) | ✅ (partly) | ⏳ | ✅ (partly) | 3 satellites decoded without bit errors, ephemeris and almanac. No position yet: needs a fourth satellite |
-| l5 (1176.45 MHz, 10/20 MS/s) | GPS L5 (CNAV) | ✅ | ✅ | ⏳ | 🧪 | public FGI recording (Espoo, 2023): 6 satellites tracked 120 s; not in the position – flagged unhealthy (L5 not yet operational). Own: needs a multi-band antenna |
-| l5 | Galileo E5a (F/NAV) | ✅ | ✅ | ⏳ | ✅ | public FGI recording: 9 ephemerides in 120 s, position with B2a 0.1 m spread, PDOP 1.1. Own: needs a multi-band antenna |
-| l5 | BeiDou B2a (B-CNAV2) | ✅ | ✅ | ⏳ | ✅ | public FGI recording: 9 ephemerides, BDGIM, GPS − UTC. Own: needs a multi-band antenna |
+| glonass (1601.71875 MHz, 10 MS/s) | GLONASS L1OF | ✅ (partly) | ✅ (partly) | ⏳ | ✅ (partly) | 3 satellites decoded without bit errors, ephemeris and almanac. A second recording at a window (17 Dec 2026, SPK6618H) again gave 3 satellites. No position yet: needs a fourth satellite |
+| l5 (1176.45 MHz, 10/20 MS/s) | GPS L5 (CNAV) | ✅ | ✅ | ⏳ | 🧪 | public FGI recording (Espoo, 2023): 6 satellites tracked 120 s; not in the position – flagged unhealthy (L5 not yet operational). Own recording at a window (17 Dec 2026, SPK6618H): 3 satellites, 32–46 dB-Hz, 93 s without loss, flagged unhealthy as well |
+| l5 | Galileo E5a (F/NAV) | ✅ | ✅ | ⏳ | ✅ | public FGI recording: 9 ephemerides in 120 s, position with B2a 0.1 m spread, PDOP 1.1. Own recording at a window (17 Dec 2026, SPK6618H): 4 satellites, 38–43 dB-Hz; position with 3 E5a and 4 B2a, residuals 0.8 m |
+| l5 | BeiDou B2a (B-CNAV2) | ✅ | ✅ | ⏳ | ✅ | public FGI recording: 9 ephemerides, BDGIM, GPS − UTC. Own recording at a window (17 Dec 2026, SPK6618H): 4 satellites, 33–38 dB-Hz, all in the position |
 | e5b (1207.14 MHz) | Galileo E5b, BeiDou B2b, B2I | – | – | – | – | band plan only (`gnsslab bands`, `record --band e5b`) |
 | l2 (1227.60 MHz) | GPS L2C | – | – | – | – | band plan only |
 | g2 (1245.78 MHz) | GLONASS L2OF | – | – | – | – | band plan only |
@@ -58,16 +58,19 @@ recordings work too.
 | Radar view (deviation from an exact position) | ✅ | |
 | Aircraft as GNSS observers (online ADS-B, stage 11) | ✅ / 🧪 | query and assessment with real data of a test area (jamming suspicious); levels, spoofing patterns and the live hand-over with invented answers. Live with the HackRF at the antenna ⏳ |
 | Satellite status, signal and operators (stage 12) | ✅ | both operator pages of 13 Dec 2026 read (NAVCEN 32 GPS, GSC 32 Galileo; E14 agrees with its signal); comparison, guard check and live hand-over with test pages. Live at the antenna with `--satstatus-online` on 17 Dec 2026: pages read, no disagreement |
-| Fixed antenna and second band (stage 13) | ✅ / 🧪 | real FGI attack (TG_SFMC): both alarm 2 s after the takeover. The first live run (17 Dec 2026) showed false motion for 2091 of 3319 s; corrected, no finding with the positions of that run. ⏳ FGI attack and live run with the corrected check; second band live needs a second HackRF and a multi-band antenna |
+| Fixed antenna and second band (stage 13) | ✅ / 🧪 | real FGI attack (TG_SFMC): both alarm 2 s after the takeover. The first live run (17 Dec 2026) showed false motion for 2091 of 3319 s; corrected, no finding with the positions of that run. The corrected check finds the FGI attack 3 s after the takeover. ⏳ Live run with it; second band live needs a second HackRF and a multi-band antenna |
 | LDPC decoding (B1C, B2a): belief propagation over GF(64) | 🧪 | about 8 dB better than the earlier flip search (simulation). Real B1C frames were already error-free before |
 | Inter-system biases (Galileo, BeiDou, B1I, GLONASS, E5a, B2a) | ✅ / 🧪 | E5a and B2a 🧪. With few satellites the EKF converges slowly (see stage 10) |
 
 ## Open
 
-* **Own L5-band signals:** a public recording (FGI-SpoofRepo) confirmed
-  E5a and B2a with real signals; own recordings and live at the antenna (⏳)
-  need a multi-band antenna (e.g. SparkFun SPK6618H, option only, no
-  hardware bought). GPS L5 in a position: the satellites flag L5 unhealthy.
+* **Own L5-band signals:** recorded and evaluated since 17 December 2026
+  (SparkFun SPK6618H at a window); live with the HackRF is still to be tested
+  (⏳). GPS L5 in a position: the satellites flag L5 unhealthy.
+* **Gaps in L5 and GLONASS recordings:** all satellites lost at once after
+  24–26 s (L5) and near the start and at about 115 s (GLONASS), although
+  hackrf_transfer reported no overrun. `gnsslab gaps` finds gaps with GPS L1
+  only and cannot check or fill these bands.
 * **GLONASS:** a position from real signals needs a fourth visible
   satellite (recording outdoors). Live in real time with 8 or more channels
   is still to be tested.
@@ -77,8 +80,7 @@ recordings work too.
   was explained by the gap.
 * **Double peaks:** two alarms in the third run (G02, G26) without any other
   sign of spoofing, not explained yet.
-* **Fixed antenna check:** repeat the FGI attack and a live run with the
-  corrected version.
+* **Fixed antenna check:** a live run with the corrected version.
 * **Other bands:** GPS L2C, Galileo E5b/E6, BeiDou B2b/B3I, GLONASS G2 –
   band plans only, processing is a future stage.
 * **Second HackRF:** two bands at the same time, e.g. L1 and L5 for

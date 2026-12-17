@@ -82,9 +82,12 @@ second receiver one by one; the live hand-over is a future step.
 
 ## Result with the real attack
 
-Measured on 14 December 2026 with the **first version** of the fixed-antenna
-check; the run with the corrected one is still to be repeated. The second band
-check is unchanged.
+**Corrected fixed-antenna check (17 December 2026):** alarm at 140.1 s, 79 m
+from the anchor – 3 s after the takeover, 1 s later than the first version –
+and to the end of the recording; nothing before. Result: *Spoofing – alarm*.
+
+The table shows the run of 14 December 2026 with the first version, together
+with the second band check, which is unchanged.
 
 ```bash
 python -I tools/convert_fgi_l1.py TGS_L1_E1.dat fgi_l1.bin 389

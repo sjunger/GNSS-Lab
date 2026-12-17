@@ -462,7 +462,7 @@ gnsslab guard spoof.bin --fs 2M"""))
       "live at 10 MS/s (in tab 6: one of the systems <i>L5 band</i>). "
       "So far tested with synthetic signals " + c("gnsslab synth FILE "
       "--l5 --e5a --b2a --locator JN58 --fs 10M") + ": the antenna used here covers only "
-      "1561–1602 MHz, real L5 signals need a multi-band antenna.</p>")
+      "1561–1602 MHz, real L5 signals need a multi-band antenna (tested with a SparkFun SPK6618H).</p>")
     a("<p><b>Search prediction.</b> Live, the receiver keeps the almanacs of all three "
       "systems in the ephemeris cache and searches only satellites above the horizon "
       "(every fourth search checks all PRNs; " + c("--no-predict") + " switches it off).</p>")

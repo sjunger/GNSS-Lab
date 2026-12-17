@@ -262,8 +262,8 @@ L5 band (70 m against 0.2 m) or the knowledge that the antenna stands still
 (3 m/s) would show it at once – stage 13 added both checks
 (`docs/stage13_motion_bands.md`): with `--stationary --second-band` both
 reported an alarm at 139.1 s, 2 s after the takeover, and the result was
-*Spoofing – alarm*. (The fixed-antenna check has been corrected since; its
-run with this recording is still to be repeated.)
+*Spoofing – alarm*. The fixed-antenna check has been corrected since; the new
+version reports the alarm at 140.1 s.
 
 Both bands lie about 7 m east of the published reference coordinates
 (L5 +7.6 m, L1 before the attack +6.5 m in a 120 s run), the atmosphere

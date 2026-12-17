@@ -15,7 +15,7 @@ file.
 | 5 | Galileo E5a: codes, CS20 symbol sync, F/NAV, E5a-only and joint L5 + E5a position | done |
 | 6 | BeiDou B2a: codes, 00010 symbol sync, B-CNAV2 (LDPC), B2a-only and joint position | done |
 | 7 | Live operation and user interface | done |
-| 8 | Real signals | open – needs a multi-band antenna |
+| 8 | Real signals | done – public recording (13 December 2026), own antenna (17 December 2026) |
 
 Only synthetic signals so far: the antenna used for development covers
 1561–1602 MHz, L5 lies 400 MHz below.
@@ -370,6 +370,32 @@ the spoofer moves the L1/E1 position of the same front-end by 70 m – see
 Side finding: `pos` took the stored clock drift of the own HackRF as the
 start value of the frequency offset; for recordings of other receivers
 `--no-stored-drift` is needed.
+
+## Own signals (17 December 2026)
+
+First own recording of the band: HackRF One with a SparkFun SPK6618H
+multi-band antenna indoors at a window, 2 m H155 cable, power from the bias
+tee, LNA 24 dB, VGA 30 dB (level −21.6 dBFS, no clipping), 120 s at 20 MS/s:
+
+```bash
+gnsslab record l5.bin --band l5 --duration 120 --lna 24 --vga 30
+gnsslab pos l5.bin --fs 20e6 --fc 1176.45e6 --system l5+e5a+b2a --skip 27000
+```
+
+| | |
+|---|---|
+| Found | GPS L5: 3 (G01, G08, G14), Galileo E5a: 4 (E18, E21, E23, E26), BeiDou B2a: 4 (C21, C24, C25, C34) |
+| C/N0 | L5 32–46, E5a 38–43, B2a 33–38 dB-Hz |
+| Tracked | all 11 over the 93 s after the gap (see below) |
+| Position | 7 satellites (3 E5a, 4 B2a), PDOP 3.2, residuals 0.8 m RMS; spread 0.6 m east, 0.4 m north, 1.2 m up |
+| Against L1 | 2 m horizontally from the positions on L1 of the same evening, about 6–8 m higher |
+| Not used | the 3 GPS L5 satellites and E18, flagged unhealthy |
+| Oscillator | +0.343 ppm, as on L1 (+0.344 ppm) |
+
+**Gap:** from the start of the file all 11 satellites are lost within 2 s,
+after 24.4–26.2 s – probably samples missing in the stream, although
+hackrf_transfer reported no overrun. `gnsslab gaps` works with GPS L1 only;
+`--skip` starts behind the gap.
 
 ## Sources
 

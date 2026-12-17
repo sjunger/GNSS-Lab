@@ -164,19 +164,20 @@ class GuardParams:
     # clock time): solutions of the next lost_quiet_s are not judged, and the
     # clock may step by up to the lost time (+ gap_clock_ms) with the next gap
     lost_quiet_s: float = 10.0
-    # stage 13: the antenna stands still (setting). After motion_settle_s from the
-    # first fix the median position of the next motion_anchor_s is the anchor;
-    # afterwards the horizontal distance from it and the horizontal speed (slope of
-    # the positions over motion_window_s) are judged. A real attack (FGI-SpoofRepo
-    # TG_SFMC) moved a fixed antenna by 70 m at 3 m/s; the position jump check
-    # (300 m) saw nothing.
+    # stage 13: the antenna stands still (setting). Judged is the filtered position:
+    # single epochs scatter too much (live run 17 December 2026: false findings in
+    # 2091 of 3319 s). The anchor is the median of motion_anchor_s of positions
+    # that agree within motion_anchor_m at PDOP ≤ motion_pdop.
     stationary: bool = False
-    motion_settle_s: float = 30.0
+    motion_settle_s: float = 30.0                   # after the first fix
     motion_anchor_s: float = 60.0
-    motion_m: Sequence[float] = (30.0, 60.0)        # suspicious, alarm
+    motion_anchor_m: float = 5.0                    # 90 % of them within this radius
+    motion_pdop: float = 5.0
+    motion_refine: float = 0.8                      # new anchor at ≤ 0.8 × its PDOP
+    motion_m: Sequence[float] = (30.0, 60.0)        # distance: suspicious, alarm
     motion_m_per_pdop: float = 15.0                 # limit grows with weak geometry
-    motion_speed: Sequence[float] = (0.5, 1.5)      # m/s
-    motion_window_s: float = 30.0
+    motion_speed: Sequence[float] = (0.5, 1.5)      # m/s, in both halves of the window
+    motion_window_s: float = 60.0
     motion_epochs: int = 3                          # this many epochs in a row
     # stage 13: positions of a second band of the same antenna (e.g. L5/E5a while
     # L1/E1 is checked). A spoofer of one band moves only that one; the horizontal
@@ -227,6 +228,13 @@ def _level(value: float, limits: Sequence[float]) -> int:
     return 2 if value >= limits[1] else 1 if value >= limits[0] else 0
 
 
+def _slope(t: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Median of all pairwise slopes of the columns of y (Theil–Sen): single
+    outliers do not count."""
+    i, j = np.triu_indices(len(t), 1)
+    return np.median((y[j] - y[i]) / (t[j] - t[i])[:, None], axis=0)
+
+
 class Guard:
     """Collects measurements of the receiver and assesses them (no signal processing
     of its own except the spectrum). Times t in seconds of signal time."""
@@ -271,7 +279,8 @@ class Guard:
         # stage 13: stationary antenna and second band
         self._first_fix: Optional[float] = None
         self._anchor: Optional[np.ndarray] = None
-        self._anchor_pts: List[np.ndarray] = []
+        self._anchor_pdop = 0.0
+        self._track: deque = deque()                # (t, ecef, pdop), filtered positions
         self._moving = 0
         self.second_name = ""
         self._second_t: List[float] = []            # GPS time of week, ascending
@@ -358,41 +367,58 @@ class Guard:
 
     # ---- stationary antenna (stage 13) ---------------------------------------
     def _motion(self, t: float, x: np.ndarray, pdop: float) -> None:
+        """Filtered position x of a fixed antenna: distance from the anchor and speed."""
         if not self.par.stationary:
             return
         from . import position as po
+        par = self.par
         if self._first_fix is None:
             self._first_fix = t
-        age = t - self._first_fix
-        if age < self.par.motion_settle_s:
+        if t - self._first_fix < par.motion_settle_s:
             return
+        self._track.append((t, x, pdop))
+        keep = par.motion_anchor_s if self._anchor is None else par.motion_window_s
+        while t - self._track[0][0] > keep:
+            self._track.popleft()
+        tt = np.array([a for a, _, _ in self._track])
+        xx = np.array([b for _, b, _ in self._track])
+        full = tt[-1] - tt[0] >= 0.9 * keep and len(tt) >= 20
+        # the anchor: the first steady minute; taken anew while all is quiet when the
+        # geometry has become clearly better (the early position is metres off)
+        q = float(np.median([c for _, _, c in self._track]))
+        if full and q <= par.motion_pdop and (self._anchor is None or (
+                self._moving == 0 and self.p["motion"].level == 0
+                and q <= par.motion_refine * self._anchor_pdop)):
+            mid = np.median(xx, axis=0)
+            la, lo, _ = po.ecef_to_lla(mid)
+            en = ((xx - mid) @ po.enu_matrix(la, lo).T)[:, :2]
+            spread = float(np.percentile(np.hypot(en[:, 0], en[:, 1]), 90))
+            if spread <= par.motion_anchor_m:
+                first = self._anchor is None
+                self._anchor, self._anchor_pdop = mid, q
+                if first:
+                    self._set(t, "motion", 0, "anchor set – the antenna stands still")
+                    return
         if self._anchor is None:
-            self._anchor_pts.append(x)
-            if age >= self.par.motion_settle_s + self.par.motion_anchor_s \
-                    and len(self._anchor_pts) >= 10:
-                self._anchor = np.median(np.array(self._anchor_pts), axis=0)
-                self._anchor_pts = []
-                self._set(t, "motion", 0, "anchor set – the antenna stands still")
             return
         la, lo, _ = po.ecef_to_lla(self._anchor)
-        m = po.enu_matrix(la, lo)
-        e = m @ (x - self._anchor)
-        d = float(np.hypot(e[0], e[1]))
-        limit = max(self.par.motion_m[0], self.par.motion_m_per_pdop * pdop)
-        alarm = max(self.par.motion_m[1], 2 * limit)
-        level = 2 if d >= alarm else 1 if d >= limit else 0
+        en = ((xx - self._anchor) @ po.enu_matrix(la, lo).T)[:, :2]
+        d = float(np.hypot(en[-1, 0], en[-1, 1]))
+        # the anchor itself is only as good as its geometry
+        limit = max(par.motion_m[0], par.motion_m_per_pdop * max(pdop, self._anchor_pdop))
+        level = _level(d, (limit, max(par.motion_m[1], 2 * limit)))
         speed = None
-        win = [(tt, xx, q) for tt, xx, _, q in self._pos if t - self.par.motion_window_s <= tt <= t]
-        if len(win) >= 10 and np.median([q for _, _, q in win]) <= 5.0:
-            tt = np.array([a for a, _, _ in win])
-            en = np.array([(m @ (xx - self._anchor))[:2] for _, xx, _ in win])
-            if np.ptp(tt) >= self.par.motion_window_s / 2:
-                k = np.polyfit(tt - t, en, 1)[0]
-                speed = float(np.hypot(k[0], k[1]))
-                level = max(level, _level(speed, self.par.motion_speed))
+        if full:
+            # A real motion shows in both halves of the window in the same direction;
+            # a step (change of the satellites) only in one.
+            late = tt > t - par.motion_window_s / 2
+            if min(late.sum(), (~late).sum()) >= 10:
+                a, b = _slope(tt[~late], en[~late]), _slope(tt[late], en[late])
+                speed = float(min(np.hypot(*a), np.hypot(*b))) if a @ b > 0 else 0.0
+                level = max(level, _level(speed, par.motion_speed))
         self._moving = self._moving + 1 if level else 0
         how = f"{d:.0f} m from the anchor" + (f", {speed:.1f} m/s" if speed is not None else "")
-        if self._moving >= self.par.motion_epochs:
+        if self._moving >= par.motion_epochs:
             self._set(t, "motion", level, how + " – the fixed antenna seems to move")
         else:
             self._set(t, "motion", 0, "still (" + how + ")")
@@ -676,9 +702,12 @@ class Guard:
         self._set(t, "peaks", st, text)
 
     # ---- solutions ---------------------------------------------------------
-    def solution(self, t: float, sol, channels=None, gps_expected: Optional[float] = None) -> None:
+    def solution(self, t: float, sol, channels=None, gps_expected: Optional[float] = None,
+                 filtered=None) -> None:
         """New position solution (position.Solution). gps_expected: GPS second of week
-        according to the computer clock for this epoch (None = cannot be checked)."""
+        according to the computer clock for this epoch (None = cannot be checked).
+        filtered: the solution of the Kalman filter for the same epoch, used for the
+        fixed antenna (None = sol); all other checks see the raw single epoch."""
         from . import position as po
         x = np.asarray(sol.ecef, float)
         self._n_sol += 1
@@ -750,7 +779,9 @@ class Guard:
             else:
                 self._set(t, "clock", 0, f"steady (drift {k[0] / 299.792458:+.3f} µs/s)")
         self._pos.append((t, x, float(sol.clock_m), pdop))
-        self._motion(t, x, pdop)
+        f = sol if filtered is None else filtered
+        self._motion(t, np.asarray(f.ecef, float),
+                     float((getattr(f, "dop", None) or {}).get("pdop", 0.0) or 0.0))
         self._cross(t, sol, x, pdop)
         # Doppler versus orbit (every 5 solutions; paused after a data gap)
         if channels and self._n_sol % 5 == 1 and t > self._quiet_until:

@@ -18,22 +18,46 @@ Setting *Fixed antenna* (tab 6), `gnsslab live --stationary`,
 `gnsslab guard --stationary`. Off by default: in a car or when walking the
 position moves by itself.
 
-* **Anchor:** 30 s after the first fix (the filter settles, weak first
-  geometry), the median of the next 60 s of positions is the anchor
-  ("anchor set – the antenna stands still").
-* **Distance:** the horizontal distance of every single-epoch position from
-  the anchor. Suspicious from 30 m, alarm from 60 m; with weak geometry the
-  limit grows to 15 m × PDOP (alarm twice that), like the jump check.
-* **Speed:** the slope of the horizontal positions over the last 30 s (at
-  least 10 positions, median PDOP ≤ 5). Suspicious from 0.5 m/s, alarm from
-  1.5 m/s. A spoofer that drags the position off slowly is noticed by its
-  speed long before the distance limit: at 1 m/s within about 20 s.
-* A finding needs 3 epochs in a row. The vertical is not judged (it
-  scatters twice as much).
+* **Position:** judged is the position of the Kalman filter, not the raw
+  single epoch the other checks use.
+* **Anchor:** from 30 s after the first fix, the first 60 s in which 90 % of
+  the positions lie within 5 m at PDOP ≤ 5 ("anchor set – the antenna stands
+  still"). With weak geometry there is no anchor and no judgement. When the
+  PDOP later falls to 0.8 × that of the anchor and all is quiet, the anchor
+  is taken anew.
+* **Distance:** horizontal distance from the anchor. Suspicious from 30 m,
+  alarm from 60 m; with weak geometry from 15 m × PDOP (alarm twice that),
+  with the larger PDOP of anchor and epoch.
+* **Speed:** the last 60 s are split into halves; the slower of the two
+  slopes counts, and only if both point the same way. Suspicious from
+  0.5 m/s, alarm from 1.5 m/s. A step of some metres, when a satellite comes
+  or goes, shows in one half only; the slope is the median of all pairs, so
+  single outliers do not count.
+* A finding needs 3 epochs in a row. The vertical is not judged.
 
-The noise of a fixed antenna stays far below: the live runs of December 2026
-scattered by 0.2–0.6 m, single epochs by a few metres; the slope over 30 s
-has a noise of about 0.06 m/s.
+### First version: false findings (corrected 17 December 2026)
+
+The first version judged the raw single epochs, took the slope over 30 s and
+set the anchor a fixed 90 s after the first fix. This page claimed that the
+noise stays far below the limits; that had only been tested with white
+synthetic noise of 3 m. The first live run (17 December 2026, 60 min,
+antenna fixed, PDOP 2.4–4.4) disproved it: **motion reported for 2091 of
+3319 s**, 61 times suspicious and 10 times alarm, mostly by apparent speeds
+of 0.5–0.8 m/s. The anchor, set at PDOP 3.6, lay 22 m off the later position.
+
+The corrected check, fed with the 3377 filtered positions of that run:
+
+| Case | Result |
+|---|---|
+| unchanged, started at 11 different times | no finding |
+| dragged off at 0.7 / 1 / 3 m/s (added to the real positions) | suspicious after 28–54 s (anchor PDOP 3.6) or 15–50 s (PDOP 2.4) |
+| dragged off at 0.3 m/s | first suspicious after about 2 min |
+| 70 m jump plus 3 m/s | suspicious after 2–6 s, alarm after 3–21 s |
+| 70 m jump alone, anchor at PDOP 3.6 | hardly seen: 92 s later, then normal again |
+
+The rules were chosen with this run. An independent recording (11 December
+2026, replayed live, anchor at PDOP 3.6) stayed quiet too, but it only offers
+65 s after the anchor.
 
 ## Second band (`cross_band`)
 
@@ -57,6 +81,10 @@ antenna. `Guard.second_band(t_gps, ecef, name)` takes the positions of the
 second receiver one by one; the live hand-over is a future step.
 
 ## Result with the real attack
+
+Measured on 14 December 2026 with the **first version** of the fixed-antenna
+check; the run with the corrected one is still to be repeated. The second band
+check is unchanged.
 
 ```bash
 python -I tools/convert_fgi_l1.py TGS_L1_E1.dat fgi_l1.bin 389
@@ -82,7 +110,7 @@ without a finding). Before the attack both checks stayed at normal.
 
 ## Limits
 
-* **Anchor time:** the anchor is taken 90 s after the first fix. A spoofer
+* **Anchor time:** the anchor is taken 90 s after the first fix at the earliest. A spoofer
   that takes over before that becomes the anchor – here it came 8 s after.
   An exact position of the antenna (radar view) as anchor would close this
   gap.
@@ -91,13 +119,16 @@ without a finding). Before the attack both checks stayed at normal.
   the fixed antenna check helps.
 * **Slow and small:** a spoofer that stays below 30 m and 0.5 m/s is not
   seen by either check.
+* **Weak geometry:** with an anchor at PDOP 3.6 the limits are 54 / 108 m; a
+  jump of 70 m can then pass the fixed antenna check.
 * **Second band live:** needs a second receiver and a multi-band antenna;
   so far only recordings.
 
 ## Tests
 
 `tests/test_guard.py`: a fixed antenna moved by 70 m and on a 3 m/s circle
-(alarm, jump check quiet); dragged off at 1 m/s (speed found within 30 s);
-noise of 3 m and of 15 m at PDOP 6 over 900 s (quiet; without the setting
-not active); a second band 6 m apart (normal) and 70 m apart (alarm); no
+(alarm, jump check quiet); dragged off at 1 m/s; raw scatter of 10 m with a
+slowly wandering filtered position and a 12 m step over 900 s (quiet); a
+single outlier of 2.7 km; no anchor at weak geometry, a better one later;
+a second band 6 m apart (normal) and 70 m apart (alarm); no
 counterpart at the same time (not judged); reading `pos --json`.

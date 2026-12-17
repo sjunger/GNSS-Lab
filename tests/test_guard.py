@@ -499,62 +499,82 @@ def _east_north(lat, lon, e, n):
     return np.linalg.inv(po.enu_matrix(lat, lon)) @ np.array([e, n, 0.0])
 
 
-def test_fixed_antenna_that_moves():
-    """FGI-SpoofRepo TG_SFMC: the spoofer moved a fixed antenna by 70 m and on a
-    circle at 3 m/s; the jump check (300 m) saw nothing."""
+def _wander(rng, n, sigma=2.0, tau=60.0):
+    """Horizontal error of a filtered position: slow (correlated), not white."""
+    a = math.exp(-1 / tau)
+    e = np.zeros((n, 2))
+    for k in range(1, n):
+        e[k] = a * e[k - 1] + sigma * math.sqrt(1 - a * a) * rng.normal(size=2)
+    return e
+
+
+def _fixed(move, n, seed=5, sigma=1.0, pdop=1.5, raw=10.0, stationary=True):
+    """Guard fed with n s of a fixed antenna; move(t) = (east, north) of the
+    spoofer. The raw single epochs scatter by `raw` metres. Returns the guard and
+    the first time with a finding."""
     lat, lon, here = _here()
-    rng = np.random.default_rng(5)
-    g = gd.Guard(2e6, gd.GuardParams(stationary=True))
-    for t in range(0, 120):
-        g.solution(float(t), _S(here + rng.normal(0, 3, 3), 1000.0 + 105.0 * t, T_START + t,
-                                pdop=1.5))
-        assert g.p["motion"].level == 0, (t, g.p["motion"].text)
-    assert g.p["motion"].active and g.p["motion"].text.startswith("still (")
-    for t in range(120, 180):                       # 70 m away, then around in circles
+    rng = np.random.default_rng(seed)
+    w = _wander(rng, n, sigma)
+    g = gd.Guard(2e6, gd.GuardParams(stationary=stationary))
+    first = None
+    for t in range(n):
+        e, m = np.array(move(t), float) + w[t]
+        x = here + _east_north(lat, lon, e, m)
+        q = pdop(t) if callable(pdop) else pdop
+        g.solution(float(t), _S(x + rng.normal(0, raw, 3), 1000.0 + 105.0 * t, T_START + t,
+                                pdop=q),
+                   filtered=_S(x, 1000.0 + 105.0 * t, T_START + t, pdop=q))
+        if first is None and g.p["motion"].level:
+            first = t
+    return g, first
+
+
+def test_fixed_antenna_that_moves():
+    """Like FGI-SpoofRepo TG_SFMC: 70 m away and on a circle at 3 m/s; the jump
+    check (300 m) sees nothing."""
+    def circle(t):
         a = 2 * math.pi * (t - 120) / 145.0
-        x = here + _east_north(lat, lon, 70 * math.cos(a), 70 * math.sin(a))
-        g.solution(float(t), _S(x + rng.normal(0, 3, 3), 1000.0 + 105.0 * t, T_START + t,
-                                pdop=1.5))
+        return (70 * math.cos(a), 70 * math.sin(a)) if t >= 120 else (0, 0)
+    g, first = _fixed(circle, 180, raw=3.0)
+    assert 120 <= first <= 125
     assert g.p["motion"].level == 2 and "seems to move" in g.p["motion"].text
     assert g.p["jump"].level == 0                   # the old check stays quiet
     assert g.traffic_light()["spoofing"] == 2
 
 
 def test_fixed_antenna_walking_away_slowly():
-    """A spoofer that drags the position off at 1 m/s: the speed is noticed long
-    before the distance limit of 30 m."""
-    lat, lon, here = _here()
-    rng = np.random.default_rng(6)
-    g = gd.Guard(2e6, gd.GuardParams(stationary=True))
-    for t in range(0, 100):
-        g.solution(float(t), _S(here + rng.normal(0, 3, 3), 1000.0 + 105.0 * t, T_START + t,
-                                pdop=1.5))
-    first = None
-    for t in range(100, 160):
-        x = here + _east_north(lat, lon, 1.0 * (t - 100), 0.0)
-        g.solution(float(t), _S(x + rng.normal(0, 3, 3), 1000.0 + 105.0 * t, T_START + t,
-                                pdop=1.5))
-        if first is None and g.p["motion"].level:
-            first = t - 100
-    assert first is not None and first < 30, first
-    assert "m/s" in g.p["motion"].max_text
+    """Dragged off at 1 m/s: found by speed or distance within a minute."""
+    g, first = _fixed(lambda t: (max(0, t - 150), 0.0), 300)
+    assert first is not None and 150 < first < 210, first
+    assert g.p["motion"].max_level == 2
 
 
-def test_fixed_antenna_noise_and_weak_geometry_stay_quiet():
-    """Scatter of a real fix: 3 m with good, 15 m with weak geometry – no finding.
-    Without the setting the check is not active."""
+def test_fixed_antenna_real_scatter_stays_quiet():
+    """Live run 17 December 2026: raw single epochs scatter by 10 m and more, and
+    the filtered position steps by metres when a satellite comes or goes. The first
+    version of the check reported motion for 2091 of 3319 s."""
+    for seed in range(4):
+        g, first = _fixed(lambda t: (12.0 if t >= 400 else 0.0, 0.0), 900, seed=seed,
+                          sigma=2.0, pdop=3.0)
+        assert g.p["motion"].active and first is None, (seed, first, g.p["motion"].max_text)
+    off, _ = _fixed(lambda t: (0, 0), 200, stationary=False)
+    assert not off.p["motion"].active
+
+
+def test_fixed_antenna_single_outlier_is_no_motion():
+    g, first = _fixed(lambda t: (2700.0 if t == 300 else 0.0, 0.0), 420)
+    assert first is None, g.p["motion"].max_text
+
+
+def test_fixed_antenna_anchor_waits_and_improves():
+    """No anchor at weak geometry; a better one replaces it when the PDOP falls."""
+    g, _ = _fixed(lambda t: (0, 0), 200, pdop=8.0)
+    assert g._anchor is None and not g.p["motion"].active
+    g, first = _fixed(lambda t: (0.0 if t < 250 else 15.0, 0.0), 500,
+                      pdop=lambda t: 4.0 if t < 250 else 2.0)
+    assert first is None and g._anchor_pdop == 2.0
     lat, lon, here = _here()
-    rng = np.random.default_rng(7)
-    g = gd.Guard(2e6, gd.GuardParams(stationary=True))
-    off = gd.Guard(2e6)
-    for t in range(0, 900):
-        weak = 300 <= t < 500
-        x = here + rng.normal(0, 15 if weak else 3, 3)
-        for guard in (g, off):
-            guard.solution(float(t), _S(x, 1000.0 + 105.0 * t, T_START + t,
-                                        pdop=6.0 if weak else 1.5))
-        assert g.p["motion"].level == 0, (t, g.p["motion"].text)
-    assert g.p["motion"].max_level == 0 and not off.p["motion"].active
+    assert abs((po.enu_matrix(lat, lon) @ (g._anchor - here))[0] - 15.0) < 5.0
 
 
 def test_second_band_disagrees():

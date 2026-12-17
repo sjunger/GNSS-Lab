@@ -2338,7 +2338,8 @@ class LiveReceiver:
                 expected = (gps_seconds(self.source.reference_time) + s / self.fs) % nv.WEEK_S
             # the guard looks at the raw single-epoch solution: a filter would hide jumps
             if snapshot is not None:
-                self.guard.solution(self.ring.end / self.fs, snapshot, chans, expected)
+                self.guard.solution(self.ring.end / self.fs, snapshot, chans, expected,
+                                    filtered=sol)
         if self.first_fix_s is None:
             self.first_fix_s = s / self.fs
             la, lo, h = sol.lla

@@ -2397,8 +2397,8 @@ class LiveTab(QtWidgets.QWidget):
         self.fixed_on = QtWidgets.QCheckBox("Fixed antenna")
         self.fixed_on.setChecked(settings.value("live/stationary", "false") in ("true", True))
         self.fixed_on.setToolTip(
-            "stage 13: the antenna stands still. After the first minute the guard takes the "
-            "mean position as anchor and reports when the position moves away from it "
+            "stage 13: the antenna stands still. Once the position has been steady for a "
+            "minute the guard takes it as anchor and reports when the position moves away from it "
             "(30 m suspicious, 60 m alarm, more with weak geometry) or drifts at walking "
             "speed (0.5 / 1.5 m/s). A real spoofing attack moved a fixed antenna by 70 m at "
             "3 m/s without any other position finding. Leave it off in a car or when walking.")

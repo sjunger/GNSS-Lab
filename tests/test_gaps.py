@@ -3,16 +3,16 @@
 import numpy as np
 import pytest
 
-from gnsslab import gaps, signalgen as sg
+from gnsslab import gaps, glonass, signalgen as sg
 from gnsslab.iq import read_iq, write_iq
 from gnsslab.wideband import GapFiller
 
 
-def _recording(path, cut_s, missing, dur=14.0):
-    sz = sg.random_scenario(6, cn0_range=(40, 46), seed=3)
-    n = int(dur * 4e6)
+def _recording(path, cut_s, missing, dur=14.0, sz=None):
+    sz = sz or sg.random_scenario(6, cn0_range=(40, 46), seed=3)
+    n = int(dur * sz.fs)
     gen = sg.Generator(sz, n)
-    cut = int(cut_s * 4e6)
+    cut = int(cut_s * sz.fs)
     pos = 0
     while pos < n:
         m = min(1 << 20, n - pos)
@@ -54,3 +54,49 @@ def test_gap_filler(tmp_path):
     assert np.allclose(y[:40], read_iq(p, "int8", 0, 40))
     assert np.allclose(y[47:], read_iq(p, "int8", 40, 60))
     assert np.allclose(f.read(45, 10), y[45:55])
+
+
+def _band(band):
+    """Four satellites of a band of its own, weak and strong, at 10 MS/s."""
+    if band == "l5":
+        sats = [("l5", 1, 1500.0, 42), ("e5a", 21, -2100.0, 40), ("e5a", 26, 900.0, 43),
+                ("b2a", 25, -700.0, 41)]
+        fc = 1176.45e6
+    else:
+        sats = [("glonass", 5, 2600.0, 40), ("glonass", 7, -800.0, 44),
+                ("glonass", 8, -3400.0, 44), ("glonass", 12, 400.0, 42)]
+        fc = glonass.F_CENTER
+    return sg.Scenario(fs=10e6, ppm=0.3, seed=4, fc=fc, sats=[
+        sg.SatSignal(prn=p, system=s, doppler=d, cn0=c, seed=i,
+                     code_phase=(2300.3 if band == "l5" else 110.3) * (i + 1))
+        for i, (s, p, d, c) in enumerate(sats)])
+
+
+@pytest.mark.parametrize("band, missing", [("l5", 90392), ("glonass", 58336)])
+def test_gap_in_the_bands_of_their_own(tmp_path, band, missing):
+    """The gaps of 17 December 2026: 9 ms on L5, 5.8 ms on GLONASS – more than
+    one code period, so the whole ms come from the secondary codes or the meander."""
+    p = str(tmp_path / "b.bin")
+    sz = _band(band)
+    cut = _recording(p, 2.6, missing, dur=5.2, sz=sz)
+    r = gaps.find_gaps(p, fs=sz.fs, band=band, fc=sz.fc)
+    assert len(r.prns) == 4 and len(r.gaps) == 1, (r.prns, r.gaps, r.notes)
+    g = r.gaps[0]
+    assert abs(g.sample - cut) <= 20000                       # within 2 ms
+    assert g.missing == pytest.approx(missing, abs=4.0)
+    assert g.whole_ms == missing // 10000 and g.bit_votes >= 2
+
+
+def test_band_from_the_centre_frequency():
+    assert gaps.band_of(1176.45e6) == "l5"
+    assert gaps.band_of(1601.71875e6) == "glonass"
+    assert gaps.band_of(1575.42e6) == gaps.band_of(None) == "gps"
+    with pytest.raises(ValueError):
+        gaps.find_gaps(__file__, band="l2")
+
+
+def test_too_few_satellites_is_not_no_gap(tmp_path):
+    p = str(tmp_path / "e.bin")
+    _recording(p, 100.0, 0, dur=0.8, sz=sg.Scenario(seed=1))
+    r = gaps.find_gaps(p)
+    assert r.probes == 0 and "no gap search" in r.notes[0]

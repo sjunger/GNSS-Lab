@@ -20,6 +20,13 @@ The size is only known modulo one C/A code period (1 ms = 4000 samples at
 20 MS/s, so this is no limit in practice; the recording's NAME.rec.json
 contains the overruns hackrf_transfer reported (gnsslab record) for comparison.
 
+Besides GPS L1 the bands of their own are supported (find_gaps(band=…)):
+
+* "l5" – the pilots of GPS L5, Galileo E5a and BeiDou B2a. Their secondary
+  codes (NH20, CS100, Weil 100) give the whole ms modulo 20 and 100;
+* "glonass" – the channels of the G1 band, each at its carrier offset. The sign
+  changes of the meander give the whole ms modulo 20.
+
 wideband.split(..., gaps=...) inserts zeros at the found places, which restores
 the continuous time axis.
 """
@@ -32,6 +39,7 @@ from typing import Callable, List, Optional
 import numpy as np
 
 from .cacode import sampled_code
+from .constants import F_CHIP
 from .iq import read_iq, sample_count
 
 
@@ -67,15 +75,75 @@ class GapReport:
                 "notes": self.notes}
 
 
+@dataclass
+class _Sig:
+    """One satellite signal with a 1 ms code as the gap search uses it."""
+    key: int                                   # satellite id (position.sat_id)
+    doppler: float
+    code: Callable                             # (fs, n) → code samples of 1 ms
+    secondary: Optional[np.ndarray] = None     # pilot: ±1 per ms; None = edges every 20 ms
+    offset: float = 0.0                        # carrier offset in the band [Hz]
+    cn0: float = 0.0
+
+
+BANDS = {"gps": ("gps",), "l5": ("l5", "e5a", "b2a"), "glonass": ("glonass",)}
+
+
+def band_of(fc: Optional[float]) -> str:
+    """Band of the gap search for a centre frequency ("gps" if unknown)."""
+    from . import glonass, l5
+    if fc and abs(fc - l5.F_L5) < 10e6:
+        return "l5"
+    if fc and abs(fc - glonass.F_CENTER) < 5e6:
+        return "glonass"
+    return "gps"
+
+
+def _signals(path: str, fmt: str, fs: float, band: str, skip_ms: float, fc: Optional[float],
+             report) -> List[_Sig]:
+    """Search for the satellites of the band at skip_ms."""
+    from . import b2a, e5a, glonass, l5
+    from .acquisition import AcqParams, staged_search
+    from .position import sat_id
+    out = []
+    for system in BANDS[band]:
+        par = {"gps": AcqParams, "l5": l5.acq_params, "e5a": e5a.acq_params,
+               "b2a": b2a.acq_params, "glonass": glonass.acq_params}[system](fs=fs)
+        res, _ = staged_search(path, fmt, par, skip_ms=skip_ms, report=report)
+        for k in res.found():
+            q, sec, off = k.prn, None, 0.0
+            if system == "l5":
+                code = lambda fs, n, q=q: l5.sampled_code(q, fs, n, comp="Q")
+                sec = l5.NH20_SIGN
+            elif system == "e5a":
+                code = lambda fs, n, q=q: e5a.sampled_code(q, fs, n, comp="Q")
+                sec = e5a.secondary_q(q)
+            elif system == "b2a":
+                code = lambda fs, n, q=q: b2a.sampled_code(q, fs, n, comp="pilot")
+                sec = b2a.secondary_pilot(q)
+            elif system == "glonass":
+                code = lambda fs, n: glonass.sampled_code(fs, n)
+                off = glonass.offset(q, fc or glonass.F_CENTER)
+            else:
+                code = lambda fs, n, q=q: sampled_code(q, fs, n)
+            out.append(_Sig(sat_id(system, q), k.doppler, code, sec, off, k.cn0_dbhz))
+    return out
+
+
 class _Probe:
     """Code phase of a few satellites in a short stretch of the file."""
 
-    def __init__(self, path, fmt, fs, prns, dopplers):
+    def __init__(self, path, fmt, fs, sigs: List[_Sig], chip_rate: float = F_CHIP):
         self.path, self.fmt, self.fs = path, fmt, fs
         self.n = int(round(fs * 1e-3))
-        self.prns = list(prns)
-        self.dop = dict(dopplers)
-        self.codes = {p: np.conj(np.fft.fft(sampled_code(p, fs, self.n))) for p in prns}
+        self.prns = [g.key for g in sigs]
+        self.dop = {g.key: g.doppler + g.offset for g in sigs}
+        self.secondary = {g.key: g.secondary for g in sigs}
+        self.codes = {g.key: np.conj(np.fft.fft(g.code(fs, self.n))) for g in sigs}
+        # distance of the points for the peak interpolation: wide peaks (GLONASS at
+        # 10 MS/s: 20 samples per chip) need more than the neighbouring samples
+        self.d = max(1, int(fs / chip_rate / 8))
+        self.align = {g.key: 0 for g in sigs}         # last code phase of the pilots
 
     def rows(self, start: int, ms: int) -> Optional[np.ndarray]:
         x = read_iq(self.path, self.fmt, start, ms * self.n, remove_dc=True)
@@ -95,16 +163,31 @@ class _Probe:
         x = self.rows(start, ms)
         if x is None:
             return {}
+        pilots = any(s is not None for s in self.secondary.values())
+        long = self.rows(start, ms + 1) if pilots else None
         out = {}
         for p in self.prns:
-            c = self.corr(x, start, p)
-            pw = np.sum(np.abs(c) ** 2, axis=0)
-            k = int(np.argmax(pw))
-            ym, y0, yp = pw[k - 1], pw[k], pw[(k + 1) % self.n]
+            a = 0
+            if self.secondary[p] is None or long is None:
+                c = self.corr(x, start, p)
+                pw = np.sum(np.abs(c) ** 2, axis=0)
+                k = int(np.argmax(pw))
+            else:
+                # The secondary code changes the sign in about every second period: rows
+                # must hold whole periods, else the two halves cancel each other.
+                for _ in range(2):
+                    a = self.align[p]
+                    c = self.corr(long[a:a + ms * self.n], start + a, p)
+                    pw = np.sum(np.abs(c) ** 2, axis=0)
+                    k = int(np.argmax(pw))
+                    if abs(_wrap(k, self.n)) < self.n / 50:
+                        break
+                    self.align[p] = int(a + k) % self.n
+            ym, y0, yp = pw[k - self.d], pw[k], pw[(k + self.d) % self.n]
             den = ym - 2 * y0 + yp
-            frac = 0.5 * (ym - yp) / den if den < 0 else 0.0
+            frac = 0.5 * self.d * (ym - yp) / den if den < 0 else 0.0
             snr = float(y0 / (np.median(pw) + 1e-30))
-            out[p] = ((k + frac) % self.n, snr)
+            out[p] = ((a + k + frac) % self.n, snr)
             if follow and ms >= 4 and snr > 6:
                 # Doppler from the rotation between ms rows (squared: data bits)
                 z = c[:, k]
@@ -113,15 +196,29 @@ class _Probe:
         return out
 
     def power_at(self, start: int, ms: int, lags: dict) -> np.ndarray:
-        """Summed power over the satellites per ms row at the given lags {prn: [lag…]}."""
-        x = self.rows(start, ms)
+        """Summed power over the satellites per ms row at the given lags
+        {prn: [(lag at start, drift in samples per sample), …]}. The lag follows
+        the drift: on L5 the code moves by several chips in a quarter of a second."""
+        x = self.rows(start, ms + 1)
         if x is None:
             return np.zeros((0, 2))
+        rows = np.arange(ms)
         acc = None
         for p, ls in lags.items():
-            c = self.corr(x, start, p)
-            v = np.stack([np.abs(c[:, int(round(l)) % self.n]) ** 2 for l in ls], axis=1)
-            v /= np.median(np.abs(c) ** 2) + 1e-30
+            v = []
+            c = None
+            for l0, rate in ls:
+                l = l0 + rate * self.n * rows
+                a = 0
+                if self.secondary[p] is not None:    # whole periods, see measure()
+                    a = int(round(l[ms // 2])) % self.n
+                    c = None
+                if c is None:
+                    c = self.corr(x[a:a + ms * self.n], start + a, p)
+                    noise = np.median(np.abs(c) ** 2) + 1e-30
+                col = np.round(l - a).astype(int) % self.n
+                v.append(np.abs(c[rows, col]) ** 2 / noise)
+            v = np.stack(v, axis=1)
             acc = v if acc is None else acc + v
         return acc
 
@@ -131,23 +228,30 @@ def _wrap(d: float, n: int) -> float:
 
 
 def find_gaps(path: str, fmt: str = "int8", fs: float = 4e6, probe_s: float = 0.25,
-              probe_ms: int = 20, max_sats: int = 6, min_sats: int = 3, min_snr: float = 6.0,
-              tolerance: float = 1.5, start_s: float = 0.1,
-              duration_s: Optional[float] = None,
+              probe_ms: int = 20, max_sats: int = 6, min_sats: int = 3, min_snr: Optional[float] = None,
+              tolerance: Optional[float] = None, start_s: float = 0.1,
+              duration_s: Optional[float] = None, band: str = "gps",
+              fc: Optional[float] = None,
               progress: Optional[Callable[[float], None]] = None,
               report=lambda s: None) -> GapReport:
-    """Searches a GPS L1 recording for dropped samples (see module text)."""
-    from .acquisition import AcqParams, staged_search
+    """Searches a recording for dropped samples (see module text). band: "gps"
+    (GPS L1), "l5" or "glonass"; fc: centre frequency, for the GLONASS channels."""
     total = sample_count(path, fmt)
     end = total if duration_s is None else min(total, int((start_s + duration_s) * fs))
-    res, _ = staged_search(path, fmt, AcqParams(fs=fs), skip_ms=start_s * 1000,
-                           report=report)
-    found = sorted(res.found(), key=lambda k: -k.cn0_dbhz)[:max_sats]
+    if band not in BANDS:
+        raise ValueError(f"unknown band {band!r} (gps, l5, glonass)")
+    chip = {"gps": F_CHIP, "l5": 10.23e6, "glonass": 0.511e6}[band]
+    if tolerance is None:                        # jumps agree within 3/8 chip, ≥ 1.5 samples
+        tolerance = max(1.5, 0.375 * fs / chip)
+    if min_snr is None:                          # peak / median; noise alone stays below 3
+        min_snr = 6.0 if band == "gps" else 3.5
+    found = sorted(_signals(path, fmt, fs, band, start_s * 1000, fc, report),
+                   key=lambda k: -k.cn0)[:max_sats]
     notes: List[str] = []
     if len(found) < min_sats:
-        return GapReport(fs, [], [k.prn for k in found], 0, (end / fs),
-                         [f"only {len(found)} GPS satellite(s) found – no gap search"])
-    pr = _Probe(path, fmt, fs, [k.prn for k in found], {k.prn: k.doppler for k in found})
+        return GapReport(fs, [], [k.key for k in found], 0, (end / fs),
+                         [f"only {len(found)} satellite(s) found – no gap search"])
+    pr = _Probe(path, fmt, fs, found, chip)
     n = pr.n
     step = int(round(probe_s * fs))
     pos = int(round(start_s * fs))
@@ -196,7 +300,7 @@ def find_gaps(path: str, fmt: str = "int8", fs: float = 4e6, probe_s: float = 0.
                     gaps.append(gap)
                     report(f"  gap at {g / fs:8.3f} s: {gap.missing:8.1f} samples missing "
                            f"({gap.missing / fs * 1e3:.3f} ms, {int(agree.sum())} satellites"
-                           + (f", whole ms from the data bits of {votes}" if votes else
+                           + (f", whole ms from the bit or secondary-code edges of {votes}" if votes else
                               ", whole ms unknown – assumed 0") + ")")
                     # continue the history with the jump removed
                     for p in hist:
@@ -236,8 +340,7 @@ def _locate(pr: _Probe, hist: dict, a: int, b: int, jump: float, n: int,
         return None
     start = max(0, a - 10 * n)
     ms = int(round((b - start) / n)) + 40
-    mid = start + ms * n / 2
-    sel = {p: [c2 + rate * (mid - s2), c2 + rate * (mid - s2) + jump]
+    sel = {p: [(c2 + rate * (start - s2), rate), (c2 + rate * (start - s2) + jump, rate)]
            for p, (s2, c2, rate) in lags.items()}
     v = pr.power_at(start, ms, sel)
     if len(v) < 2 * min_rows:
@@ -289,27 +392,59 @@ def _bit_edge(pr: _Probe, prn: int, start: int, ms: int, n: int,
     return float((ref + m * n) % (20 * n))
 
 
+def _secondary_start(pr: _Probe, prn: int, start: int, ms: int, n: int) -> Optional[float]:
+    """Start of the secondary code of a pilot in file samples (modulo its length),
+    from the sign changes between 1-ms correlations."""
+    sec = pr.secondary[prn]
+    x = pr.rows(start, 20)
+    if x is None:
+        return None
+    k0 = int(np.argmax(np.sum(np.abs(pr.corr(x, start, prn)) ** 2, axis=0)))
+    first = start + k0
+    x = pr.rows(first, ms)
+    if x is None:
+        return None
+    c = pr.corr(x, first, prn)
+    z = np.empty(ms, complex)
+    for i0 in range(0, ms, 100):                     # follows the code drift
+        blk = c[i0:i0 + 100]
+        z[i0:i0 + 100] = blk[:, int(np.argmax(np.sum(np.abs(blk) ** 2, axis=0)))]
+    d = np.real(z[1:] * np.conj(z[:-1]))
+    L = len(sec)
+    fold = np.bincount(np.arange(len(d)) % L, weights=d, minlength=L)
+    want = sec * np.roll(sec, -1)                    # change from chip i to chip i + 1
+    score = np.array([np.dot(np.roll(want, k), fold) for k in range(L)])
+    k = int(np.argmax(score))                        # chip 0 in row k
+    rest = np.delete(score, k)
+    if score[k] < 1.3 * max(rest.max(), 0.0) or score[k] <= 0:
+        return None
+    return float((first + k * n) % (L * n))
+
+
 def _whole_periods(pr: _Probe, hist: dict, g: int, frac: float, n: int,
                    span_ms: int = 2000) -> tuple:
     """Number of whole code periods in the gap from the bit edges before and after it:
     the edges move earlier by the missing samples. Returns (whole, votes)."""
-    votes = []
+    votes = []                                   # (whole periods, modulo)
+    span_ms = min(span_ms, int(g // n) - 30)     # a gap near the start: what there is
+    if span_ms < 200:
+        return 0, 0
     for p, h in hist.items():
         if not h:
             continue
-        before = g - (span_ms + 20) * n
-        if before < 0:
-            continue
-        e1 = _bit_edge(pr, p, before, span_ms, n)           # before the gap
-        e2 = _bit_edge(pr, p, g + 20 * n, span_ms, n)       # after it
+        sec = pr.secondary[p]
+        edge, mod = (_bit_edge, 20) if sec is None else (_secondary_start, len(sec))
+        e1 = edge(pr, p, g - (span_ms + 20) * n, span_ms, n)          # before the gap
+        e2 = edge(pr, p, g + 20 * n, span_ms, n)                      # after it
         if e1 is None or e2 is None:
             continue
-        diff = (e1 - e2) % (20 * n)
-        votes.append(int(round((diff - frac) / n)) % 20)
+        diff = (e1 - e2) % (mod * n)
+        votes.append((int(round((diff - frac) / n)) % mod, mod))
     if not votes:
         return 0, 0
-    vals, cnt = np.unique(votes, return_counts=True)
+    # the smallest number that most satellites agree on
+    cnt = [sum(w % m == v for v, m in votes) for w in range(max(m for _, m in votes))]
     k = int(np.argmax(cnt))
     if cnt[k] < max(1, (len(votes) + 1) // 2):
         return 0, 0
-    return int(vals[k]), int(cnt[k])
+    return k, int(cnt[k])

@@ -393,9 +393,33 @@ gnsslab pos l5.bin --fs 20e6 --fc 1176.45e6 --system l5+e5a+b2a --skip 27000
 | Oscillator | +0.343 ppm, as on L1 (+0.344 ppm) |
 
 **Gap:** from the start of the file all 11 satellites are lost within 2 s,
-after 24.4–26.2 s – probably samples missing in the stream, although
-hackrf_transfer reported no overrun. `gnsslab gaps` works with GPS L1 only;
-`--skip` starts behind the gap.
+after 24.4–26.2 s, although hackrf_transfer reported no overrun.
+`gnsslab gaps` finds 9.039 ms (180 784 samples) missing at 22.49 s; six
+satellites agree on the size, and six on the 9 whole ms. In the copy with
+zeros in their place (`--repair`) all 11 satellites track over the full
+120 s and give 120 positions (residuals 0.8 m RMS). The receiver clock runs
+on smoothly across the filled place (1.9 m from the line fitted after it);
+one wrong millisecond would show as 300 km.
+
+### Gap search on the L5 band
+
+`gnsslab gaps FILE` takes the band from the centre frequency in
+`NAME.rec.json` (or `--band l5`). It uses the pilots: Q5 of GPS L5, E5a-Q
+and the B2a pilot. Their secondary codes (NH20, CS100, the 100-chip Weil
+code of B2a) give the whole ms of a gap modulo 20 or 100, more than the
+data bits of L1 (modulo 20). Two things differ from L1:
+
+* the secondary code flips the sign in about every second code period, so
+  each 1-ms row of the correlation must hold one whole period – the rows
+  start at the satellite's code phase, otherwise the two halves cancel;
+* at 10.23 Mcps the code moves fast: at 2.3 kHz Doppler by about 20 chips
+  per second. Narrowing the gap down to 1 ms follows this drift row by row.
+
+| Check | Result |
+|---|---|
+| synthetic, 10 MS/s, L5 + 2 × E5a + B2a at 40–43 dB-Hz, 9.04 ms missing | found within 1 ms, size exact to 4 samples, 9 whole ms from the secondary codes |
+| real recording of 17 Dec 2026 (20 MS/s, 120 s) | one gap at 22.49 s, 9.039 ms; about 4 min of computing |
+| the filled copy searched again | no gap |
 
 ## Sources
 

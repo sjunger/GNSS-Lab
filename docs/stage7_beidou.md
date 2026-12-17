@@ -550,7 +550,8 @@ in a 4-MS/s L1 file:
 gaps, it splits again and inserts zeros where samples were missing (positions
 and counts in input samples, `gaps_filled` in NAME_split.json); the mixer
 phase and every satellite's timing then run on without a jump. A last search
-checks the result. `gnsslab gaps FILE` does the same for any L1 recording
+checks the result. `gnsslab gaps FILE` does the same for any L1 recording (and, since
+December 2026, for L5-band and GLONASS recordings – see stages 9 and 10)
 (`--repair OUT` writes a copy with the zeros). `gnsslab record` now keeps the
 overruns that hackrf_transfer reports (time and longest one) in
 NAME.rec.json and warns at the end.

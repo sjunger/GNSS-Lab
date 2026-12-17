@@ -287,7 +287,7 @@ gnsslab/
   spaceweather.py  stage 8: space weather files (NOAA SWPC, GFZ), scales, conditions
   ionomon.py       stage 8: S4, ΔTEC/ROTI from code minus carrier, B1C/B1I carrier pair
   nequick.py       Galileo ionosphere model NeQuick G (port of the EU JRC reference, EUPL v1.2)
-  gaps.py          dropped samples (hackrf_transfer overruns): find, size, fill
+  gaps.py          dropped samples (hackrf_transfer overruns) on L1, L5 band, GLONASS: find, size, fill
   osnma.py         stage 6B: OSNMA – TESLA keys, tags, DSM-KROOT/PKR, ECDSA P-256
   sbas.py          stage 6D: EGNOS/SBAS – tracking (2 ms symbols), Viterbi, messages, corrections
   plots.py         plots for the command line (matplotlib)

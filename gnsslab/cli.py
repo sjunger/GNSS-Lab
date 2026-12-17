@@ -2390,18 +2390,22 @@ def cmd_gaps(args):
     from . import gaps as gp
     from .iq import write_iq
     _check_file(args.file)
-    print(f"Searching {args.file} for dropped samples …")
-    rep = gp.find_gaps(args.file, args.format, args.fs, report=print)
+    meta = _rec_meta(args.file)
+    fc = meta.get("fc", args.fc)
+    band = args.band or gp.band_of(fc)
+    print(f"Searching {args.file} for dropped samples ("
+          + {"gps": "GPS L1", "l5": "L5 band", "glonass": "GLONASS"}[band] + ") …")
+    rep = gp.find_gaps(args.file, args.format, args.fs, report=print, band=band, fc=fc)
     for h in rep.notes:
         print("  note: " + h)
-    meta = _rec_meta(args.file)
     if meta.get("overruns"):
         print(f"  hackrf_transfer reported {sum(o['count'] for o in meta['overruns'])} "
               f"overrun(s) at " + ", ".join(f"{o['t_s']:.0f} s" for o in meta["overruns"]))
-    print(f"  satellites used: " + ", ".join(f"G{p:02d}" for p in rep.prns)
+    from .position import sat_label
+    print("  satellites used: " + ", ".join(sat_label(p) for p in rep.prns)
           + f"; {rep.probes} probes over {rep.duration_s:.0f} s")
     if not rep.gaps:
-        print("  no gaps found")
+        print("  no gaps found" if rep.probes else "  not checked")
     else:
         edges = [0.0] + [g.time_s for g in rep.gaps] + [rep.duration_s]
         longest = max(range(len(edges) - 1), key=lambda i: edges[i + 1] - edges[i])
@@ -2847,6 +2851,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("gaps", help="find dropped samples (hackrf_transfer overruns), fill them")
     _common_input(p)
+    p.add_argument("--band", choices=("gps", "l5", "glonass"), default=None,
+                   help="signals to use: gps (L1), l5 (GPS L5, E5a, B2a) or glonass "
+                        "(default: from the centre frequency of the recording)")
     p.add_argument("--repair", metavar="OUT", help="write a copy with zeros in the gaps")
     p.add_argument("--overwrite", action="store_true", help="overwrite OUT")
     p.add_argument("--json", metavar="FILE", help="save the result as JSON")

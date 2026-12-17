@@ -59,6 +59,7 @@ recordings work too.
 | Aircraft as GNSS observers (online ADS-B, stage 11) | ✅ / 🧪 | query and assessment with real data of a test area (jamming suspicious); levels, spoofing patterns and the live hand-over with invented answers. Live with the HackRF at the antenna ⏳ |
 | Satellite status, signal and operators (stage 12) | ✅ | both operator pages of 13 Dec 2026 read (NAVCEN 32 GPS, GSC 32 Galileo; E14 agrees with its signal); comparison, guard check and live hand-over with test pages. Live at the antenna with `--satstatus-online` on 17 Dec 2026: pages read, no disagreement |
 | Fixed antenna and second band (stage 13) | ✅ / 🧪 | real FGI attack (TG_SFMC): both alarm 2 s after the takeover. The first live run (17 Dec 2026) showed false motion for 2091 of 3319 s; corrected, no finding with the positions of that run. The corrected check finds the FGI attack 3 s after the takeover. ⏳ Live run with it; second band live needs a second HackRF and a multi-band antenna |
+| Gap search and repair (`gnsslab gaps`) | ✅ / 🧪 | GPS L1 (wideband recordings), L5 band (L5, E5a, B2a pilots) and GLONASS 🧪: the real gaps of 17 Dec 2026 found, filled copies track from start to end |
 | LDPC decoding (B1C, B2a): belief propagation over GF(64) | 🧪 | about 8 dB better than the earlier flip search (simulation). Real B1C frames were already error-free before |
 | Inter-system biases (Galileo, BeiDou, B1I, GLONASS, E5a, B2a) | ✅ / 🧪 | E5a and B2a 🧪. With few satellites the EKF converges slowly (see stage 10) |
 
@@ -67,10 +68,14 @@ recordings work too.
 * **Own L5-band signals:** recorded and evaluated since 17 December 2026
   (SparkFun SPK6618H at a window); live with the HackRF is still to be tested
   (⏳). GPS L5 in a position: the satellites flag L5 unhealthy.
-* **Gaps in L5 and GLONASS recordings:** all satellites lost at once after
-  24–26 s (L5) and near the start and at about 115 s (GLONASS), although
-  hackrf_transfer reported no overrun. `gnsslab gaps` finds gaps with GPS L1
-  only and cannot check or fill these bands.
+* **Gaps without an overrun report:** hackrf_transfer reported none, yet the
+  L5 recording of 17 December 2026 lacks 9.04 ms and the GLONASS recording
+  1.07 and 5.83 ms (`gnsslab gaps` finds and fills them). Why the stream
+  loses samples without a report is open; it is worth a check after every
+  recording.
+* **Gap search in more bands:** on L1 only GPS takes part (Galileo E1 and
+  BeiDou B1C would help when few GPS satellites are visible); new bands
+  (L2C, E5b/B2b, G2, B3I, E6) get it with their stage.
 * **GLONASS:** a position from real signals needs a fourth visible
   satellite (recording outdoors). Live in real time with 8 or more channels
   is still to be tested.

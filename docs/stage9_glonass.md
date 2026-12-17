@@ -258,7 +258,19 @@ Points still open or seen:
 (R-03, R-01, R+00; about 36–45 dB-Hz), all with time mark and ephemeris. A
 position still lacks the fourth. Started at the beginning of the file, every
 channel is lost after 3 s; with `--skip 5000` all three track for about
-111 s and are then lost together – probably gaps in the recording.
+111 s and are then lost together.
+
+`gnsslab gaps` (band from the centre frequency, or `--band glonass`) finds two
+gaps that hackrf_transfer did not report: 1.070 ms at 0.47 s and 5.834 ms
+at 113.37 s. Each channel is correlated at its own carrier offset; the
+sign changes of the meander (every 10 ms, the bit edges every 20 ms) give
+the whole ms. In the filled copy all three satellites track over the full
+120 s; the filled copy searched again shows no gap.
+
+| Check | Result |
+|---|---|
+| synthetic, 10 MS/s, four channels at 40–44 dB-Hz, 5.83 ms missing | found within 1 ms, size exact to 4 samples, 5 whole ms from the meander |
+| real recording of 17 Dec 2026 (10 MS/s, 120 s) | gaps at 0.47 s and 113.37 s, all three satellites agree; about 1.5 min of computing |
 
 ## Sources
 

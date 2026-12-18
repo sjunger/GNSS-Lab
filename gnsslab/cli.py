@@ -2391,6 +2391,9 @@ def cmd_gaps(args):
     from .iq import write_iq
     _check_file(args.file)
     meta = _rec_meta(args.file)
+    if args.fs == 4e6 and meta.get("fs") and float(meta["fs"]) != args.fs:
+        args.fs = float(meta["fs"])                  # from NAME.rec.json, as 'info' does
+        print(f"  sample rate {args.fs / 1e6:g} MS/s taken from {args.file}.rec.json")
     fc = meta.get("fc", args.fc)
     band = args.band or gp.band_of(fc)
     print(f"Searching {args.file} for dropped samples ("

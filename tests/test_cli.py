@@ -72,3 +72,19 @@ def test_nav(tmp_path, capsys):
         assert sf1 and all(sf1[0]["parity"]) and k["week"] == 2448
         assert sf1[0]["fields"]["week_10bit"] == 2448 % 1024
     assert (tmp_path / "nav.png").stat().st_size > 10000
+
+
+def test_gaps_takes_the_sample_rate_from_the_recording(tmp_path, capsys):
+    """'gnsslab gaps FILE' of a 'gnsslab record' file at 8 MS/s without --fs:
+    the rate comes from NAME.rec.json (it used to search at 4 MS/s and find nothing)."""
+    import numpy as np
+    from gnsslab.iq import write_iq
+    path = str(tmp_path / "r.bin")
+    rng = np.random.default_rng(1)
+    write_iq(path, (rng.normal(0, 20, 8000000) + 1j * rng.normal(0, 20, 8000000))
+             .astype(np.complex64), "int8")
+    with open(path + ".rec.json", "w") as fh:
+        json.dump({"fs": 8e6, "fc": 1575.42e6, "overruns": []}, fh)
+    main(["gaps", path])
+    out = capsys.readouterr().out
+    assert "sample rate 8 MS/s taken from" in out and "over 1 s" in out

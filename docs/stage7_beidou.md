@@ -567,6 +567,45 @@ Galileo E34 is at the detection threshold in this recording: the search at
 grid and frequency offset differ slightly); `--system all` now continues
 without a system that has no satellite.
 
+### Where the gaps come from (18 December 2026)
+
+hackrf_transfer writes exactly the requested number of samples and reports
+no overrun, yet signal is missing: the samples are lost before they reach it
+– in the HackRF or on the USB path. Test recordings at 1575.42 MHz (receive
+only), each searched with `gnsslab gaps`:
+
+| Condition | Time | Gaps | per minute |
+|---|---|---|---|
+| 20 MS/s to the SSD, written directly | 300 s | 7 (0.6–11.6 ms) | 1.4 |
+| 20 MS/s to the SSD through the RAM buffer | 360 s | 4 (5.2–17.0 ms) | 0.7 |
+| 20 MS/s to the SSD, hackrf_transfer at raised priority (`taskpolicy -t 0 -l 0`) | 360 s | 8 (1.9–18.3 ms) | 1.3 |
+| 20 MS/s to the SSD, with CPU load | 180 s | 1 | 0.3 |
+| 20 MS/s to a RAM disk | 240 s | 0 | 0 |
+| 10 MS/s to the SSD | 180 s | 0 | 0 |
+| live, 20 MS/s through a pipe (two 60-min runs) | 7200 s | 3 and 6 | 0.05–0.1 |
+
+* **Not the disk:** the RAM buffer of `gnsslab record` never held more than
+  2 MB – the SSD kept up – and the gaps came all the same.
+* **Not the priority** of hackrf_transfer.
+* **The rate matters:** none at 10 MS/s in this test (the GLONASS recording
+  of 17 December 2026 at 10 MS/s had two, though).
+* **In clusters:** in the case checked, four gaps within 15 s came with a
+  burst of background work of macOS (system log 7 times as busy: Wi-Fi,
+  Spotlight, Mail, Photos, on-device model services). Less or none with CPU
+  load and on the RAM disk may be chance with so few runs.
+
+The cause lies outside GNSS-Lab and stays open. In practice: check every
+20-MS/s recording with `gnsslab gaps` and fill with `--repair`; record at
+10 MS/s where it suffices. Live operation bridges the gaps anyway.
+
+**RAM buffer:** `gnsslab record` (and the recording in the user interface)
+lets hackrf_transfer write into a pipe; a thread of its own keeps it empty
+and another writes to disk, with up to `--buffer-mb` (default 1024 MB, 25 s
+at 20 MS/s) in between. It takes up stalls of a slow or full disk; it does
+not prevent the gaps above. How full it got is printed at the end and kept
+in NAME.rec.json (`ram_buffer`) – a full buffer means the disk could not
+keep up.
+
 ## B1I in live operation
 
 `gnsslab live --wide` (GUI: *B1I (wideband)* next to the system selector)

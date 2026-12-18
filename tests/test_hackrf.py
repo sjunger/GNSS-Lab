@@ -65,19 +65,22 @@ assert "-t" not in a
 path = a[a.index("-r") + 1]
 n = int(a[a.index("-n") + 1])
 fs = int(a[a.index("-s") + 1])
-print("call hackrf_set_sample_rate(%d Hz)" % fs, flush=True)
+# like hackrf_transfer: "-r -" writes the samples to standard output, messages
+# go to standard error then
+msg = sys.stderr if path == "-" else sys.stdout
+print("call hackrf_set_sample_rate(%d Hz)" % fs, file=msg, flush=True)
 rng = np.random.default_rng(1)
-with open(path, "wb") as f:
-    rest = n
-    while rest > 0:
-        k = min(rest, fs // 4)
-        f.write((rng.standard_normal(2 * k) * 3).astype(np.int8).tobytes())
-        f.flush()
-        rest -= k
-        print(" %.1f MB / 0.250 sec = 8.0 MB/second, average power -33.0 dBfs" % (2 * k / 1e6),
-              flush=True)
-        time.sleep(0.05)
-print("exit", flush=True)
+f = sys.stdout.buffer if path == "-" else open(path, "wb")
+rest = n
+while rest > 0:
+    k = min(rest, fs // 4)
+    f.write((rng.standard_normal(2 * k) * 3).astype(np.int8).tobytes())
+    f.flush()
+    rest -= k
+    print(" %.1f MB / 0.250 sec = 8.0 MB/second, average power -33.0 dBfs" % (2 * k / 1e6),
+          file=msg, flush=True)
+    time.sleep(0.05)
+print("exit", file=msg, flush=True)
 '''
 
 
@@ -125,3 +128,42 @@ def test_program_without_path(monkeypatch, stand_in_program):
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     folder = os.path.dirname(stand_in_program)
     assert hackrf.find_program([folder]) == stand_in_program
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="stand-in script needs a Unix shebang")
+def test_recording_through_the_ram_buffer(tmp_path, stand_in_program):
+    """hackrf_transfer writes into a pipe, a thread puts it on disk: every sample
+    arrives, status lines come through, a stalling disk is taken up by the buffer."""
+    lines = []
+    par = hackrf.RecordParams(duration=1.0, fs=2e6)
+    target = str(tmp_path / "r.bin")
+    rec = hackrf.Recorder(target, par, stand_in_program, output=lines.append, buffer_mb=64)
+    assert rec.cmd[rec.cmd.index("-r") + 1] == "-"
+    slow = rec._write
+
+    def stalling():                                  # the disk stops for 0.3 s at first
+        time.sleep(0.3)
+        slow()
+    rec._write = stalling
+    rec.start()
+    assert rec.wait() == 0
+    assert os.path.getsize(target) == par.bytes == rec.written
+    assert rec.peak > 0 and rec.full == 0 and rec.buffered == 0
+    assert any("average power -33.0 dBfs" in z for z in lines)
+    assert hackrf.parse_status_line(lines[-2])["dbfs"] == -33.0
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="stand-in script needs a Unix shebang")
+def test_record_command(tmp_path, stand_in_program, monkeypatch, capsys):
+    """'gnsslab record': whole file, NAME.rec.json with the use of the buffer."""
+    import json
+    from gnsslab.cli import main
+    monkeypatch.setenv("PATH", os.path.dirname(stand_in_program) + os.pathsep
+                       + os.environ["PATH"])
+    target = str(tmp_path / "c.bin")
+    main(["record", target, "--duration", "1", "--fs", "2e6", "--buffer-mb", "32"])
+    assert os.path.getsize(target) == 4_000_000
+    meta = json.load(open(target + ".rec.json"))
+    assert meta["samples"] == 2_000_000 and meta["ram_buffer"]["mb"] == 32
+    assert meta["ram_buffer"]["full"] == 0
+    assert "RAM buffer: at most" in capsys.readouterr().out

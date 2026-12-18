@@ -2015,14 +2015,20 @@ def cmd_record(args):
                              "longest_bytes": w.get("longest_bytes")})
             state["count"] = c
     try:
-        rc = hackrf.record(args.output, par, output=output)
-    except (FileNotFoundError, ValueError) as e:
+        rec = hackrf.record(args.output, par, output=output, buffer_mb=args.buffer_mb)
+    except (FileNotFoundError, ValueError, OSError) as e:
         sys.exit(str(e))
-    if rc != 0:
+    rc = rec.returncode
+    print(f"RAM buffer: at most {rec.peak_mb:.0f} of {args.buffer_mb:g} MB used"
+          + (f" – full {rec.full} time(s): the disk could not keep up, samples may be "
+             f"missing" if rec.full else ""))
+    if rc != 0 and not rec.written:
         sys.exit(f"hackrf_transfer ended with error {rc} (HackRF connected? PortaPack in "
                  f"HackRF mode?)")
     n = os.path.getsize(args.output) // 2
-    _write_rec_meta(args, par, start, n, overruns)
+    _write_rec_meta(args, par, start, n, overruns, buffer={"mb": args.buffer_mb,
+                                                           "peak_mb": round(rec.peak_mb, 1),
+                                                           "full": rec.full})
     if overruns:
         print(f"\nWarning: hackrf_transfer dropped samples {sum(o['count'] for o in overruns)}"
               f" time(s) (overruns, around " + ", ".join(f"{o['t_s']:.0f} s" for o in overruns[:8])
@@ -2034,13 +2040,15 @@ def cmd_record(args):
              f"gnsslab info {args.output}"))
 
 
-def _write_rec_meta(args, par, start, n: int, overruns=None) -> None:
+def _write_rec_meta(args, par, start, n: int, overruns=None, buffer=None) -> None:
     """NAME.rec.json: start time and settings of the recording, and the space weather
     at its start if the local files cover it (stage 8)."""
     meta = {"start_utc": start.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3], "samples": n,
             "fs": args.fs, "fc": args.fc, "bandwidth": par.bandwidth, "lna": par.lna,
             "vga": par.vga, "amp": par.amp, "antenna_power": par.antenna_power,
             "format": "int8", "overruns": overruns or []}
+    if buffer:
+        meta["ram_buffer"] = buffer
     try:
         from . import spaceweather as sw
         c = sw.conditions_at(start)
@@ -2537,6 +2545,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="frequency plan of a band (l1, wide, glonass, l5, e5b, l2, g2, b3, e6 – "
                         "see 'gnsslab bands'); sets --fs, --fc and the filter")
     p.add_argument("--overwrite", action="store_true", help="replace an existing file")
+    p.add_argument("--buffer-mb", type=float, default=1024,
+                   help="RAM buffer between the HackRF and the disk [MB] (default 1024 = "
+                        "25 s at 20 MS/s): takes up stalls of the disk that would make the "
+                        "HackRF drop samples")
     p.set_defaults(func=cmd_record)
 
     p = sub.add_parser("bands", help="list the frequency bands: recording plan and what "

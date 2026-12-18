@@ -776,11 +776,14 @@ class RecordTab(QtWidgets.QWidget):
             self.start_recording(path, par, prog)
 
     def start_recording(self, path, par, prog):
-        try:
-            b = hackrf.command(path, par, prog)       # checks: receive only
-        except ValueError as e:
+        import queue
+        self.r_lines = queue.Queue()
+        try:                                          # checks: receive only
+            rec = hackrf.Recorder(path, par, prog, output=self.r_lines.put)
+        except (ValueError, FileNotFoundError) as e:
             QtWidgets.QMessageBox.warning(self, "Recording", str(e))
             return
+        b = rec.cmd
         settings = self.main.settings
         settings.setValue("record/duration", par.duration)
         settings.setValue("record/lna", par.lna)
@@ -792,37 +795,40 @@ class RecordTab(QtWidgets.QWidget):
         self.r_buffer = ""
         self.r_cancelled = False
         self.p_level.clear()
-        self.main.log("Recording (receive only): " + " ".join(b))
-        self.proc = QtCore.QProcess(self)
-        self.proc.setProcessChannelMode(QtCore.QProcess.MergedChannels)
-        self.proc.readyReadStandardOutput.connect(self._record_output)
-        self.proc.finished.connect(self._record_finished)
-        self.proc.errorOccurred.connect(self._record_error)
+        self.main.log("Recording (receive only, through a RAM buffer): " + " ".join(b)
+                      + f" → {path}")
         self.r_button.setText("Stop")
         self.r_progress.setValue(0)
         self.r_status.setText("Starting hackrf_transfer …")
-        self.proc.start(b[0], b[1:])
+        try:
+            self.proc = rec.start()
+        except OSError:
+            self.main.log("hackrf_transfer could not be started.")
+            self._clean_up()
+            return
+        self.r_timer = QtCore.QTimer(self)
+        self.r_timer.timeout.connect(self._record_output)
+        self.r_timer.start(200)
 
     def stop_recording(self):
-        if self.proc is not None and self.proc.state() != QtCore.QProcess.NotRunning:
+        if self.proc is not None and self.proc.proc.poll() is None:
             self.r_cancelled = True
-            self.proc.terminate()
-            if not self.proc.waitForFinished(3000):
-                self.proc.kill()
+            self.proc.stop()
 
     def _record_output(self):
-        self.r_buffer += bytes(self.proc.readAllStandardOutput()).decode(errors="replace")
-        *lines, self.r_buffer = self.r_buffer.replace("\r", "\n").split("\n")
+        rec = self.proc
+        if rec is None:
+            return
+        lines = []
+        while not self.r_lines.empty():
+            lines.append(self.r_lines.get_nowait())
         for z in lines:
             z = z.strip()
             if not z:
                 continue
             w = hackrf.parse_status_line(z)
             if "dbfs" in w:
-                try:
-                    size = os.path.getsize(self.r_path)
-                except OSError:
-                    size = 0
+                size = rec.written + rec.buffered
                 t = size / 2 / self.r_par.fs
                 self.r_level_t.append(t)
                 self.r_level.append(w["dbfs"])
@@ -834,23 +840,28 @@ class RecordTab(QtWidgets.QWidget):
                                   symbol="o", symbolSize=5)
             elif not z.startswith("call ") and "MB" not in z:
                 self.main.log("  " + z)
+        if rec.proc.poll() is not None and not rec.running():
+            self._record_finished(rec)
 
-    def _record_error(self, error):
-        if error == QtCore.QProcess.FailedToStart:
-            self.main.log("hackrf_transfer could not be started.")
-            self._clean_up()
-
-    def _record_finished(self, code, _status):
+    def _record_finished(self, rec):
         path = self.r_path
+        try:
+            code = rec.wait()
+        except OSError as e:
+            code = -1
+            self.main.log(str(e))
         try:
             n = os.path.getsize(path) // 2
         except OSError:
             n = 0
+        self.main.log(f"RAM buffer: at most {rec.peak_mb:.0f} MB used"
+                      + (f", full {rec.full} time(s) – samples may be missing" if rec.full
+                         else ""))
         self._clean_up()
         duration = n / self.r_par.fs
         if self.r_cancelled:
             self.r_status.setText(f"Cancelled after {duration:.1f} s – {path}")
-        elif code != 0 or n == 0:
+        elif n == 0 or (code != 0 and n < self.r_par.samples):
             self.r_status.setText(f"hackrf_transfer reports error {code}. HackRF connected, "
                                   "PortaPack in HackRF mode?")
             self.main.log(f"Recording failed (code {code}).")
@@ -866,8 +877,10 @@ class RecordTab(QtWidgets.QWidget):
             self.start()
 
     def _clean_up(self):
-        if self.proc is not None:
-            self.proc.deleteLater()
+        if getattr(self, "r_timer", None) is not None:
+            self.r_timer.stop()
+            self.r_timer.deleteLater()
+            self.r_timer = None
         self.proc = None
         self.r_button.setText("Start recording …")
 

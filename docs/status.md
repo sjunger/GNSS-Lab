@@ -70,9 +70,12 @@ recordings work too.
   (⏳). GPS L5 in a position: the satellites flag L5 unhealthy.
 * **Gaps without an overrun report:** hackrf_transfer reported none, yet the
   L5 recording of 17 December 2026 lacks 9.04 ms and the GLONASS recording
-  1.07 and 5.83 ms (`gnsslab gaps` finds and fills them). Why the stream
-  loses samples without a report is open; it is worth a check after every
-  recording.
+  1.07 and 5.83 ms (`gnsslab gaps` finds and fills them). Test recordings of
+  18 December 2026: about one gap per minute at 20 MS/s, none at 10 MS/s; not
+  the disk (a RAM buffer stayed empty), not the priority of hackrf_transfer;
+  in the case checked they came with a burst of background work of macOS
+  (stage 7, "Where the gaps come from"). The cause is open; check every
+  20-MS/s recording with `gnsslab gaps`.
 * **Gap search in more bands:** on L1 only GPS takes part (Galileo E1 and
   BeiDou B1C would help when few GPS satellites are visible); new bands
   (L2C, E5b/B2b, G2, B3I, E6) get it with their stage.

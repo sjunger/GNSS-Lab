@@ -8,11 +8,15 @@ option (-t, -c, -x, -R). The check runs immediately before every start.
 from __future__ import annotations
 
 import os
+import queue
 import re
 import shutil
 import subprocess
+import threading
+import time
+from collections import deque
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from .constants import F_L1
 
@@ -147,22 +151,135 @@ def parse_status_line(line: str) -> dict:
     return out
 
 
-def record(path: str, par: RecordParams, output=print) -> int:
-    """Starts hackrf_transfer (receive only) and passes on its status lines.
+BUFFER_MB = 1024       # RAM buffer between hackrf_transfer and the disk (25 s at 20 MS/s)
+CHUNK = 1 << 20
 
-    Returns the exit code of hackrf_transfer.
-    """
-    prog = find_program()
-    if prog is None:
-        raise FileNotFoundError(INSTALL_HINT)
-    b = command(path, par, prog)
-    output("Starting: " + " ".join(b))
-    with subprocess.Popen(b, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                          errors="replace") as proc:
+
+class Recorder:
+    """hackrf_transfer writes into a pipe; a reader thread keeps it empty and a
+    writer thread puts the samples on disk, with up to buffer_mb in between.
+
+    Written straight to the disk, a stall of the disk of a few milliseconds held
+    up hackrf_transfer's USB callback and the HackRF dropped samples without any
+    overrun report (18 December 2026, 20 MS/s on an SSD 90 % full: 7 gaps of
+    0.6–11.6 ms in 300 s; on a RAM disk none). The buffer takes up such stalls.
+
+    Status lines of hackrf_transfer (standard error) go to output(line) from a
+    thread of their own; written, buffered and peak_mb tell how it is going."""
+
+    def __init__(self, path: str, par: RecordParams, program: Optional[str] = None,
+                 output: Callable[[str], None] = print, buffer_mb: float = BUFFER_MB):
+        prog = program or find_program()
+        if prog is None:
+            raise FileNotFoundError(INSTALL_HINT)
+        self.path, self.par = path, par
+        self.cmd = command("-", par, prog)               # checks: receive only
+        self.output = output
+        self.limit = int(buffer_mb * 1e6)
+        self._q: deque = deque()
+        self._cv = threading.Condition()
+        self.buffered = 0                                 # bytes in RAM now
+        self.peak = 0                                     # most bytes in RAM at once
+        self.written = 0                                  # bytes on disk
+        self.full = 0                                     # times the buffer was full
+        self.error: Optional[BaseException] = None
+        self._eof = False
+        self.proc: Optional[subprocess.Popen] = None
+
+    @property
+    def peak_mb(self) -> float:
+        return self.peak / 1e6
+
+    def start(self) -> "Recorder":
+        self.proc = subprocess.Popen(self.cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     bufsize=0)
+        self._threads = [threading.Thread(target=f, daemon=True)
+                         for f in (self._read, self._write, self._status)]
+        for t in self._threads:
+            t.start()
+        return self
+
+    def _read(self):
+        fd = self.proc.stdout.fileno()
         try:
-            for line in proc.stdout:
-                output(line.rstrip())
-        except KeyboardInterrupt:
-            proc.terminate()
-            output("Recording cancelled.")
-        return proc.wait()
+            while True:
+                b = os.read(fd, CHUNK)
+                if not b:
+                    break
+                with self._cv:
+                    if self.buffered + len(b) > self.limit:
+                        self.full += 1
+                        while self.buffered + len(b) > self.limit and self.error is None:
+                            self._cv.wait(0.1)
+                    self._q.append(b)
+                    self.buffered += len(b)
+                    self.peak = max(self.peak, self.buffered)
+                    self._cv.notify_all()
+        finally:
+            with self._cv:
+                self._eof = True
+                self._cv.notify_all()
+
+    def _write(self):
+        try:
+            with open(self.path, "wb") as f:
+                while True:
+                    with self._cv:
+                        while not self._q and not self._eof:
+                            self._cv.wait(0.5)
+                        if not self._q:
+                            break
+                        parts = []
+                        while self._q and sum(len(x) for x in parts) < 8 * CHUNK:
+                            parts.append(self._q.popleft())
+                    data = b"".join(parts)
+                    f.write(data)
+                    with self._cv:
+                        self.buffered -= len(data)
+                        self.written += len(data)
+                        self._cv.notify_all()
+        except BaseException as e:                       # disk full etc.
+            self.error = e
+            if self.proc and self.proc.poll() is None:
+                self.proc.terminate()
+            with self._cv:
+                self._cv.notify_all()
+
+    def _status(self):
+        for raw in iter(self.proc.stderr.readline, b""):
+            for line in raw.decode(errors="replace").replace("\r", "\n").split("\n"):
+                if line.strip():
+                    self.output(line.rstrip())
+
+    def running(self) -> bool:
+        return any(t.is_alive() for t in self._threads)
+
+    def stop(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+
+    def wait(self) -> int:
+        rc = self.proc.wait()
+        for t in self._threads:
+            t.join()
+        if self.error is not None:
+            raise OSError(f"writing {self.path} failed: {self.error}")
+        return rc
+
+
+def record(path: str, par: RecordParams, output=print,
+           buffer_mb: float = BUFFER_MB) -> "Recorder":
+    """Records with hackrf_transfer (receive only) through the RAM buffer and passes
+    on its status lines. Returns the finished Recorder (exit code in .returncode)."""
+    rec = Recorder(path, par, output=output, buffer_mb=buffer_mb)
+    output("Starting: " + " ".join(rec.cmd) + f"  (RAM buffer {buffer_mb:g} MB → {path})")
+    rec.start()
+    try:
+        while rec.proc.poll() is None:
+            time.sleep(0.2)
+    except KeyboardInterrupt:
+        rec.stop()
+        output("Recording cancelled.")
+    rec.returncode = rec.wait()
+    return rec
+

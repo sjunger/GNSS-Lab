@@ -482,6 +482,10 @@ def test_search_prediction_skips_satellites_below_the_horizon():
     assert below and "almanac, locator JO31jf" == why
     # no almanac for a system: everything is searched
     assert rx._predict("beidou", [19, 20]) == ([19, 20], [], "")
+    # GPS L5 flies on the GPS satellites: the L1 almanacs decide (live 18 Dec 2026:
+    # all 32 L5 PRNs were searched, 154 s before the first E5a/B2a search)
+    assert rx._predict("l5", list(range(1, 33))) == (keep, below, why)
+    assert rx._predict("b2a", [19, 20]) == ([19, 20], [], "")
 
 
 # --------------------------------------------------------------------------- B1I (stage 7 step 7)

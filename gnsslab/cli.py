@@ -1753,6 +1753,11 @@ def cmd_live(args):
             print(f"Raw data is captured to: {args.capture}")
     systems = {"both": ("gps", "galileo"), "all": ("gps", "galileo", "beidou")} \
         .get(args.system, _l5_band(args.system) or (args.system,))
+    if "l5" in systems and len(systems) > 1:
+        # GPS L5 last: today's satellites flag L5 unhealthy and are not used, so
+        # the first position comes from E5a and B2a (live 18 Dec 2026: the GPS L5
+        # search first took 154 s, the first position came after 217 s)
+        systems = tuple(x for x in systems if x != "l5") + ("l5",)
     if args.wide:
         source = live.WideSource(source)
         systems = tuple(systems) + ("b1i",)

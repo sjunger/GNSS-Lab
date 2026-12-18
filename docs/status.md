@@ -32,9 +32,9 @@ written to files, never transmitted.
 | wide (1568.259 MHz, 20 MS/s) | BeiDou B1I D1 | ✅ | ✅ | ✅ | ✅ | live with GPS, Galileo, B1C and B1I: 10 satellites, PDOP 2.7 |
 | wide | BeiDou B1I D2 (GEOs) | ✅ | 🧪 | ⏳ | 🧪 | beta. Real: one public 60-s recording from Shanghai (2017), all five GEOs decoded, B1I-only position 0.5–1.2 m from the published antenna position. Live test: Δt removes synthetic range errors; GUI tab *BeiDou D2 (beta)* |
 | glonass (1601.71875 MHz, 10 MS/s) | GLONASS L1OF | ✅ (partly) | ✅ (partly) | ⏳ | ✅ (partly) | 3 satellites decoded without bit errors, ephemeris and almanac. A second recording at a window (17 Dec 2026, SPK6618H) again gave 3 satellites. No position yet: needs a fourth satellite |
-| l5 (1176.45 MHz, 10/20 MS/s) | GPS L5 (CNAV) | ✅ | ✅ | ⏳ | 🧪 | public FGI recording (Espoo, 2023): 6 satellites tracked 120 s; not in the position – flagged unhealthy (L5 not yet operational). Own recording at a window (17 Dec 2026, SPK6618H): 3 satellites, 32–46 dB-Hz, 93 s without loss, flagged unhealthy as well |
-| l5 | Galileo E5a (F/NAV) | ✅ | ✅ | ⏳ | ✅ | public FGI recording: 9 ephemerides in 120 s, position with B2a 0.1 m spread, PDOP 1.1. Own recording at a window (17 Dec 2026, SPK6618H): 4 satellites, 38–43 dB-Hz; position with 3 E5a and 4 B2a, residuals 0.8 m |
-| l5 | BeiDou B2a (B-CNAV2) | ✅ | ✅ | ⏳ | ✅ | public FGI recording: 9 ephemerides, BDGIM, GPS − UTC. Own recording at a window (17 Dec 2026, SPK6618H): 4 satellites, 33–38 dB-Hz, all in the position |
+| l5 (1176.45 MHz, 10/20 MS/s) | GPS L5 (CNAV) | ✅ | ✅ | ✅ | 🧪 | public FGI recording (Espoo, 2023): 6 satellites tracked 120 s; not in the position – flagged unhealthy (L5 not yet operational). Own recording at a window (17 Dec 2026, SPK6618H): 3 satellites, 32–46 dB-Hz, 93 s without loss, flagged unhealthy as well. Live (18 Dec 2026): G01, G08 tracked, CNAV ionosphere |
+| l5 | Galileo E5a (F/NAV) | ✅ | ✅ | ✅ | ✅ | public FGI recording: 9 ephemerides in 120 s, position with B2a 0.1 m spread, PDOP 1.1. Own recording at a window (17 Dec 2026, SPK6618H): 4 satellites, 38–43 dB-Hz; position with 3 E5a and 4 B2a, residuals 0.8 m. Live with the HackRF (18 Dec 2026, 10 min): 3 E5a and 3–4 B2a, 362 positions, residuals 0.4 m, first position after 46 s |
+| l5 | BeiDou B2a (B-CNAV2) | ✅ | ✅ | ✅ | ✅ | public FGI recording: 9 ephemerides, BDGIM, GPS − UTC. Own recording at a window (17 Dec 2026, SPK6618H): 4 satellites, 33–38 dB-Hz, all in the position |
 | e5b (1207.14 MHz) | Galileo E5b, BeiDou B2b, B2I | – | – | – | – | band plan only (`gnsslab bands`, `record --band e5b`) |
 | l2 (1227.60 MHz) | GPS L2C | – | – | – | – | band plan only |
 | g2 (1245.78 MHz) | GLONASS L2OF | – | – | – | – | band plan only |
@@ -65,9 +65,15 @@ recordings work too.
 
 ## Open
 
-* **Own L5-band signals:** recorded and evaluated since 17 December 2026
-  (SparkFun SPK6618H at a window); live with the HackRF is still to be tested
-  (⏳). GPS L5 in a position: the satellites flag L5 unhealthy.
+* **Own L5-band signals:** recorded (17 December 2026) and live with the
+  HackRF (18 December 2026). GPS L5 in a position: the satellites flag L5
+  unhealthy. A longer live run is still to come.
+* **Cache emptied by macOS:** ephemerides, almanacs and the OSNMA files in
+  `~/Library/Caches/GNSS-Lab` were gone on 18 December 2026, most likely
+  removed by macOS while the disk was 94 % full (a cache folder may be
+  cleared). Without almanacs the search predicts nothing; they come back
+  with the next L1 run (12.5 min for GPS). Whether the files belong in a
+  folder macOS does not clear is open.
 * **Gaps without an overrun report:** hackrf_transfer reported none, yet the
   L5 recording of 17 December 2026 lacks 9.04 ms and the GLONASS recording
   1.07 and 5.83 ms (`gnsslab gaps` finds and fills them). Test recordings of

@@ -99,6 +99,8 @@ CARRIER = {"b1i": b1i_mod.F_CARRIER, "glonass": glo.F_CENTER,
            "l5": l5_mod.F_L5, "e5a": l5_mod.F_L5, "b2a": l5_mod.F_L5}
 # live sample rate of the L5 band: 10 MS/s keeps the main lobe of the 10.23-Mchip/s
 # codes well enough (synthetic tests) and halves the tracking load of 20 MS/s
+# orbit of a signal: the almanac of the system on L1 (stage 10: L5 band; B1I)
+ORBIT_SYSTEM = {"l5": "gps", "e5a": "galileo", "b2a": "beidou", "b1i": "beidou"}
 L5_LIVE_FS = 10e6
 L5_LIVE_FILTER = 9e6
 
@@ -1400,6 +1402,11 @@ class LiveReceiver:
         # satellites of the other system count too: stop the staged search earlier
         others = sum(1 for lc in self.channels.values() if lc.system != system)
         min_sats = max(2, self.par.min_sats - others) if others else self.par.min_sats
+        if first and system in L5_BAND and len(systems) > 1:
+            # L5 band: the first position comes from E5a and B2a together – the long
+            # stage for a fourth satellite of one system took 195 s (live 18 Dec 2026);
+            # it follows in the later searches
+            min_sats = min(min_sats, 2)
         offset, source, prior = self._search_offset(system)
         self._search = self._executor().submit(search_job, iq, start, self.fs, free, stages,
                                                min_sats, system, offset, source, prior)
@@ -1464,8 +1471,16 @@ class LiveReceiver:
             if not below:
                 return free, [], ""
             return [p for p in free if p not in below], below, f"almanac, {where}"
-        sids = {po.sat_id(system, p): p for p in free}
-        el = self.almanac.elevations(t, ecef, sids, fallback=from_ephemeris)
+        # the signals of other bands fly on the satellites of the L1 almanacs:
+        # GPS L5 on GPS, E5a on Galileo, B1I and B2a on BeiDou
+        orbit = ORBIT_SYSTEM.get(system, system)
+        sids = {po.sat_id(orbit, p): p for p in free}
+
+        def from_either(sid):
+            own = from_ephemeris(sid - po.sat_id(orbit, 0) + po.sat_id(system, 0))
+            return own if own is not None else from_ephemeris(sid)
+
+        el = self.almanac.elevations(t, ecef, sids, fallback=from_either)
         below = [p for sid, p in sids.items() if sid in el and el[sid] < self.par.predict_min_el]
         if not below:
             return free, [], ""

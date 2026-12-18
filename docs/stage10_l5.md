@@ -401,6 +401,27 @@ zeros in their place (`--repair`) all 11 satellites track over the full
 on smoothly across the filled place (1.9 m from the line fitted after it);
 one wrong millisecond would show as 300 km.
 
+### Live with the HackRF (18 December 2026)
+
+`gnsslab live --system l5+e5a+b2a --lna 24 --vga 30` (10 MS/s, 9 MHz filter,
+SPK6618H at the window), 10 min: G01 and G08 L5 (34–41 dB-Hz, flagged
+unhealthy, not used), E02, E30, E34 E5a (39–44 dB-Hz), C24, C26, C35, later
+C31 B2a (32–38 dB-Hz). Time marks, ephemerides, NeQuick G, BDGIM, the CNAV
+ionosphere and the GPS–Galileo and GPS–BeiDou time offsets arrived; 362
+positions from 5–6 satellites, residuals 0.4 m, height as on L1 (the 6–8 m
+of the recording did not show). Load 46–64 % of one core; one data gap
+(3.3 ms) bridged; no guard finding with `--stationary`.
+
+**Start:** the first position came only after 217 s. The search began with
+GPS L5 (unusable today) over all 32 PRNs and waited for a fourth satellite
+of one system (long 200-ms stage: 154–195 s). Now the live search takes GPS
+L5 last, needs only two satellites per system in its first round on the L5
+band (E5a and B2a together give the position), and predicts the visible L5,
+E5a, B2a (and B1I) satellites from the almanacs of GPS, Galileo and BeiDou on
+L1. Control run: E5a after 18 s, B2a after 37 s, **first position after
+46 s**. (The almanacs were missing in that run – the cache had been emptied
+– so the prediction had nothing to skip yet.)
+
 ### Gap search on the L5 band
 
 `gnsslab gaps FILE` takes the band from the centre frequency in

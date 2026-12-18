@@ -356,7 +356,7 @@ gnsslab guard spoof.bin --fs 2M"""))
     a(table(["Feature", "Description"], [
         ["Ephemeris cache", "ephemerides of earlier runs (used ±2 h around their "
                             "reference time) allow a position before new ones have "
-                            "arrived; stored in the cache folder"],
+                            "arrived; stored in the data folder"],
         ["Stored clock drift", "the receiver clock drift of the last good fix gives the "
                                "frequency offset for the next search; only fixes with PDOP "
                                "&lt; 10 are stored; " + c("--no-stored-drift") + " switches it off"],
@@ -419,7 +419,7 @@ gnsslab guard spoof.bin --fs 2M"""))
       "Aircraft data © adsb.lol contributors, ODbL.</p>")
     a("<p><b>Satellite status (stage 12).</b> Live, GNSS-Lab writes the health flags of "
       "every satellite – from its own message, else from the almanac – every minute to "
-      + c("satstatus.json") + " and " + c("satstatus.txt") + " in the cache folder. With the "
+      + c("satstatus.json") + " and " + c("satstatus.txt") + " in the data folder. With the "
       "check box <i>Operator status (online)</i> or " + c("gnsslab live --satstatus-online")
       + " it also reads the status pages of NAVCEN (GPS) and the GSC (Galileo) at most once "
       "an hour and compares: a satellite healthy in its signal but not usable for its "
@@ -490,13 +490,14 @@ gnsslab guard spoof.bin --fs 2M"""))
       "(<a href='https://www.gsc-europa.eu'>gsc-europa.eu</a>), download under <i>GSC "
       "Products → OSNMA</i> the public key (" + c(".crt") + " or " + c(".xml") +
       ") and the Merkle tree file, and copy them into the folder " +
-      c("osnma") + " in the cache folder (chapter 11) or give the folder with " +
+      c("osnma") + " in the data folder (chapter 11) or give the folder with " +
       c("--osnma-dir") + ". GNSS-Lab creates the folder with a short README on first "
       "use; <i>File → OSNMA keys …</i> shows its path, the key files found, and opens "
       "it in the Finder. With the Merkle tree file, public keys sent by the "
-      "satellites themselves (DSM-PKR) are verified and used as well. macOS may empty "
-      "the cache folder when the disk is nearly full – keep a copy of the files, or "
-      "use a folder of your own (" + c("GNSSLAB_OSNMA_DIR") + ").</p>")
+      "satellites themselves (DSM-PKR) are verified and used as well. The folder lies "
+      "in the data folder, which macOS does not empty (until December 2026 it was in "
+      "the cache folder, which macOS clears when the disk is nearly full); a folder of "
+      "your own can be given with " + c("GNSSLAB_OSNMA_DIR") + ".</p>")
 
     # ---------------------------------------------------------------- 10
     a(PAGE + "<h2>10 EGNOS (SBAS)</h2>")
@@ -539,7 +540,7 @@ gnsslab pos  rec.bin --sbas             # position with EGNOS corrections"""))
     # ---------------------------------------------------------------- 11
     a(PAGE + "<h2>11 Files and folders</h2>")
     a(table(["What", "macOS", "Linux", "Windows"], [
-        ["Cache folder", c("~/Library/Caches/GNSS-Lab"), c("~/.cache/gnsslab"),
+        ["Data folder", c("~/Library/Application Support/GNSS-Lab"), c("~/.local/share/gnsslab"),
          c("%LOCALAPPDATA%\\GNSS-Lab")],
         ["Ephemeris cache", c("ephemerides.json"), "same", "same"],
         ["Stored clock drift", c("drift.json"), "same", "same"],

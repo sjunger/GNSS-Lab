@@ -69,9 +69,15 @@ GNSS-Lab stores every received ephemeris:
 
 | System | Location |
 |---|---|
-| macOS | `~/Library/Caches/GNSS-Lab/ephemerides.json` |
-| Linux | `~/.cache/gnsslab/ephemerides.json` |
+| macOS | `~/Library/Application Support/GNSS-Lab/ephemerides.json` |
+| Linux | `~/.local/share/gnsslab/ephemerides.json` |
 | Windows | `%LOCALAPPDATA%\GNSS-Lab\ephemerides.json` |
+
+Until 18 December 2026 the files were in the system's cache folder
+(`~/Library/Caches/GNSS-Lab`, `~/.cache/gnsslab`). macOS empties it when the
+disk runs full, and did so once (almanacs, ephemerides, OSNMA files gone).
+The data folder above is not cleared; whatever is still in the old folder is
+copied over on first use (`gnsslab.appdir`).
 
 At the next start, ephemerides whose reference time t_oe is at most 2 h away
 are used. Then the first position only needs the time mark from the next HOW

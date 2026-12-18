@@ -29,8 +29,8 @@ MIN_CHANGE_PPM = 0.005          # smaller changes of the same origin are not wri
 def default_path() -> str:
     if os.environ.get(ENV):
         return os.environ[ENV]
-    from .live import _cache_dir
-    return os.path.join(_cache_dir("GNSS-Lab", "gnsslab"), "drift.json")
+    from .appdir import data_dir
+    return os.path.join(data_dir(), "drift.json")
 
 
 def is_synthetic(path: Optional[str]) -> bool:

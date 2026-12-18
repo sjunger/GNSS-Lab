@@ -385,3 +385,35 @@ def test_live_satellite_status(live_file, tmp_path):
     assert r.satstatus_path == ""
     r.run()
     assert any("only live with the HackRF" in m and "operator status" in m for m in msgs)
+
+
+def test_files_move_out_of_the_cache_folder(tmp_path, monkeypatch):
+    """macOS emptied ~/Library/Caches when the disk ran full (18 Dec 2026): the
+    files now live in a data folder, and the old cache folder is taken over once."""
+    import sys
+    from gnsslab import appdir, drift, osnma, satstatus, spaceweather
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.delenv(drift.ENV, raising=False)
+    monkeypatch.delenv(osnma.ENV, raising=False)
+    old = appdir.old_cache_dir()
+    os.makedirs(os.path.join(old, "osnma"))
+    with open(os.path.join(old, "ephemerides.json"), "w") as fh:
+        fh.write('{"almanacs": {"1": {}}}')
+    with open(os.path.join(old, "osnma", "key.xml"), "w") as fh:
+        fh.write("k")
+    new = appdir.data_dir()
+    assert new.startswith(str(tmp_path))
+    if not sys.platform.startswith("win"):
+        assert new != old and "Caches" not in new and "cache" not in os.path.relpath(new, tmp_path)
+    assert open(os.path.join(new, "ephemerides.json")).read() == '{"almanacs": {"1": {}}}'
+    assert open(os.path.join(new, "osnma", "key.xml")).read() == "k"
+    for p in (drift.default_path(), osnma.default_dir(), satstatus.default_dir(),
+              spaceweather.cache_dir()):
+        assert p.startswith(new)
+    # taken over only once: later changes in the old folder do not come back
+    os.remove(os.path.join(new, "osnma", "key.xml"))
+    appdir.data_dir()
+    assert not os.path.exists(os.path.join(new, "osnma", "key.xml"))

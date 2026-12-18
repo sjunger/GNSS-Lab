@@ -279,7 +279,7 @@ there is little traffic. See docs/stage11_adsb.md.
 
 Its own message says so: GPS, Galileo and BeiDou carry health flags, and
 GNSS-Lab leaves a flagged satellite out of the position. Live it writes the
-flags of every satellite to `satstatus.json`/`.txt` in the cache folder.
+flags of every satellite to `satstatus.json`/`.txt` in the data folder.
 The operators publish the status with the reason: NAVCEN for GPS (NANUs),
 the GSC for Galileo (NAGUs). `gnsslab satstatus` reads both pages;
 `live --satstatus-online` compares them with the signal – a satellite that

@@ -2405,7 +2405,7 @@ class LiveTab(QtWidgets.QWidget):
             "once an hour. A satellite healthy in its own message but not usable for its "
             "operator is a spoofing hint. Live with the HackRF only; needs internet, nothing "
             "about the receiver is sent. The status from the signal is written to "
-            "satstatus.json/.txt in the cache folder in any case.")
+            "satstatus.json/.txt in the data folder in any case.")
         opts.addWidget(self.status_on)
         self.fixed_on = QtWidgets.QCheckBox("Fixed antenna")
         self.fixed_on.setChecked(settings.value("live/stationary", "false") in ("true", True))

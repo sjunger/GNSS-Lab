@@ -18,8 +18,9 @@ not by how many TECU above the receiver.
 
 Nothing is fetched while measuring. Downloads happen only on request:
 `gnsslab spaceweather fetch` loads six products of the NOAA Space Weather
-Prediction Center into the cache folder (macOS
-`~/Library/Caches/GNSS-Lab/spaceweather`, Linux `~/.cache/gnsslab/spaceweather`,
+Prediction Center into the data folder (macOS
+`~/Library/Application Support/GNSS-Lab/spaceweather`, Linux
+`~/.local/share/gnsslab/spaceweather`,
 Windows `%LOCALAPPDATA%\GNSS-Lab\spaceweather`):
 
 | Product | Quantity |

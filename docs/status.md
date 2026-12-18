@@ -68,12 +68,12 @@ recordings work too.
 * **Own L5-band signals:** recorded (17 December 2026) and live with the
   HackRF (18 December 2026). GPS L5 in a position: the satellites flag L5
   unhealthy. A longer live run is still to come.
-* **Cache emptied by macOS:** ephemerides, almanacs and the OSNMA files in
-  `~/Library/Caches/GNSS-Lab` were gone on 18 December 2026, most likely
-  removed by macOS while the disk was 94 % full (a cache folder may be
-  cleared). Without almanacs the search predicts nothing; they come back
-  with the next L1 run (12.5 min for GPS). Whether the files belong in a
-  folder macOS does not clear is open.
+* **Cache emptied by macOS (fixed):** ephemerides, almanacs and the OSNMA
+  files in `~/Library/Caches/GNSS-Lab` were gone on 18 December 2026, most
+  likely removed by macOS while the disk was 94 % full. The files now live in
+  `~/Library/Application Support/GNSS-Lab` (Linux `~/.local/share/gnsslab`),
+  which is not cleared; the old folder is copied over once. The almanacs come
+  back with the next L1 run (12.5 min for GPS).
 * **Gaps without an overrun report:** hackrf_transfer reported none, yet the
   L5 recording of 17 December 2026 lacks 9.04 ms and the GLONASS recording
   1.07 and 5.83 ms (`gnsslab gaps` finds and fills them). Test recordings of

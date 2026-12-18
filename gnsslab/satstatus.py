@@ -21,7 +21,7 @@ outages:
 
 The pages are fetched opt-in and at most once an hour, nothing about the
 receiver is sent with them (a plain request with the program name), and a
-copy is kept in the cache folder.
+copy is kept in the data folder.
 
 Both sources check each other. A satellite that the signal calls healthy
 while its operator lists it as not usable is a spoofing hint: a simple
@@ -196,15 +196,15 @@ def fetch_page(url: str, timeout: float = 30.0) -> str:
 
 
 def default_dir() -> str:
-    from .live import _cache_dir
-    return os.path.join(_cache_dir("GNSS-Lab", "gnsslab"), "satstatus")
+    from .appdir import data_dir
+    return os.path.join(data_dir(), "satstatus")
 
 
 def operator_status(systems=("gps", "galileo"), cache: Optional[str] = None,
                     max_age_s: float = MIN_INTERVAL_S, now: Optional[float] = None,
                     fetch: Optional[Callable[[str], str]] = None) -> Tuple[dict, List[str]]:
     """Status of the operators: ({'G05': {..., 'system', 'source'}}, notes).
-    A page younger than max_age_s is taken from the cache folder; a failed
+    A page younger than max_age_s is taken from the data folder; a failed
     query falls back to the cached copy (its age is noted)."""
     now = time.time() if now is None else now
     cache = cache or default_dir()

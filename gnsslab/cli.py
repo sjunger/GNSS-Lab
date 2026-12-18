@@ -1652,7 +1652,7 @@ def _osnma_options(p) -> None:
                    help="search all PRNs (no almanac prediction of the satellites in view)")
     p.add_argument("--osnma-dir", metavar="DIR",
                    help="folder with the public key and Merkle tree files of the GSC OSNMA "
-                        "server (default: osnma in the cache folder)")
+                        "server (default: osnma in the data folder)")
     p.add_argument("--osnma-log", metavar="FILE",
                    help="append every Galileo page (OSNMA field and word) to FILE as JSON "
                         "lines, to check the tags again with tools/osnma_replay.py")
@@ -2494,7 +2494,7 @@ def _spaceweather_options(p):
     p.add_argument("--no-spaceweather", action="store_true",
                    help="stage 8: ignore the space weather files (Kp, solar wind, X-rays)")
     p.add_argument("--spaceweather-dir", metavar="DIR",
-                   help="folder of the space weather files (default: the cache folder of "
+                   help="folder of the space weather files (default: the data folder of "
                         "'gnsslab spaceweather fetch')")
 
 
@@ -2573,7 +2573,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="show: at the start of this recording (NAME.rec.json or file time)")
     p.add_argument("--fs", type=_number, default=4e6,
                    help="sample rate of --recording without metadata (default 4e6)")
-    p.add_argument("--dir", help="folder of the files (default: cache folder)")
+    p.add_argument("--dir", help="folder of the files (default: data folder)")
     p.add_argument("--json", metavar="FILE", help="show: save the conditions as JSON")
     p.set_defaults(func=cmd_spaceweather)
 
@@ -2644,7 +2644,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-d2", action="store_true",
                    help="wideband: do not apply the BeiDou D2 corrections of the GEOs (beta)")
     p.add_argument("--cache", metavar="JSON",
-                   help="ephemeris cache (default: cache folder; off for replay)")
+                   help="ephemeris cache (default: data folder; off for replay)")
     p.add_argument("--no-cache", action="store_true", help="do not use the cache")
     _drift_option(p)
     p.add_argument("--status-every", type=float, default=1.0,
@@ -2676,7 +2676,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--satstatus-file", metavar="FILE",
                    help="stage 12: write the satellite status (signal and operators) to FILE "
                         "as JSON and FILE.txt every minute (default live: satstatus.json in "
-                        "the cache folder; '' = off)")
+                        "the data folder; '' = off)")
     p.add_argument("--satstatus-online", action="store_true",
                    help="stage 12: compare with the status pages of NAVCEN (GPS) and GSC "
                         "(Galileo), at most once an hour (internet)")

@@ -921,8 +921,8 @@ def default_dir() -> str:
     import os
     if os.environ.get(ENV):
         return os.environ[ENV]
-    from .live import _cache_dir
-    return os.path.join(_cache_dir("GNSS-Lab", "gnsslab"), "osnma")
+    from .appdir import data_dir
+    return os.path.join(data_dir(), "osnma")
 
 
 README_NAME = "README"               # no .txt: text files are read as keys
@@ -943,7 +943,7 @@ GNSS-Lab also keeps the root keys of earlier runs here (tesla_chains.json).
 
 
 def ensure_dir(folder: Optional[str] = None) -> str:
-    """Creates the OSNMA folder (default: in the cache folder) with a short
+    """Creates the OSNMA folder (default: in the data folder) with a short
     README, so that the user finds where the GSC files belong."""
     import os
     folder = folder or default_dir()

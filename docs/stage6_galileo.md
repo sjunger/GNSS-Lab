@@ -418,7 +418,8 @@ GPS + Galileo) applies to all step tabs; it is kept in the settings.
   stores the measured receiver clock drift: tab *5 · Position* and the live
   tab of the GUI, `gnsslab pos` and `gnsslab live` (module `gnsslab.drift`).
   It lies as `drift.json` next to the ephemeris cache
-  (`~/Library/Caches/GNSS-Lab/` on macOS, `~/.cache/gnsslab/` on Linux),
+  (`~/Library/Application Support/GNSS-Lab/` on macOS,
+  `~/.local/share/gnsslab/` on Linux),
   with time and origin, and GUI and command line share it. Synthetic
   recordings (with a `FILE.json`) store nothing, their drift is simulated.
   The next search, also of a new recording, starts from
@@ -540,17 +541,17 @@ service so far).
 Without files from the GSC (registration at the European GNSS Service Centre,
 https://www.gsc-europa.eu, then *GSC Products → OSNMA*) the root key is only
 checked for consistency (padding, chain, tags), not for its signature. Files
-placed in the folder `osnma` in the cache folder (macOS
-`~/Library/Caches/GNSS-Lab/osnma`, option `--osnma-dir`, environment
+placed in the folder `osnma` in the data folder (macOS
+`~/Library/Application Support/GNSS-Lab/osnma`, option `--osnma-dir`, environment
 `GNSSLAB_OSNMA_DIR`) are read: public key as PEM certificate (`.crt`) or XML,
 Merkle tree root as XML or text (hex). With the Merkle tree root, new public
 keys from the DSM-PKR are verified and used.
 
 GNSS-Lab creates the default folder on first use, with a short `README` on
 what belongs there. In the user interface, *File → OSNMA keys …* shows the
-folder, the key files found and a button to open it. macOS may empty
-`~/Library/Caches` when the disk is nearly full: keep a copy of the files or
-use a folder of your own via `GNSSLAB_OSNMA_DIR`.
+folder, the key files found and a button to open it. (Until 18 December
+2026 the folder was in `~/Library/Caches`, which macOS empties when the disk
+is nearly full; it is now in the data folder, which it does not clear.)
 
 ### Use
 

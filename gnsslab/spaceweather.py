@@ -14,7 +14,7 @@ TECU above the receiver. Space weather is used for three things instead:
 
 Data come from files – nothing is fetched while measuring. `gnsslab
 spaceweather fetch` loads the current values of the NOAA Space Weather
-Prediction Center (SWPC) into the cache folder; files from elsewhere (the GFZ
+Prediction Center (SWPC) into the data folder; files from elsewhere (the GFZ
 Potsdam Kp file, older SWPC downloads) can be read too. The readers accept
 the SWPC JSON products as tables (a header row followed by rows) and as lists
 of objects, and the GFZ text format "Kp_ap_since_1932.txt".
@@ -32,7 +32,6 @@ import glob
 import json
 import math
 import os
-import sys
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -65,14 +64,8 @@ R_SCALE = ((2e-3, 5), (1e-3, 4), (1e-4, 3), (5e-5, 2), (1e-5, 1))
 
 def cache_dir() -> str:
     """Folder of the space weather files (next to the ephemeris cache)."""
-    if sys.platform == "darwin":
-        base = os.path.expanduser("~/Library/Caches/GNSS-Lab")
-    elif sys.platform.startswith("win"):
-        base = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "GNSS-Lab")
-    else:
-        base = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")),
-                            "gnsslab")
-    return os.path.join(base, "spaceweather")
+    from .appdir import data_dir
+    return os.path.join(data_dir(), "spaceweather")
 
 
 # ---------------------------------------------------------------------------
@@ -462,7 +455,7 @@ def gps_to_utc(week: int, tow: float, leap_s: int = 18) -> dt.datetime:
 
 def conditions_at(when: dt.datetime, folder: Optional[str] = None,
                   files: Sequence[str] = ()) -> Optional[Conditions]:
-    """Conditions from the cache folder (and extra files); None if there is no data."""
+    """Conditions from the data folder (and extra files); None if there is no data."""
     a = Archive.from_dir(folder)
     for f in files:
         a.add(f)
@@ -477,7 +470,7 @@ def conditions_at(when: dt.datetime, folder: Optional[str] = None,
 # ---------------------------------------------------------------------------
 def fetch(folder: Optional[str] = None, base: str = SWPC_BASE, timeout: float = 20.0,
           output=print) -> List[str]:
-    """Loads the SWPC products into the cache folder. Each file is checked to be JSON
+    """Loads the SWPC products into the data folder. Each file is checked to be JSON
     with known values before it replaces the old one. Returns the files written."""
     import urllib.request
     folder = folder or cache_dir()

@@ -713,17 +713,16 @@ class WideSource(Source):
 # Ephemeris cache
 # ---------------------------------------------------------------------------
 def _cache_dir(name: str, linux_name: str) -> str:
-    if sys.platform == "darwin":
-        return os.path.expanduser(f"~/Library/Caches/{name}")
-    if sys.platform.startswith("win"):
-        return os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), name)
-    return os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")),
-                        linux_name)
+    """The system's cache folder of a program (former place of the files)."""
+    from .appdir import old_cache_dir
+    return old_cache_dir(name, linux_name)
 
 
 def default_cache_path() -> str:
-    """Ephemeris cache; a cache of the former name GPS-Lab is taken over once."""
-    path = os.path.join(_cache_dir("GNSS-Lab", "gnsslab"), "ephemerides.json")
+    """Ephemeris cache in GNSS-Lab's data folder (appdir); a cache of the former
+    name GPS-Lab is taken over once."""
+    from .appdir import data_dir
+    path = os.path.join(data_dir(), "ephemerides.json")
     old = os.path.join(_cache_dir("GPS-Lab", "gpslab"), "ephemerides.json")
     if not os.path.exists(path) and os.path.exists(old):
         try:
@@ -926,13 +925,13 @@ class LiveParams:
     adsb_fetch: Optional[Callable] = None      # tests: replaces the online query
     # stage 12: satellite status. The status in the signal is written every
     # satstatus_every_s to satstatus_file (None: live with the HackRF
-    # satstatus.json in the cache folder, on recordings none; "" = off);
+    # satstatus.json in the data folder, on recordings none; "" = off);
     # satstatus_online adds the operators' pages (opt-in).
     satstatus_file: Optional[str] = None
     satstatus_every_s: float = 60.0
     satstatus_online: bool = False
     satstatus_fetch: Optional[Callable] = None  # tests: url → page
-    satstatus_cache: Optional[str] = None       # folder of the pages (None: cache folder)
+    satstatus_cache: Optional[str] = None       # folder of the pages (None: data folder)
 
 
 @dataclass

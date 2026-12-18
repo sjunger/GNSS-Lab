@@ -51,8 +51,8 @@ operator has taken out of service. The check never goes beyond
 ## Info file
 
 Live with the HackRF the status is written every minute to
-`satstatus.json` in the cache folder (`~/Library/Caches/GNSS-Lab/satstatus`
-on macOS), with a readable table next to it:
+`satstatus.json` in the data folder
+(`~/Library/Application Support/GNSS-Lab/satstatus` on macOS), with a readable table next to it:
 
 ```
 GNSS-Lab satellite status, 2026-12-13 18:00:00 UTC

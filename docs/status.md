@@ -82,10 +82,12 @@ recordings work too.
 * **BeiDou B1I D2:** checked with only one real recording (60 s, Shanghai). Whether D2 improves the position needs longer recordings; live with the HackRF needs a site in East Asia (beta).
 * **Live data gaps:** 12 short gaps in the second 60-min run, 1 in the third
   (17 December 2026): its clock step of 1.76 ms raised no alarm, the C/N0 drop
-  was explained by the gap.
+  was explained by the gap. With the SPK6618H (18 December 2026) 3 and 6 gaps
+  of 1.5–38.6 ms, 4 of them in the last 10 min of one run; all bridged, none
+  reported by hackrf_transfer (see gaps without an overrun report).
 * **Double peaks:** two alarms in the third run (G02, G26) without any other
-  sign of spoofing, not explained yet.
-* **Fixed antenna check:** a live run with the corrected version.
+  sign of spoofing, not explained yet. None in the two runs with the
+  SPK6618H (18 December 2026).
 * **Other bands:** GPS L2C, Galileo E5b/E6, BeiDou B2b/B3I, GLONASS G2 –
   band plans only, processing is a future stage.
 * **Second HackRF:** two bands at the same time, e.g. L1 and L5 for

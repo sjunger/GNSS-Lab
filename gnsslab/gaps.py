@@ -146,7 +146,10 @@ class _Probe:
         self.align = {g.key: 0 for g in sigs}         # last code phase of the pilots
 
     def rows(self, start: int, ms: int) -> Optional[np.ndarray]:
-        x = read_iq(self.path, self.fmt, start, ms * self.n, remove_dc=True)
+        try:
+            x = read_iq(self.path, self.fmt, start, ms * self.n, remove_dc=True)
+        except ValueError:                               # beyond the end of the file
+            return None
         if len(x) < ms * self.n:
             return None
         return x
@@ -267,13 +270,14 @@ def find_gaps(path: str, fmt: str = "int8", fs: float = 4e6, probe_s: float = 0.
             h = hist[p]
             if snr < min_snr:
                 continue
-            if len(h) >= 2:
-                (s1, c1), (s2, c2) = h[-2], h[-1]
-                pred = c2 + (c2 - c1) * (pos - s2) / (s2 - s1)
-            elif h:
-                pred = h[-1][1]
-            else:
+            if len(h) < 2:
+                # Only from the second probe on is the drift of the code known: at
+                # 20 MS/s it moves by ~10 samples per probe, the same in satellites
+                # of similar Doppler – taken for a gap, again at every probe after
+                # (recording of 18 December 2026: a "gap" of 20 ms every 0.25 s)
                 continue
+            (s1, c1), (s2, c2) = h[-2], h[-1]
+            pred = c2 + (c2 - c1) * (pos - s2) / (s2 - s1)
             d = _wrap(ph - pred, n)
             jumps[p] = d
         vals = np.array(list(jumps.values()))

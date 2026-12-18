@@ -100,3 +100,19 @@ def test_too_few_satellites_is_not_no_gap(tmp_path):
     _recording(p, 100.0, 0, dur=0.8, sz=sg.Scenario(seed=1))
     r = gaps.find_gaps(p)
     assert r.probes == 0 and "no gap search" in r.notes[0]
+
+
+def test_common_code_drift_is_no_gap(tmp_path):
+    """All satellites at a similar Doppler: their codes drift by the same amount
+    between the first probes. It used to be reported as a gap at every probe; a
+    gap near the end of the file made the search fail."""
+    sz = sg.Scenario(fs=4e6, seed=7, sats=[
+        sg.SatSignal(prn=p, doppler=4200.0 + 40 * i, cn0=45, code_phase=150.0 * i + 11, seed=i)
+        for i, p in enumerate((3, 8, 14, 22, 27))])
+    p = str(tmp_path / "d.bin")
+    _recording(p, 100.0, 0, dur=6.0, sz=sz)
+    assert gaps.find_gaps(p).gaps == []
+    q = str(tmp_path / "e.bin")
+    cut = _recording(q, 5.2, 4321, dur=6.0, sz=sz)       # 0.8 s before the end
+    r = gaps.find_gaps(q)
+    assert len(r.gaps) == 1 and abs(r.gaps[0].sample - cut) <= 4000

@@ -422,6 +422,66 @@ L1. Control run: E5a after 18 s, B2a after 37 s, **first position after
 46 s**. (The almanacs were missing in that run – the cache had been emptied
 – so the prediction had nothing to skip yet.)
 
+### Longer runs: data gaps with few weak satellites (18/19 December 2026)
+
+Two live runs of 30 min with almanacs (after a 30-min L1 run had filled
+them). The prediction skips 16 E5a, 12–13 B2a and 19–21 GPS L5 satellites at
+the start.
+
+| Run | channels | load | data gaps | what happened |
+|---|---|---|---|---|
+| A | up to 9, three of them GPS L5 (unhealthy) | mean 58 %, up to 94 % | 27 | every gap noticed at once, no finding; 4.8 s of signal dropped after gaps (re-acquiring all satellites takes longer than real time); 14 of 30 status lines without a current position |
+| B | 3–5, unhealthy satellites released | mean 35 % | 4 | gaps noticed about 3 s late: positions up to 13 km off, false spoofing alarm |
+
+Run B was a step back, and it showed a weakness that run A had hidden. A gap
+was recognised by three channels whose C/N0 falls by more than 10 dB. E5a and
+B2a come in with 34–38 dB-Hz at the window, and an empty channel still reads
+25–28 dB-Hz: the fall is smaller than that. The stronger GPS L5 satellites,
+useless for the position, had triggered the detection.
+
+Now, on the L5 band, a fall of 5 dB (to less than 31 dB-Hz) in at least two
+channels and half of all is enough to look closer: two satellites are
+searched at their known Doppler. If both are there and their codes lie away
+from the trackers by the same amount, samples are missing. Shadowing shifts
+no code. Checked with the real recording of 17 December (10 MS/s, the four
+weakest satellites only, three pieces cut out):
+
+| Missing | noticed before | noticed now |
+|---|---|---|
+| 3.29 ms | after 1.6 s | after 0.9 s |
+| 0.79 ms | after 1.4 s | after 0.4 s |
+| 16.68 ms | after 2.2 s | after 0.5 s |
+
+On undisturbed channels the search and the tracker agree within 0.3 samples;
+the two gaps found this way gave 2100 and 3200 samples. A channel in such a
+dip no longer contributes to the position.
+
+Further changes for the L5 band in real time:
+
+* Satellites flagged unhealthy are released only when the compute load limits
+  the channels: the weakest first, one at a time, at least five channels
+  stay. They are looked at again after one hour.
+* With four healthy satellites a search is followed by a pause of twice its
+  duration.
+* All satellites, also those below the horizon, are searched every 12th time
+  instead of every 4th (such a search takes 130–160 s).
+
+**Control run C** (19 December 2026, 30 min, all of this in place): mean load
+42 %, 0.1 s of signal dropped, 3 data gaps (12.87, 5.22 and 0.39 ms), all
+found by the common code shift, no position jump and no finding at any of
+them; 1202 positions, 3 of 29 status lines without a current one. Other
+satellites were in view than in runs A and B, so the number of gaps and the
+share of current positions are not a strict comparison. What remains:
+
+* The first position took 300 s: the short search stage found too few
+  satellites, the long one needed 137 and 148 s.
+* After the gaps, 1 of 6 and 3 of 7 satellites were not found again in the
+  one short search (satellites at 33–36 dB-Hz) and had to wait for the next
+  full one; the position was missing for over 3 min after the second gap.
+* With four or five satellites at the window the geometry is weak (PDOP 16–80
+  most of the time), the height was off by up to about 100 m; `--stationary`
+  reported a moving antenna once, at PDOP 70–80: a false finding.
+
 ### Gap search on the L5 band
 
 `gnsslab gaps FILE` takes the band from the centre frequency in

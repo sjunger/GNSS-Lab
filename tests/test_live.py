@@ -417,3 +417,117 @@ def test_files_move_out_of_the_cache_folder(tmp_path, monkeypatch):
     os.remove(os.path.join(new, "osnma", "key.xml"))
     appdir.data_dir()
     assert not os.path.exists(os.path.join(new, "osnma", "key.xml"))
+
+
+def _l5_receiver(**par):
+    """Receiver on the L5 band in real time, without source and signal."""
+    from types import SimpleNamespace
+    from gnsslab import live
+    rx = live.LiveReceiver.__new__(live.LiveReceiver)
+    rx.par = live.LiveParams(systems=("e5a", "b2a", "l5"), **par)
+    rx.fs, rx.ring = 10e6, SimpleNamespace(end=int(100 * 10e6), begin=0)
+    rx.source = SimpleNamespace(blocking=False)
+    rx.channels, rx.lost, rx._released, rx._reacq = {}, {}, {}, []
+    rx._jump_until, rx._next_release, rx._next_fade, rx.guard = -1.0, 0.0, 0, None
+    rx.messages, rx._new, rx._message, rx._last = [], [], None, []
+    return rx
+
+
+def _l5_channels(rx, n_healthy, n_unhealthy, level=37.0, now=None):
+    """Channels with 12 s of C/N0; now: level of the last second."""
+    from types import SimpleNamespace
+    from gnsslab import position as po
+    for k, (system, prn) in enumerate([("e5a", p + 1) for p in range(n_healthy)]
+                                      + [("l5", p + 1) for p in range(n_unhealthy)]):
+        sid, bad = po.sat_id(system, prn), k >= n_healthy
+        cn0 = np.full(12000, level + prn)
+        if now is not None:
+            cn0[-1000:] = now
+        v = SimpleNamespace(k=12000, k0=0, bit_boundary=3, data={"cn0": cn0})
+        rx.channels[sid] = SimpleNamespace(prn=sid, system=system, flagged=bad, tracker=v,
+                                           periods_per_s=1000, eph={"health": int(bad)})
+
+
+def test_unhealthy_l5_satellites_are_released():
+    """30-min live run of 18 Dec 2026: three GPS L5 satellites flagged unhealthy took
+    a third of the tracking load; without them gaps were noticed late."""
+    from gnsslab import position as po
+    l5 = [po.sat_id("l5", p) for p in (1, 2, 3)]
+    rx = _l5_receiver()
+    _l5_channels(rx, 4, 3)
+    rx._release_unhealthy()                          # computing to spare: all stay
+    assert len(rx.channels) == 7
+    rx._room = lambda: 0                             # at the load limit
+    rx._jump_until = 105.0                           # … but a data gap is being bridged
+    rx._release_unhealthy()
+    assert len(rx.channels) == 7
+    rx._jump_until = 90.0
+    rx._release_unhealthy()
+    rx._release_unhealthy()                          # the load is measured anew first
+    assert l5[0] not in rx.channels and len(rx.channels) == 6     # the weakest
+    assert rx._released == {l5[0]: 100.0 + rx.par.release_s}
+    for _ in range(4):
+        rx.ring.end += int(15 * rx.fs)
+        rx._release_unhealthy()
+    assert len(rx.channels) == rx.par.min_sats + 1   # enough left to notice a gap
+    rx = _l5_receiver()
+    rx._room, rx.source.blocking = (lambda: 0), True            # a replay keeps everything
+    _l5_channels(rx, 4, 3)
+    rx._release_unhealthy()
+    assert len(rx.channels) == 7
+
+
+def test_gap_with_few_weak_l5_satellites():
+    """Satellites at 34–38 dB-Hz fall to the 25–28 dB-Hz of an empty channel: less
+    than the 10 dB of _faded. The common code shift tells a gap from shadowing."""
+    from gnsslab import live, position as po
+    sids = [po.sat_id("e5a", p) for p in (1, 2, 3, 4)]
+
+    def run(shifts, now=27.0):
+        rx = _l5_receiver()
+        _l5_channels(rx, 4, 0, level=32.0, now=now)
+        gaps = []
+        rx._gap_start = lambda t, entries, how: gaps.append(how)
+        rx._code_shift = lambda sid, lc: shifts[sids.index(sid)]
+        rx._fade_check()
+        return gaps
+
+    rx = _l5_receiver()
+    _l5_channels(rx, 4, 0, level=32.0, now=27.0)
+    c = rx.channels[sids[3]].tracker.data["cn0"]
+    assert live._dipped(c, 1000) and not live._faded(c, 1000)
+    assert run([2100.2, 2100.5, 2099.9, 2100.0])                  # samples missing
+    assert run([-4999.8, 4999.9, 4999.9, -4999.8])                # half a period: wraps
+    assert not run([0.2, -0.1, 0.0, 0.1])                         # weak, code in place
+    assert not run([None, None, None, None])                      # shadow: no signal
+    assert not run([2100.0, 350.0, 1200.0, -800.0])               # no common shift
+    assert not run([2100.0] * 4, now=34.0)                        # no dip: not even searched
+
+
+def test_l5_searches_pause_and_skip_released():
+    from types import SimpleNamespace
+    from gnsslab import live, position as po
+
+    def finished():
+        return SimpleNamespace(done=lambda: True, result=lambda: {
+            "system": "b2a", "compute_time": 100.0, "found": []})
+
+    for healthy, pause in ((4, 200.0), (3, 0.0)):
+        rx = _l5_receiver(predict=False)
+        _l5_channels(rx, healthy, 0)
+        rx._search, rx._peaks, rx.searches = finished(), None, 3
+        rx.next_search, rx._next_system, rx._full_noted = 0, 2, False
+        rx._searches_of, rx._adopt = {}, lambda res: None
+        rx._released = {po.sat_id("l5", 1): 3700.0, po.sat_id("l5", 2): 50.0}
+        rx._ring = lambda system: SimpleNamespace(latest=lambda n: (None, 0))
+        rx._search_offset = lambda system: (None, "", False)
+        sent = []
+        rx._executor = lambda: SimpleNamespace(
+            submit=lambda fn, iq, start, fs, free, *a: sent.append(free))
+        rx._check_search()
+        if pause:
+            assert not sent and rx.next_search == rx.ring.end + int(pause * rx.fs)
+            rx.ring.end = rx.next_search
+            rx._check_search()
+        # released satellites are left out until their time is up
+        assert len(sent) == 1 and 1 not in sent[0] and 2 in sent[0]

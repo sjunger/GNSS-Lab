@@ -314,6 +314,21 @@ def _faded(cn0: np.ndarray, per_s: int) -> bool:
     return now < 30.0 and float(np.median(before)) - now > 10.0
 
 
+def _dipped(cn0: np.ndarray, per_s: int) -> bool:
+    """C/N0 below 31 dB-Hz and more than 5 dB under the channel's own level: for a
+    satellite of the L5 band at 34–38 dB-Hz this is all that a sample jump shows
+    (the estimate without a signal reads 25–28 dB-Hz, so _faded never sees it). Too
+    weak a sign by itself – see _code_shift."""
+    recent = cn0[-int(0.5 * per_s):]
+    recent = recent[np.isfinite(recent)]
+    before = cn0[-int(11 * per_s):-int(1 * per_s)]
+    before = before[np.isfinite(before)]
+    if not recent.size or before.size < per_s:
+        return False
+    now = float(np.median(recent))
+    return now < 31.0 and float(np.median(before)) - now > 5.0
+
+
 def _rec_start(path: str) -> Optional[float]:
     """Start of a recording (Unix time) from NAME.rec.json of 'gnsslab record'."""
     try:
@@ -910,6 +925,14 @@ class LiveParams:
     predict: bool = True
     predict_min_el: float = -5.0
     full_search_every: int = 4
+    # L5 band live (10 MS/s: tracking 2.5 times as expensive, a full search 130–160 s;
+    # 30-min live run of 18 Dec 2026): full searches are rarer, satellites flagged
+    # unhealthy are released at the load limit and looked at again after release_s, and with min_sats healthy satellites a search is followed by a pause
+    # of search_pause times its own duration
+    full_search_every_l5: int = 12
+    release_unhealthy: bool = True
+    release_s: float = 3600.0
+    search_pause: float = 2.0
     # epochs whose geometry is this weak are dropped: the 60-min live test fed
     # fixes with PDOP 749 and 3592 to the display and the guard – 800–1800 km off
     max_pdop: float = 100.0
@@ -1111,6 +1134,8 @@ class LiveReceiver:
         self._almanac_new = 0
         self._searches_of: Dict[str, int] = {}      # searches per system (full search cycle)
         self._next_system = 0               # searches alternate between the systems
+        self._released: Dict[int, float] = {}       # unhealthy satellites: not searched until …
+        self._next_release = 0.0
         self.gps_offset_hz: Optional[float] = None  # from the last reliable GPS search
         if self._b1i_note:
             self.report(self._b1i_note)
@@ -1174,6 +1199,7 @@ class LiveReceiver:
             self._navigation()
             self._position()
             self._sat_status()
+            self._release_unhealthy()
             dt = time.time() - t
             self.compute_time += dt
             self._last.append((iq.size / self.fs, dt))
@@ -1342,6 +1368,44 @@ class LiveReceiver:
             self.guard.peaks(self.ring.end / self.fs, res["results"])
 
     # ---- satellite search --------------------------------------------------
+    def _healthy(self) -> int:
+        """Channels that can serve the position: ephemeris there, not flagged."""
+        return sum(1 for lc in self.channels.values()
+                   if lc.eph is not None and lc.eph.get("health", 0) == 0)
+
+    def _release_unhealthy(self) -> None:
+        """L5 band in real time: a satellite flagged unhealthy is not used, but costs
+        as much computing as any other. When the compute load limits the channels
+        (_room), the weakest one is released, then the load is measured anew. Below
+        that limit they stay: their signals help to notice data gaps (live run of
+        18 Dec 2026: with all of them released, gaps were noticed 3 s late). Never
+        during a data gap, whose bridging counts on all channels."""
+        t = self.ring.end / self.fs
+        if not self.par.release_unhealthy or self.source.blocking \
+                or t <= self._jump_until or self._reacq or t < self._next_release \
+                or len(self.channels) <= self.par.min_sats + 1 or self._room() is None:
+            return
+        bad = [(self._level_of(lc), sid) for sid, lc in self.channels.items()
+               if lc.flagged and lc.system in L5_BAND and (lc.eph or {}).get("health", 0)]
+        if not bad:
+            return
+        sid = min(bad)[1]
+        del self.channels[sid]
+        self._released[sid] = t + self.par.release_s
+        self._next_release = t + 12.0                # the load is a mean over ~10 s
+        self.lost[sid] = "unhealthy – released"
+        self.report(f"{sat_text(sid)}: released – unhealthy, compute load "
+                    f"{100 * (self.load() or 0):.0f} % (looked at again in "
+                    f"{self.par.release_s / 60:.0f} min)")
+
+    @staticmethod
+    def _level_of(lc: "LiveChannel") -> float:
+        """Median C/N0 of the last 10 s [dB-Hz]."""
+        v = lc.tracker
+        c = v.data["cn0"][:v.k - v.k0][-10 * lc.periods_per_s:]
+        c = c[np.isfinite(c)]
+        return float(np.median(c)) if c.size else 0.0
+
     def _check_search(self, wait: bool = False) -> None:
         if self._search is not None:
             if not (wait or self._search.done()):
@@ -1359,12 +1423,20 @@ class LiveReceiver:
                 return
             self._search = None
             self._adopt(res)
+            if not self.source.blocking and res.get("system") in L5_BAND \
+                    and self.searches >= len(self.par.systems) \
+                    and self._healthy() >= self.par.min_sats:
+                # enough for a position: no back-to-back searches
+                pause = self.par.search_pause * res["compute_time"]
+                self.next_search = max(self.next_search, self.ring.end + int(pause * self.fs))
         if self.ring.end < self.next_search or self._peaks is not None:
             return
         systems = list(self.par.systems) or ["gps"]
         system = systems[self._next_system % len(systems)]
         all_prns = SYSTEM_INFO[system][2]
-        free = [p for p in all_prns if po.sat_id(system, p) not in self.channels]
+        t = self.ring.end / self.fs
+        free = [p for p in all_prns if po.sat_id(system, p) not in self.channels
+                and self._released.get(po.sat_id(system, p), -1.0) <= t]
         if not free or len(self.channels) >= self.par.max_channels:
             self._next_system += 1
             self.next_search = self.ring.end + int(self.par.research_every_s * self.fs)
@@ -1382,8 +1454,9 @@ class LiveReceiver:
         count = self._searches_of.get(system, 0)
         self._searches_of[system] = count + 1
         skipped, why = [], ""
-        if self.par.predict and count % max(1, self.par.full_search_every) != \
-                max(1, self.par.full_search_every) - 1:
+        every = max(1, self.par.full_search_every_l5 if system in L5_BAND
+                    else self.par.full_search_every)
+        if self.par.predict and count % every != every - 1:
             free, skipped, why = self._predict(system, free)
         stages = tuple(self.par.first_search_ms) if first else (self.par.research_ms,)
         stages = tuple(search_ms(system, m) for m in stages)
@@ -1757,6 +1830,7 @@ class LiveReceiver:
             if _faded(v.data["cn0"][:n], lc.periods_per_s):
                 faded.append((sid, lc))
         if len(faded) < 3 or len(faded) < 0.5 * settled:
+            self._dip_check(t)
             return
         if self.guard and self.guard.p["level"].level:
             return                               # level rose: a jammer, not a gap
@@ -1769,6 +1843,61 @@ class LiveReceiver:
         if f is None or f["cn0"] < 33.0:
             return                               # no signal: shadow – trackers coast
         self._gap_start(t, [], f"{len(entries)} channels faded at once")
+
+    def _dip_check(self, t: float) -> None:
+        """L5 band: the same for weak or few satellites (30-min live run of 18 Dec
+        2026: with 4 satellites at 34–38 dB-Hz gaps were noticed only when the
+        channels were given up, 3 s late; positions 13 km off and a spoofing alarm).
+        Two satellites are searched at their Doppler: if both are there and their
+        code lies away from their trackers by the same amount, samples are missing.
+        Shadowing shifts no code."""
+        dips = []
+        settled = 0
+        for sid, lc in self.channels.items():
+            v = lc.tracker
+            n = v.k - v.k0
+            if lc.system not in L5_BAND or v.bit_boundary is None or n < 2 * lc.periods_per_s:
+                continue
+            settled += 1
+            c = v.data["cn0"][:n]
+            if _dipped(c, lc.periods_per_s):
+                dips.append((float(np.nanmedian(c[-11 * lc.periods_per_s:
+                                                  -lc.periods_per_s])), sid, lc))
+        if len(dips) < 2 or len(dips) < 0.5 * settled \
+                or (self.guard and self.guard.p["level"].level):
+            return
+        self._next_fade = self.ring.end + int(0.5 * self.fs)       # two searches: not too often
+        shifts = []
+        for _level_db, sid, lc in sorted(dips, key=lambda d: -d[0])[:3]:
+            shift = self._code_shift(sid, lc)
+            if shift is not None:
+                shifts.append(shift)
+            if len(shifts) == 2:
+                break
+        if len(shifts) < 2:
+            return
+        period = self.fs / 1000.0
+        chip = self.fs / 10.23e6
+        apart = (shifts[0] - shifts[1] + period / 2) % period - period / 2
+        if min(abs(x) for x in shifts) > 2.5 * chip and abs(apart) < 2.5 * chip:
+            self._gap_start(t, [], f"{len(dips)} weak channels off their code by the same "
+                                   f"{abs(shifts[0]) / self.fs * 1e6:.1f} µs")
+
+    def _code_shift(self, sid: int, lc: "LiveChannel") -> Optional[float]:
+        """Samples between the code phase of the signal (short search at the known
+        Doppler) and that of the tracker, within ± half a code period; None if the
+        signal is not found."""
+        x = self._loss_entry(sid, lc)
+        if x is None:
+            return None
+        f = self._refresh({"prn": x["prn"], "system": x["system"], "doppler": x["doppler"],
+                           "cn0": 0.0}, quiet=True, span=100.0)
+        if f is None:
+            return None
+        v = lc.tracker
+        period = self.fs / lc.periods_per_s / (1 + x["doppler"] / CARRIER[lc.system])
+        d = f["code_start"] - float(v.data["sample"][v.k - v.k0 - 1])
+        return (d + period / 2) % period - period / 2
 
     def _reacquire(self) -> None:
         """One satellite per step (an acquisition takes 0.1–0.3 s)."""
@@ -2281,7 +2410,8 @@ class LiveReceiver:
                 continue
             # C/N0 is filled in blocks (Galileo: every 400 ms, backwards): the newest
             # periods may still be empty
-            if _faded(d["cn0"], lc.periods_per_s):
+            if _faded(d["cn0"], lc.periods_per_s) or \
+                    lc.system in L5_BAND and _dipped(d["cn0"], lc.periods_per_s):
                 continue                       # just lost the signal: code phase meaningless
             fresh = d["sample"] > d["sample"][-1] - 0.5 * self.fs
             ok = (d["mode"] == MODE_PLL) & (np.isfinite(d["cn0"]) | fresh)

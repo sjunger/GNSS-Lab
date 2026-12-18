@@ -179,6 +179,12 @@ class GuardParams:
     motion_speed: Sequence[float] = (0.5, 1.5)      # m/s, in both halves of the window
     motion_window_s: float = 60.0
     motion_epochs: int = 3                          # this many epochs in a row
+    # After a data gap the satellites come back one by one: with few of them the
+    # filtered position runs off by metres and back (live run of 18 Dec 2026: 10 m
+    # and 0.7 m/s after two gaps). The check pauses until all are back plus
+    # motion_gap_settle_s, at most motion_gap_max_s, and starts a new window.
+    motion_gap_settle_s: float = 20.0
+    motion_gap_max_s: float = 60.0
     # stage 13: positions of a second band of the same antenna (e.g. L5/E5a while
     # L1/E1 is checked). A spoofer of one band moves only that one; the horizontal
     # distance between the bands at the same GPS time is judged.
@@ -282,6 +288,7 @@ class Guard:
         self._anchor_pdop = 0.0
         self._track: deque = deque()                # (t, ecef, pdop), filtered positions
         self._moving = 0
+        self._motion_hold = -1e30                   # motion not judged until then (data gap)
         self.second_name = ""
         self._second_t: List[float] = []            # GPS time of week, ascending
         self._second_x: List[np.ndarray] = []
@@ -376,6 +383,10 @@ class Guard:
             self._first_fix = t
         if t - self._first_fix < par.motion_settle_s:
             return
+        if t < max(self._motion_hold, self._lost_until):
+            self._track.clear()
+            self._moving = 0
+            return
         self._track.append((t, x, pdop))
         keep = par.motion_anchor_s if self._anchor is None else par.motion_window_s
         while t - self._track[0][0] > keep:
@@ -454,6 +465,7 @@ class Guard:
         else:
             g = self._gap = {"t": t, "sats": set(prns), "back": set(), "clock_ms": None,
                              "until": t + self.par.gap_grace_s, "how": how}
+            self._motion_hold = t + self.par.motion_gap_max_s
             self.gaps.append(g)
             self._clock_gap = g
             self._event(t, f"Note: data gap – {len(g['sats'])} satellites lost the code "
@@ -504,6 +516,8 @@ class Guard:
         g = self._gap
         if g is not None and prn in g["sats"]:
             g["back"].add(prn)
+            if g["back"] >= g["sats"]:
+                self._motion_hold = min(self._motion_hold, t + self.par.motion_gap_settle_s)
 
     def _gap_expired(self, t: float) -> None:
         """At the end of the grace time: satellites that did not come back count as

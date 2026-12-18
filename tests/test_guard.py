@@ -508,7 +508,7 @@ def _wander(rng, n, sigma=2.0, tau=60.0):
     return e
 
 
-def _fixed(move, n, seed=5, sigma=1.0, pdop=1.5, raw=10.0, stationary=True):
+def _fixed(move, n, seed=5, sigma=1.0, pdop=1.5, raw=10.0, stationary=True, events=None):
     """Guard fed with n s of a fixed antenna; move(t) = (east, north) of the
     spoofer. The raw single epochs scatter by `raw` metres. Returns the guard and
     the first time with a finding."""
@@ -518,6 +518,8 @@ def _fixed(move, n, seed=5, sigma=1.0, pdop=1.5, raw=10.0, stationary=True):
     g = gd.Guard(2e6, gd.GuardParams(stationary=stationary))
     first = None
     for t in range(n):
+        if events and t in events:
+            events[t](g, float(t))
         e, m = np.array(move(t), float) + w[t]
         x = here + _east_north(lat, lon, e, m)
         q = pdop(t) if callable(pdop) else pdop
@@ -564,6 +566,34 @@ def test_fixed_antenna_real_scatter_stays_quiet():
 def test_fixed_antenna_single_outlier_is_no_motion():
     g, first = _fixed(lambda t: (2700.0 if t == 300 else 0.0, 0.0), 420)
     assert first is None, g.p["motion"].max_text
+
+
+def _after_gaps(t):
+    """Live run of 18 December 2026: after a gap at 300 s the position runs 12–17 m off
+    while the satellites come back; after a second gap at 336 s it is off to the
+    other side and runs back within 20 s – both halves of the window move the same
+    way (0.7 m/s reported at 1 m from the anchor)."""
+    if 300 <= t < 336:
+        return (-14.0 * min(1.0, (t - 300) / 20), -9.8 * min(1.0, (t - 300) / 20))
+    if 336 <= t < 356:
+        return (14.0 * (356 - t) / 20, 9.8 * (356 - t) / 20)
+    return (0.0, 0.0)
+
+
+def test_fixed_antenna_quiet_after_data_gaps():
+    gaps = {300: lambda g, t: g.data_gap(t, [1, 2, 3]),
+            318: lambda g, t: [g.gap_recovered(t, p) for p in (1, 2, 3)],
+            336: lambda g, t: g.data_gap(t, [1, 2, 3]),
+            347: lambda g, t: [g.gap_recovered(t, p) for p in (1, 2, 3)]}
+    g, first = _fixed(_after_gaps, 600, sigma=0.5, raw=3.0, events=gaps)
+    assert first is None, g.p["motion"].max_text
+    # without the gaps known the same positions look like motion
+    g, first = _fixed(_after_gaps, 600, sigma=0.5, raw=3.0)
+    assert first is not None
+    # a real motion after a gap is still found once the pause is over
+    g, first = _fixed(lambda t: (max(0.0, t - 300.0) * 1.0, 0.0), 600, raw=3.0,
+                      events={300: lambda g, t: g.data_gap(t, [1, 2, 3])})
+    assert first is not None and first <= 400, first
 
 
 def test_fixed_antenna_anchor_waits_and_improves():

@@ -59,6 +59,24 @@ The rules were chosen with this run. An independent recording (11 December
 2026, replayed live, anchor at PDOP 3.6) stayed quiet too, but it only offers
 65 s after the anchor.
 
+### Live runs with the corrected check (18 December 2026)
+
+Two 60-min runs with the SparkFun SPK6618H at the window:
+
+| Run | Result |
+|---|---|
+| GPS and B1I, 3570 positions, 3 data gaps | no finding |
+| all systems, 3542 positions, 6 data gaps | once suspicious for 12 s at 3272 s: 1 m from the anchor, 0.7 m/s |
+
+The finding came after two data gaps (3208 and 3244 s). After each gap the
+satellites come back one by one; with 5–7 of them (PDOP 9–47) the filtered
+position ran 12 m off and, after the second gap, back from the other side.
+Both halves of the 60-s window moved the same way – the pattern of a real
+motion. Since then the check **pauses after a data gap** until all its
+satellites are back plus 20 s (at most 60 s) and starts a new window. Fed
+with the positions and gaps of that run, it reports nothing; without the
+pause it reports the same 0.7 m/s at 3272 s.
+
 ## Second band (`cross_band`)
 
 `gnsslab guard L1FILE --second-band L5.json`, where `L5.json` holds the
@@ -120,6 +138,9 @@ without a finding). Before the attack both checks stayed at normal.
 * **Both bands spoofed:** in the FGI scenarios TG_DFMC, UT_DFMC and
   Meaconing_DFMC L5/E5a is spoofed too; then the bands may agree and only
   the fixed antenna check helps.
+* **Data gaps:** after each one the check pauses for 20–60 s. A spoofer
+  that causes gaps, or takes over right after one, gains that time; the
+  distance check catches up when the pause ends.
 * **Slow and small:** a spoofer that stays below 30 m and 0.5 m/s is not
   seen by either check.
 * **Weak geometry:** with an anchor at PDOP 3.6 the limits are 54 / 108 m; a
@@ -132,6 +153,8 @@ without a finding). Before the attack both checks stayed at normal.
 `tests/test_guard.py`: a fixed antenna moved by 70 m and on a 3 m/s circle
 (alarm, jump check quiet); dragged off at 1 m/s; raw scatter of 10 m with a
 slowly wandering filtered position and a 12 m step over 900 s (quiet); a
-single outlier of 2.7 km; no anchor at weak geometry, a better one later;
+single outlier of 2.7 km; two data gaps with the position running off and
+back (quiet with the gaps known, found without them; a real motion after a
+gap still found); no anchor at weak geometry, a better one later;
 a second band 6 m apart (normal) and 70 m apart (alarm); no
 counterpart at the same time (not judged); reading `pos --json`.

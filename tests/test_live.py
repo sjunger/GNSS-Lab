@@ -4,6 +4,7 @@ import json
 import os
 import stat
 import sys
+import time
 
 import numpy as np
 import pytest
@@ -146,7 +147,8 @@ for i in range(0, len(data), 200000):
 
 
 @pytest.mark.skipif(sys.platform.startswith("win"), reason="stand-in script needs a Unix shebang")
-def test_hackrf_source(tmp_path, monkeypatch):
+@pytest.mark.parametrize("process", [True, False])
+def test_hackrf_source(tmp_path, monkeypatch, process):
     prog = tmp_path / "hackrf_transfer"
     prog.write_text(STAND_IN_LIVE.replace("{python}", sys.executable))
     prog.chmod(prog.stat().st_mode | stat.S_IXUSR)
@@ -155,7 +157,8 @@ def test_hackrf_source(tmp_path, monkeypatch):
     raw.tofile(infile)
     monkeypatch.setenv("GNSSLAB_STAND_IN_FILE", str(infile))
     cap = str(tmp_path / "capture.bin")
-    q = live.HackRFSource(hackrf.RecordParams(fs=2e6), capture=cap, program=str(prog))
+    q = live.HackRFSource(hackrf.RecordParams(fs=2e6), capture=cap, program=str(prog),
+                          process=process)
     assert "-n" not in q.command and q.command[1:3] == ["-r", "-"]
     q.start()
     q.wait(20)
@@ -166,6 +169,71 @@ def test_hackrf_source(tmp_path, monkeypatch):
     np.testing.assert_array_equal(iq.real, raw[0::2])
     assert q.info.get("dbfs") == -34.5
     assert open(cap, "rb").read() == infile.read_bytes()
+    assert q.time_reliable and q.backlog == 0 and q.dropped == 0
+
+
+STAND_IN_STEADY = r'''#!{python}
+# Stand-in for hackrf_transfer at a steady 4 MB/s. A write blocked for longer than
+# 30 ms would cost samples: noted in a file. Transmits nothing.
+import os, sys, time
+late, t0, n = 0, time.perf_counter(), 0
+open(sys.argv[0] + ".pid", "w").write(str(os.getpid()))
+while True:
+    time.sleep(max(0, t0 + n * 0.01 - time.perf_counter()))
+    a = time.perf_counter()
+    view = memoryview(bytes([n % 100]) * 40000)
+    while view:
+        view = view[os.write(1, view):]
+    if time.perf_counter() - a > 0.03:
+        late += 1
+        open(sys.argv[0] + ".late", "w").write(str(late))
+    n += 1
+'''
+
+
+def _gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="stand-in script needs a Unix shebang")
+def test_hackrf_reader_not_held_up(tmp_path):
+    """The receiver's process is busy for a while without giving Python's lock away:
+    the pipe of hackrf_transfer is emptied all the same, nothing is lost, and
+    stopping ends hackrf_transfer."""
+    prog = tmp_path / "hackrf_transfer"
+    prog.write_text(STAND_IN_STEADY.replace("{python}", sys.executable))
+    prog.chmod(prog.stat().st_mode | stat.S_IXUSR)
+    q = live.HackRFSource(hackrf.RecordParams(fs=2e6), program=str(prog))
+    q.start()
+    blocks, end = [], time.time() + 15
+    while not blocks and time.time() < end:
+        blocks += q.fetch(100)
+        time.sleep(0.01)
+    late = tmp_path / "hackrf_transfer.late"
+    late.unlink(missing_ok=True)                  # the start does not count
+    for _ in range(2):
+        t = time.perf_counter()
+        sum(range(int(1.5e7)))                    # one C call that keeps the lock
+        assert time.perf_counter() - t > 0.06
+        time.sleep(0.3)
+        blocks += q.fetch(100)
+    pid = int((tmp_path / "hackrf_transfer.pid").read_text())
+    q.stop()
+    q.wait(10)
+    blocks += q.fetch(1000)
+    assert not late.exists()
+    assert q.error is None and q.dropped == 0
+    pos = 0
+    for start, iq in blocks:
+        assert start == pos
+        pos += iq.size
+    value = np.concatenate([b.real for _, b in blocks])
+    np.testing.assert_array_equal(value, (np.arange(pos) // 20000) % 100)
+    assert _gone(pid)
 
 
 class _WithOutage(live.FileSource):

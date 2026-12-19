@@ -69,10 +69,12 @@ recordings work too.
   HackRF (18 December 2026). GPS L5 in a position: the satellites flag L5
   unhealthy. 30-min live runs (18/19 December 2026): data gaps are now
   noticed with few weak satellites too (common code shift), and weak
-  satellites are found again after a gap (up to four attempts). Open: a live
-  run with the last correction (two of 16 gaps were noticed 3–4 s late), the
-  first position after 300 s and more, 20–30 s without a position after a
-  gap until the next time marks.
+  satellites are found again after a gap (up to four attempts). A run
+  with 40 gaps had no wrong position. Since the
+  HackRF is read by a process of its own: one 30-min run without any gap
+  (before: 3–40 per run; stage 10). Open: confirm this with further runs; the
+  first position after 300 s and more with few satellites; 20–30 s without a
+  position after a gap until the next time marks.
 * **Cache emptied by macOS (fixed):** ephemerides, almanacs and the OSNMA
   files in `~/Library/Caches/GNSS-Lab` were gone on 18 December 2026, most
   likely removed by macOS while the disk was 94 % full. The files now live in
@@ -85,8 +87,8 @@ recordings work too.
   18 December 2026: about one gap per minute at 20 MS/s, none at 10 MS/s; not
   the disk (a RAM buffer stayed empty), not the priority of hackrf_transfer;
   in the case checked they came with a burst of background work of macOS
-  (stage 7, "Where the gaps come from"). The cause is open; check every
-  20-MS/s recording with `gnsslab gaps`.
+  (stage 7, "Where the gaps come from"). The cause is open (the gaps of the
+  L5 live runs had another one, see above); check every 20-MS/s recording with `gnsslab gaps`.
 * **Gap search in more bands:** on L1 only GPS takes part (Galileo E1 and
   BeiDou B1C would help when few GPS satellites are visible); new bands
   (L2C, E5b/B2b, G2, B3I, E6) get it with their stage.
@@ -102,7 +104,8 @@ recordings work too.
 * **Double peaks:** two alarms in the third run (G02, G26) without any other
   sign of spoofing, not explained yet. None in the two runs with the
   SPK6618H (18 December 2026).
-* **Other bands:** GPS L2C, Galileo E5b/E6, BeiDou B2b/B3I, GLONASS G2 –
+* **Other bands** (live from the start like the L5 band: reading process, gap
+  detection by common code shift): GPS L2C, Galileo E5b/E6, BeiDou B2b/B3I, GLONASS G2 –
   band plans only, processing is a future stage.
 * **Second HackRF:** two bands at the same time, e.g. L1 and L5 for
   ionosphere-free dual-frequency positions. Hardware on hand, not yet used.

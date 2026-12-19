@@ -392,12 +392,20 @@ class FileSource(Source):
 
 
 class HackRFSource(Source):
-    """Live data from hackrf_transfer via standard output – receive only."""
+    """Live data from hackrf_transfer via standard output – receive only.
+
+    process=True: a process of its own empties the pipe (hackrfreader), so that
+    tracking and navigation cannot hold it up. The wideband split process reads
+    with a thread (process=False): it is such a process already and may not
+    start another one."""
     name = "HackRF"
+    READ_QUEUE_S = 10.0                        # blocks waiting between the processes
 
     def __init__(self, par: hackrf.RecordParams, capture: Optional[str] = None,
-                 program: Optional[str] = None, **kw):
+                 program: Optional[str] = None, process: bool = True, **kw):
         super().__init__(par.fs, "int8", **kw)
+        self.process = process
+        self._sent = None
         prog = program or hackrf.find_program()
         if prog is None:
             raise FileNotFoundError(hackrf.INSTALL_HINT)
@@ -415,7 +423,73 @@ class HackRFSource(Source):
                 self.messages.append(line)
                 self.info.update(hackrf.parse_status_line(line))
 
+    def _take(self, raw: bytes, arrived: float) -> None:
+        if not self.time_reliable:
+            # computer clock at the first sample (for the guard's time comparison)
+            self.reference_time = arrived - len(raw) / 2 / self.fs
+            self.time_reliable = True
+        raw = raw[:len(raw) // 2 * 2]
+        self._deliver(raw_to_iq(np.frombuffer(raw, dtype=np.int8), self.fmt))
+
+    @property
+    def backlog(self) -> int:
+        """Samples waiting for the receiver, including those between the processes."""
+        waiting = super().backlog
+        if self._sent is not None:
+            waiting += max(0, int(self._sent.value) // 2 - self.read)
+        return waiting
+
     def _run(self) -> None:
+        if self.process:
+            self._run_process()
+        else:
+            self._run_thread()
+
+    def _run_process(self) -> None:
+        import multiprocessing as mp
+        from .hackrfreader import read_worker
+        hackrf.check_receive_only(self.command)
+        ctx = mp.get_context("spawn")
+        n = max(40, int(self.READ_QUEUE_S * self.fs / self.block))
+        q = ctx.Queue(maxsize=n)
+        stop = ctx.Event()
+        self._sent = ctx.Value("q", 0, lock=False)
+        proc = ctx.Process(target=read_worker, name="gnsslab-hackrf", daemon=True,
+                           args=(self.command, 2 * self.block, self.capture, q, stop,
+                                 self._sent, n))
+        proc.start()
+        try:
+            while True:
+                if self._stop.is_set():
+                    stop.set()
+                try:
+                    item = q.get(timeout=0.2)
+                except queue.Empty:
+                    if not proc.is_alive():
+                        self.error = self.error or "HackRF reading process ended unexpectedly"
+                        break
+                    continue
+                if item[0] == "data":
+                    _, first, raw, arrived = item
+                    if first // 2 > self.read:            # keep the absolute sample axis
+                        self.dropped += first // 2 - self.read
+                        self.read = first // 2
+                    self._take(raw, arrived)
+                elif item[0] == "info":
+                    self.info.update(item[1])
+                    for m in item[2]:
+                        if m not in self.messages:
+                            self.messages.append(m)
+                else:                                     # "end"
+                    self.error = self.error or item[1]
+                    break
+        finally:
+            stop.set()
+            proc.join(5)
+            if proc.is_alive():
+                proc.terminate()
+
+    def _run_thread(self) -> None:
         hackrf.check_receive_only(self.command)
         self.proc = subprocess.Popen(self.command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      stdin=subprocess.DEVNULL)
@@ -427,14 +501,10 @@ class HackRFSource(Source):
                 raw = self.proc.stdout.read(n_bytes)
                 if not raw:
                     break
-                if not self.time_reliable:
-                    # computer clock at the first sample (for the guard's time comparison)
-                    self.reference_time = time.time() - len(raw) / 2 / self.fs
-                    self.time_reliable = True
+                arrived = time.time()
                 if fh:
                     fh.write(raw)
-                raw = raw[:len(raw) // 2 * 2]
-                self._deliver(raw_to_iq(np.frombuffer(raw, dtype=np.int8), self.fmt))
+                self._take(raw, arrived)
         finally:
             if fh:
                 fh.close()
@@ -491,7 +561,7 @@ def _source_spec(src: Source) -> tuple:
 
 def _build_source(spec: tuple) -> Source:
     if spec[0] == "hackrf":
-        return HackRFSource(spec[1], capture=spec[2], program=spec[3])
+        return HackRFSource(spec[1], capture=spec[2], program=spec[3], process=False)
     _, path, fs, fmt, speed, duration, ref = spec
     return FileSource(path, fs, fmt, speed=speed, duration=duration, reference_time=ref)
 

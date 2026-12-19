@@ -7,7 +7,7 @@ HackRF receives. A new position comes every second.
 ## Structure
 
 ```
-hackrf_transfer -r -  ──►  reader thread  ──►  queue  ──►  ring buffer (3 s)
+hackrf_transfer -r -  ──►  reader process  ──►  queue  ──►  ring buffer (3 s)
                                                                 │
                    satellite search (own process) ◄─────────────┤
                                                                 ▼
@@ -24,8 +24,17 @@ same check as for a recording: exactly one `-r`, no transmit option. The raw
 data can optionally be captured to a file at the same time. That file can
 later be evaluated with stages 1–4.
 
+**Reading process.** A process of its own (`gnsslab/hackrfreader.py`) empties
+the pipe and does nothing else. In a thread of the receiver it would share
+Python's interpreter lock with tracking, navigation and position; the HackRF
+tools hold only about 50 ms of samples, and what does not fit is lost without
+a report. The process keeps up to 10 s in memory while the receiver is busy.
+In the wideband mode the split process does the reading. This holds for every
+band: a new band uses `HackRFSource` and never reads `hackrf_transfer` in the
+receiver itself.
+
 **Ring buffer.** It holds the last 3 s as complex samples with absolute
-numbering. If the processing cannot keep up, the reader thread drops blocks
+numbering. If the processing cannot keep up, the source drops blocks
 instead of filling the memory. The gap is filled with zeros so that the time
 axis stays correct. The display reports this as “dropped”.
 

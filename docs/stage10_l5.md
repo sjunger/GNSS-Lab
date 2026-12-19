@@ -514,8 +514,52 @@ fixed after the run:
   again with the others (one stayed away to the end of the run).
 
 The case is rebuilt as a test with the values from the log; on the real
-recording nine gaps cut out 4.5 s apart are all noticed after 0.4–0.5 s. A
-live run with this last step is still to come.
+recording nine gaps cut out 4.5 s apart are all noticed after 0.4–0.5 s.
+
+**Control run E** (19 December 2026, 30 min, early afternoon, with these
+fixes): first position after 30 s (more satellites in view, ephemerides still
+in the cache). 40 data gaps, none of them followed by a wrong position: no
+position more than 100 m from the mean one (median 4 m, 95 % within 14 m), no
+guard finding; residuals 0.4 m. One satellite at 30–32 dB-Hz was given up
+once. Mean load 62 %, no signal dropped. Because of the many gaps 12 of 29
+status lines had no current position.
+
+### The gaps followed the first position; a reading process of its own
+
+The 40 gaps of run E are not random. 28 of them came within 1 s after the
+first position that follows a pause; by chance it would be about one. Run A
+shows the same (9 of 27, by chance 0.4), run D too (5 of 16, by chance 0.1).
+A gap costs the time marks, 20–30 s later the next first position comes, and
+with it often the next gap: so one gap leads to the next (every 21 and 29 s
+for over ten minutes).
+
+What is known:
+
+* The samples are really missing: the receiver clock steps by 0.08–9.4 ms. A
+  piece of 3.29 ms cut out of a recording is measured as 3.290 ms.
+* It could not be provoked without the HackRF. A stand-in for
+  `hackrf_transfer` fed 88 s of the recording of 17 December at 20 MB/s
+  through the same pipe, with positions before and after a gap: its writes
+  were never blocked for more than 20 ms (28 ms once in an earlier attempt),
+  no extra gap. But it was only one such moment.
+
+**The change.** The pipe of `hackrf_transfer` is now emptied by a process of
+its own that does nothing else (`gnsslab/hackrfreader.py`), as the split
+process of the wideband mode does (30-min L1 run of 18 December at 20 MS/s: no
+gap). A test keeps Python's interpreter lock busy in the receiver: with the
+reading thread the pipe blocks, with the process it does not.
+
+**Control run F** (19 December 2026, 14:25, 30 min, directly comparable with
+run E 70 minutes earlier): **no data gap**, 1771 positions without a pause
+longer than 3 s (run E: 882). First position after 29 s; distance from the
+median position 2.2 m (median), 11 m (95 %), at most 24 m (run E: 2.4, 13 and
+63 m); no guard finding. Mean load 57 %.
+
+One run is no proof: run C had only 3 gaps with the old reading thread. The
+exact step that held the thread up is not identified either. But all five
+earlier runs had gaps, and the pattern pointed at the receiver itself.
+Recordings at 20 MS/s had gaps without any live processing (stage 7), so a
+second cause remains.
 
 ### Gap search on the L5 band
 

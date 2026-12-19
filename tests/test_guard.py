@@ -641,3 +641,20 @@ def test_second_band_positions_from_pos_json(tmp_path):
     p.write_text(json.dumps({"epochs": []}))
     with pytest.raises(ValueError):
         gd.second_band_positions(str(p))
+
+
+def test_fixed_antenna_not_judged_with_weak_geometry():
+    """L5 band live, 19 December 2026: with a new set of satellites at PDOP 80 the
+    filtered position was 90 m off and ran back at 0.7 m/s – reported as motion."""
+    def back(t):
+        return (max(0.0, 90.0 - 0.7 * (t - 300)), 0.0) if t >= 300 else (0.0, 0.0)
+
+    def pdop(t):
+        return 3.6 if t < 300 else max(15.0, 82.0 - 0.45 * (t - 300))
+    g, first = _fixed(back, 600, sigma=0.5, raw=3.0, pdop=pdop)
+    assert first is None, g.p["motion"].max_text
+    assert g.p["motion"].active and g._anchor is not None
+    # a real move at usable geometry is still found
+    g, first = _fixed(lambda t: (max(0, t - 450) * 3.0, 0.0), 600, pdop=lambda t: (
+        3.6 if t < 300 else 60.0 if t < 400 else 5.0))
+    assert first is not None and 450 < first < 510

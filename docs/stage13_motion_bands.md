@@ -77,6 +77,14 @@ satellites are back plus 20 s (at most 60 s) and starts a new window. Fed
 with the positions and gaps of that run, it reports nothing; without the
 pause it reports the same 0.7 m/s at 3272 s.
 
+The third live run with few satellites (L5 band, 19 December 2026) gave one
+more false finding: with a new set of satellites at PDOP 70–80 the filtered
+position lay 88 m from the anchor and ran back at 0.7 m/s. Above **PDOP 20**
+the check therefore does not judge ("not judged (weak geometry)") and starts
+a new window 20 s after the geometry has become better. The positions of that
+run, replayed: 23 s of findings before, none now. The price: while the
+geometry is that weak, a real motion is not reported either.
+
 ## Second band (`cross_band`)
 
 `gnsslab guard L1FILE --second-band L5.json`, where `L5.json` holds the

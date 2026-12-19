@@ -471,7 +471,7 @@ Further changes for the L5 band in real time:
 found by the common code shift, no position jump and no finding at any of
 them; 1202 positions, 3 of 29 status lines without a current one. Other
 satellites were in view than in runs A and B, so the number of gaps and the
-share of current positions are not a strict comparison. What remains:
+share of current positions are not a strict comparison. What it showed:
 
 * The first position took 300 s: the short search stage found too few
   satellites, the long one needed 137 and 148 s.
@@ -481,6 +481,41 @@ share of current positions are not a strict comparison. What remains:
 * With four or five satellites at the window the geometry is weak (PDOP 16–80
   most of the time), the height was off by up to about 100 m; `--stationary`
   reported a moving antenna once, at PDOP 70–80: a false finding.
+
+**Finding weak satellites again.** Each satellite now gets up to four
+attempts within 5 s: 80, 80, 120 and 200 ms (before: one of 40 ms). On the
+real recording a B2a satellite at 35 dB-Hz was found in 16 of 25 searches of
+40 ms and in 25 of 25 of 80 ms; satellites that are not there were never
+"found". The attempts are cheaper than before (95 ms of computing instead of
+250 ms), because the fine Doppler search is left out: the Doppler from before
+the gap is better anyway. If a satellite stays away, a new search for its
+system starts at once.
+
+`--stationary` no longer judges positions above PDOP 20 (stage 13).
+
+**Control run D** (19 December 2026, 30 min, around noon): 16 data gaps,
+1136 positions, mean load 50 %, no signal dropped. Every satellite searched
+after a gap came back, five times at the second to fourth attempt. Seven of
+29 status lines had no current position, at most 26 s old: after each gap
+the receiver waits for the next time marks. First position after 332 s.
+Median distance from the mean position 10 m, 95 % within 22 m.
+
+Two of the 16 gaps were still noticed 3–4 s late (six positions more than
+100 m off, up to 10 km, one false alarm "position jump"). Three causes, all
+fixed after the run:
+
+* Without any signal the C/N0 estimate gives no value at all instead of a
+  low one. Such channels, the clearest sign of a gap, were left out. They now
+  count as 20 dB-Hz.
+* With three channels down by 10 dB one satellite was asked whether the
+  signal is still there. If that one was too weak, the check ended. Now the
+  code phases decide.
+* Two satellites given up just before the gap was noticed were not searched
+  again with the others (one stayed away to the end of the run).
+
+The case is rebuilt as a test with the values from the log; on the real
+recording nine gaps cut out 4.5 s apart are all noticed after 0.4–0.5 s. A
+live run with this last step is still to come.
 
 ### Gap search on the L5 band
 

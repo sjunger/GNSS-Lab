@@ -531,3 +531,87 @@ def test_l5_searches_pause_and_skip_released():
             rx._check_search()
         # released satellites are left out until their time is up
         assert len(sent) == 1 and 1 not in sent[0] and 2 in sent[0]
+
+
+def test_weak_satellite_gets_more_attempts_after_a_gap():
+    """Live run of 19 Dec 2026: 3 of 7 satellites at 33–36 dB-Hz missed the single
+    40-ms search after a gap, the position was gone for over 3 minutes."""
+    from types import SimpleNamespace
+    weak, lost = po.sat_id("e5a", 21), po.sat_id("b2a", 31)
+
+    def receiver(found_at):
+        rx = _l5_receiver()
+        rx._next_system, rx.next_search, calls = 2, rx.ring.end + int(300 * rx.fs), []
+        rx._reacq = [{"sid": s, "prn": s % 100, "system": y, "doppler": 1234.0, "eph": {"toe": 1},
+                      "eph_source": "signal", "week": 2449} for s, y in ((weak, "e5a"), (lost, "b2a"))]
+
+        def refresh(f, quiet=False, span=250.0, ms=None):
+            calls.append((f["system"], rx.ring.end / rx.fs, ms))
+            n = sum(1 for c in calls if c[0] == f["system"])
+            return {**f, "doppler": 1200.0, "cn0": 34.0} if f["system"] == "e5a" and n == found_at \
+                else None
+
+        def start(f, target):
+            rx.channels[weak] = SimpleNamespace(doppler=f["doppler"], eph=None)
+            return rx.channels[weak]
+        rx._refresh, rx._start_channel = refresh, start
+        while rx._reacq and rx.ring.end < 120 * rx.fs:
+            rx._reacquire()
+            rx.ring.end += int(0.05 * rx.fs)
+        return rx, calls
+
+    rx, calls = receiver(found_at=3)
+    assert rx.channels[weak].doppler == 1234.0 and rx.channels[weak].eph == {"toe": 1}
+    tries = [c for c in calls if c[0] == "b2a"]
+    assert [ms for _, _, ms in tries] == [ms for _, ms in live.REACQ]      # longer each time
+    assert tries[-1][1] - tries[0][1] < 8.0          # within the guard's grace time
+    assert any("attempt 3" in m for m in rx.messages)
+    # given up: the next search comes at once and looks for its system
+    assert sum("left to the search" in m for m in rx.messages) == 1
+    assert rx._next_system == 1 and rx.next_search < rx.ring.end + 2 * rx.fs
+
+
+def test_gap_seen_when_the_estimate_finds_no_signal_at_all(monkeypatch):
+    """Live run of 19 Dec 2026, gap at 1775 s: of five satellites one had no C/N0 value
+    for 4 s, two read 25 and 27 dB-Hz, two held on. The channel without any value was
+    left out, 2 of 5 were too few, and the position ran 10 km off."""
+    def run(probe=32.0):                             # the one satellite asked is too weak
+        rx = _l5_receiver()
+        _l5_channels(rx, 5, 0, level=36.0)
+        ch = [lc.tracker.data["cn0"] for lc in rx.channels.values()]
+        ch[0][-1000:] = np.nan
+        ch[1][-1000:], ch[2][-1000:] = 27.0, 25.0
+        for c in ch:
+            c[-150:] = np.nan                        # the unfinished block
+        gaps = []
+        rx._gap_start = lambda t, entries, how: gaps.append(how)
+        rx._code_shift = lambda sid, lc: 2383.0
+        rx._loss_entry = lambda sid, lc: {"prn": sid % 100, "system": "e5a", "doppler": 0.0}
+        rx._refresh = lambda f, **kw: {**f, "cn0": probe}
+        rx._fade_check()
+        return gaps, ch
+    gaps, ch = run()
+    assert len(gaps) == 1 and "off their code" in gaps[0]
+    assert "faded at once" in run(probe=38.0)[0][0]
+    assert live._dipped(ch[0], 1000) and live._faded(ch[0], 1000)
+    assert not live._faded(ch[4], 1000) and not live._dipped(ch[4], 1000)   # only unfinished
+    monkeypatch.setattr(live, "_recent_cn0", lambda c, p: c[-500:][np.isfinite(c[-500:])])
+    assert not run()[0]                              # as before
+
+
+def test_satellites_given_up_just_before_the_gap_are_searched_too():
+    """Live run of 19 Dec 2026, 1475 s: two satellites were declared lost 0.1 s before
+    the gap was noticed and left out; one stayed away for the rest of the run."""
+    from types import SimpleNamespace
+    rx = _l5_receiver()
+    _l5_channels(rx, 3, 0)
+    rx.jumps, rx.data_gaps = 0, []
+    rx.estimator = SimpleNamespace(restart=lambda: None)
+    rx._loss_entry = lambda sid, lc: {"sid": sid, "t": 100.0}
+    known = next(iter(rx.channels))
+    rx._recent_losses = [{"sid": po.sat_id("b2a", 32), "t": 99.9}, {"sid": known, "t": 97.0},
+                         {"sid": po.sat_id("e5a", 9), "t": 80.0}]      # long ago: not this gap
+    rx._gap_start(100.0, [], "test")
+    assert sorted(x["sid"] for x in rx._reacq) == sorted(
+        [po.sat_id("e5a", p) for p in (1, 2, 3)] + [po.sat_id("b2a", 32)])
+    assert rx._recent_losses == [] and not rx.channels

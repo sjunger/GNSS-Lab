@@ -82,6 +82,8 @@ class AcqParams:
     max_sat_doppler: float = 6000.0  # plausibility limit |sat Doppler| [Hz]
     max_ppm: float = 5.0            # plausibility limit crystal offset [ppm] (TCXO ±0.5…2 ppm)
     code_doppler: bool = True       # code Doppler correction across blocks
+    fine_doppler: bool = True       # L5 band: fine Doppler of what was found (aligned_doppler,
+                                    # 80 % of the time of a search for one satellite)
     prns: Sequence[int] = PRNS
     system: str = "gps"             # "gps" (C/A, 1 ms), "galileo" (E1-B/C, 4 ms, BOC)
                                     # or "beidou" (B1C, 10 ms, BOC)
@@ -526,7 +528,7 @@ def acquire(iq: np.ndarray, par: AcqParams, start_sample: int = 0,
         doppler_profile={p: raw["profile"][i] for i, p in enumerate(prns)},
         start_sample=start_sample, surfaces=raw["surfaces"],
     )
-    if par.system in ("l5", "e5a", "b2a"):
+    if par.system in ("l5", "e5a", "b2a") and par.fine_doppler:
         aligned_doppler(res, iq[:par.ms * samples_per_ms(par.fs)])
     check_plausibility(res, offset_hz, offset_source, offset_prior)
     res.compute_time = time.time() - t0

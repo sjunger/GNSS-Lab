@@ -102,6 +102,10 @@ CARRIER = {"b1i": b1i_mod.F_CARRIER, "glonass": glo.F_CENTER,
 # orbit of a signal: the almanac of the system on L1 (stage 10: L5 band; B1I)
 ORBIT_SYSTEM = {"l5": "gps", "e5a": "galileo", "b2a": "beidou", "b1i": "beidou"}
 L5_LIVE_FS = 10e6
+# attempts to find a satellite again after a data gap: (wait since the attempt before [s],
+# integration [ms]). A satellite at 35 dB-Hz was found in 16 of 25 searches of 40 ms and
+# in 25 of 25 of 80 ms (B2a, real signal). All within the guard's grace time of 10 s.
+REACQ = ((0.0, 80), (0.5, 80), (1.5, 120), (3.0, 200))
 L5_LIVE_FILTER = 9e6
 
 
@@ -298,14 +302,29 @@ def _doppler_before_fade(cn0: np.ndarray, f_carrier: np.ndarray, per_s: int
     return float(np.median(fc)) if fc.size else None
 
 
+def _recent_cn0(cn0: np.ndarray, per_s: int) -> np.ndarray:
+    """C/N0 values of the last 0.5 s. The estimate comes in blocks, written backwards:
+    the newest, unfinished one is still empty. With 1-ms code periods a block lasts
+    200 ms; an empty value before that means that the estimate found no signal at all
+    (half of all blocks on pure noise) and counts as 20 dB-Hz. Left out, it hid the
+    channels that had lost the most (live run of 19 Dec 2026: two of 16 gaps noticed
+    3–4 s late, positions up to 10 km off)."""
+    c = cn0[-int(0.5 * per_s):]
+    good = np.isfinite(c)
+    if per_s != 1000 or good.all():
+        return c[good]
+    filled = int(np.flatnonzero(good)[-1]) + 1 if good.any() else 0
+    c = c[:max(filled, c.size - 199)]                  # without the unfinished block
+    return np.where(np.isfinite(c), c, 20.0)
+
+
 def _faded(cn0: np.ndarray, per_s: int) -> bool:
     """C/N0 just fell far below the channel's own level (below 30 dB-Hz and more than
     10 dB under the median of the 10 s before): the loop no longer follows the
     signal – after a sample jump for up to 2 s until the loss is declared. Its
     pseudorange would pull the position by hundreds of metres. A steadily weak
     signal does not count."""
-    recent = cn0[-int(0.5 * per_s):]
-    recent = recent[np.isfinite(recent)]
+    recent = _recent_cn0(cn0, per_s)
     before = cn0[-int(11 * per_s):-int(1 * per_s)]
     before = before[np.isfinite(before)]
     if not recent.size or before.size < per_s:
@@ -319,8 +338,7 @@ def _dipped(cn0: np.ndarray, per_s: int) -> bool:
     satellite of the L5 band at 34–38 dB-Hz this is all that a sample jump shows
     (the estimate without a signal reads 25–28 dB-Hz, so _faded never sees it). Too
     weak a sign by itself – see _code_shift."""
-    recent = cn0[-int(0.5 * per_s):]
-    recent = recent[np.isfinite(recent)]
+    recent = _recent_cn0(cn0, per_s)
     before = cn0[-int(11 * per_s):-int(1 * per_s)]
     before = before[np.isfinite(before)]
     if not recent.size or before.size < per_s:
@@ -1710,13 +1728,15 @@ class LiveReceiver:
         self.report(f"search done ({res['compute_time']:.1f} s): "
                     + (("new " + ", ".join(new)) if new else "no new satellites"))
 
-    def _refresh(self, f: dict, quiet: bool = False, span: float = 250.0) -> Optional[dict]:
+    def _refresh(self, f: dict, quiet: bool = False, span: float = 250.0,
+                 ms: Optional[int] = None) -> Optional[dict]:
         """Re-acquire one satellite in the latest signal around its known Doppler
-        (±span Hz): GPS and B1I over 40 ms, Galileo and BeiDou B1C over 200 ms.
-        A narrow span (Doppler known to a few Hz) gets finer steps."""
+        (±span Hz): GPS, B1I, GLONASS and the L5 band over ms (default 40 ms), Galileo
+        and BeiDou B1C over 200 ms. A narrow span (Doppler known to a few Hz) gets
+        finer steps; in the L5 band its Doppler is then only that of the grid."""
         from .acquisition import AcqParams, acquire
         system = f.get("system", "gps")
-        ms = 40 if system in ("gps", "b1i", "glonass") + L5_BAND else 200
+        ms = (ms or 40) if system in ("gps", "b1i", "glonass") + L5_BAND else 200
         iq, start = self._ring(system).latest(ms * samples_per_ms(self.fs))
         kw = dict(ms=ms, prns=[f["prn"]], doppler_center=f["doppler"], doppler_max=span)
         fine = span <= 100.0
@@ -1730,7 +1750,7 @@ class LiveReceiver:
             par = glo.acq_params(self.fs, doppler_step=25.0 if fine else 125.0, **kw)
         elif system in L5_BAND:
             par = {"l5": l5_mod, "e5a": e5a_mod, "b2a": b2a_mod}[system].acq_params(
-                self.fs, doppler_step=25.0 if fine else 125.0, **kw)
+                self.fs, doppler_step=25.0 if fine else 125.0, fine_doppler=not fine, **kw)
         else:
             par = AcqParams(fs=self.fs, doppler_step=25.0 if fine else 125.0, **kw)
         try:
@@ -1798,6 +1818,10 @@ class LiveReceiver:
             self.lost[sid] = "data gap – re-acquiring"
             if x is not None:
                 entries.append(x)
+        # given up just before the gap was noticed: lost to the same gap
+        have = {x["sid"] for x in entries}
+        entries += [x for x in self._recent_losses if t - x["t"] <= 5.0 and x["sid"] not in have]
+        self._recent_losses = []
         self._jump_until = t + 10.0
         self.jumps += 1
         self.data_gaps.append({"t": t, "sats": len(entries)})
@@ -1836,12 +1860,16 @@ class LiveReceiver:
             return                               # level rose: a jammer, not a gap
         entries = [x for sid, lc in faded if (x := self._loss_entry(sid, lc)) is not None]
         if len(entries) < 3:
+            self._dip_check(t)
             return
         probe = max(entries, key=lambda x: x["system"] in ("gps", "b1i"))   # 40-ms search
         f = self._refresh({"prn": probe["prn"], "system": probe["system"],
                            "doppler": probe["doppler"], "cn0": 0.0}, quiet=True, span=100.0)
         if f is None or f["cn0"] < 33.0:
-            return                               # no signal: shadow – trackers coast
+            # no signal: shadow – trackers coast; or the one satellite asked was too
+            # weak (L5 band): then the code phases decide
+            self._dip_check(t)
+            return
         self._gap_start(t, [], f"{len(entries)} channels faded at once")
 
     def _dip_check(self, t: float) -> None:
@@ -1891,7 +1919,7 @@ class LiveReceiver:
         if x is None:
             return None
         f = self._refresh({"prn": x["prn"], "system": x["system"], "doppler": x["doppler"],
-                           "cn0": 0.0}, quiet=True, span=100.0)
+                           "cn0": 0.0}, quiet=True, span=100.0, ms=80)
         if f is None:
             return None
         v = lc.tracker
@@ -1900,27 +1928,42 @@ class LiveReceiver:
         return (d + period / 2) % period - period / 2
 
     def _reacquire(self) -> None:
-        """One satellite per step (an acquisition takes 0.1–0.3 s)."""
-        while self._reacq:
-            x = self._reacq.pop(0)
-            if x["sid"] in self.channels:
-                continue
-            f = self._refresh({"prn": x["prn"], "system": x["system"], "doppler": x["doppler"],
-                               "cn0": 0.0}, quiet=True, span=100.0)
-            name = po.sat_label(x["sid"])
-            if f is None:
-                self.report(f"{name}: not found again after the jump – left to the search")
-                return
-            # the search's Doppler (1-ms blocks) is good to some ten Hz only, the one
-            # from before the jump to a few Hz: the search gives the code phase
-            f["doppler"] = x["doppler"]
-            lc = self._start_channel(f, max(self.ring.begin, self.ring.end - int(0.2 * self.fs)))
-            if x.get("eph") is not None:
-                lc.eph, lc.eph_source, lc.week = x["eph"], x["eph_source"], x["week"]
-            self.report(f"{name}: back after the jump ({f['cn0']:.0f} dB-Hz)")
-            if self.guard:
-                self.guard.gap_recovered(self.ring.end / self.fs, x["sid"])
+        """One satellite per step (an acquisition takes 0.05–0.3 s). One that is not
+        found is tried again after a moment with more signal (REACQ): weak satellites
+        often miss the short first search."""
+        now = self.ring.end / self.fs
+        self._reacq = [x for x in self._reacq if x["sid"] not in self.channels]
+        x = next((x for x in self._reacq if x.get("next", 0.0) <= now), None)
+        if x is None:
             return
+        self._reacq.remove(x)
+        tries = x.get("tries", 0)
+        f = self._refresh({"prn": x["prn"], "system": x["system"], "doppler": x["doppler"],
+                           "cn0": 0.0}, quiet=True, span=100.0, ms=REACQ[tries][1])
+        name = po.sat_label(x["sid"])
+        if f is None:
+            if tries + 1 < len(REACQ):
+                x["tries"], x["next"] = tries + 1, now + REACQ[tries + 1][0]
+                self._reacq.append(x)
+                return
+            self.report(f"{name}: not found again after the jump ({len(REACQ)} attempts) – "
+                        f"left to the search")
+            # no pause between the searches now, and its own system first
+            systems = list(self.par.systems)
+            if x["system"] in systems:
+                self._next_system = systems.index(x["system"])
+            self.next_search = min(self.next_search, self.ring.end + int(1.0 * self.fs))
+            return
+        # the search's Doppler (1-ms blocks) is good to some ten Hz only, the one
+        # from before the jump to a few Hz: the search gives the code phase
+        f["doppler"] = x["doppler"]
+        lc = self._start_channel(f, max(self.ring.begin, self.ring.end - int(0.2 * self.fs)))
+        if x.get("eph") is not None:
+            lc.eph, lc.eph_source, lc.week = x["eph"], x["eph_source"], x["week"]
+        self.report(f"{name}: back after the jump ({f['cn0']:.0f} dB-Hz"
+                    + (f", attempt {tries + 1}" if tries else "") + ")")
+        if self.guard:
+            self.guard.gap_recovered(now, x["sid"])
 
     # ---- navigation data ---------------------------------------------------
     def _navigation(self) -> None:

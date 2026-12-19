@@ -185,6 +185,10 @@ class GuardParams:
     # motion_gap_settle_s, at most motion_gap_max_s, and starts a new window.
     motion_gap_settle_s: float = 20.0
     motion_gap_max_s: float = 60.0
+    # Weak geometry: above this PDOP the filtered position wanders by 100 m (L5 band
+    # live, 19 Dec 2026: 88 m from the anchor at PDOP 70–80) – not judged, and a new
+    # window starts motion_gap_settle_s after it has become better.
+    motion_max_pdop: float = 20.0
     # stage 13: positions of a second band of the same antenna (e.g. L5/E5a while
     # L1/E1 is checked). A spoofer of one band moves only that one; the horizontal
     # distance between the bands at the same GPS time is judged.
@@ -382,6 +386,13 @@ class Guard:
         if self._first_fix is None:
             self._first_fix = t
         if t - self._first_fix < par.motion_settle_s:
+            return
+        if pdop > par.motion_max_pdop:
+            self._motion_hold = max(self._motion_hold, t + par.motion_gap_settle_s)
+            self._track.clear()
+            self._moving = 0
+            if self._anchor is not None:
+                self._set(t, "motion", 0, f"not judged (weak geometry, PDOP {pdop:.0f})")
             return
         if t < max(self._motion_hold, self._lost_until):
             self._track.clear()

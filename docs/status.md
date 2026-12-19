@@ -70,10 +70,9 @@ recordings work too.
   unhealthy. 30-min live runs (18/19 December 2026): data gaps are now
   noticed with few weak satellites too (common code shift), and weak
   satellites are found again after a gap (up to four attempts). A run
-  with 40 gaps had no wrong position. Since the
-  HackRF is read by a process of its own: one 30-min run without any gap
-  (before: 3–40 per run; stage 10). Open: confirm this with further runs; the
-  first position after 300 s and more with few satellites; 20–30 s without a
+  with 40 gaps had no wrong position. Since the HackRF is read by a process of
+  its own: 30 and 60 min without any gap (before: 3–40 in 30 min; stage 10).
+  Open: the first position after 300 s and more with few satellites; 20–30 s without a
   position after a gap until the next time marks.
 * **Cache emptied by macOS (fixed):** ephemerides, almanacs and the OSNMA
   files in `~/Library/Caches/GNSS-Lab` were gone on 18 December 2026, most

@@ -555,9 +555,14 @@ longer than 3 s (run E: 882). First position after 29 s; distance from the
 median position 2.2 m (median), 11 m (95 %), at most 24 m (run E: 2.4, 13 and
 63 m); no guard finding. Mean load 57 %.
 
-One run is no proof: run C had only 3 gaps with the old reading thread. The
-exact step that held the thread up is not identified either. But all five
-earlier runs had gaps, and the pattern pointed at the receiver itself.
+**Control run G** (the same day, 14:58, 60 min): again **no data gap**, 3563
+positions without a pause longer than 3 s, first position after 37 s. Only five
+to seven satellites, poor geometry (median PDOP 13): distance from the median
+position 2.7 m (median), 7 m (95 %), at most 9 m. The guard reported one new
+spectral line at +4131 kHz for 10 s. Mean load 51 %.
+
+So 90 min without a gap, after 3–40 gaps in each of the five 30-min runs with
+the reading thread. The exact step that held the thread up is not identified.
 Recordings at 20 MS/s had gaps without any live processing (stage 7), so a
 second cause remains.
 

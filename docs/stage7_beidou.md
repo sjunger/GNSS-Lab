@@ -818,7 +818,21 @@ are left out. The pieces fit into the processor's cache.
 
 The bands are the same: largest difference 0.0004 LSB, 99.998 % of the int8 values identical,
 the rest differ by one step on the edge of rounding. Nothing was dropped in the replays, and the
-receiver no longer fell more than 1 s behind (before in both runs that report it). Not yet checked with a HackRF.
+receiver no longer fell more than 1 s behind (before in both runs that report it).
+
+**With the HackRF** (23:00, 300 s, the failed run of 22:26 repeated: 26 load threads from 60 to 240 s; other
+programs took up to 7.9 cores in the first minute as well):
+
+* **No overrun, nothing dropped or filled.** Split 18 % of a core over the whole run (85 and
+  79 % in the two runs before), tracking 39 %.
+* First position after 35.8 s, 264 positions without a pause; horizontal error 4.8 m median, 19 m at
+  95 % (the run of 18:32 against the same reference: 6.4 and 41 m).
+* The 7 overruns of the run at 22:26 did not come back, although searches ran on the fast cores in
+  the first minute with 5 to 8 cores taken by other programs. One run does not rule the search out.
+* **Under full load the search still starves:** the BeiDou search took 218.8 s, as before the change
+  (211 s), and ended with the load. It begins before the load, but the load threads have a
+  higher priority. After the load: B1I 7.3 s, GPS 0.9 s, Galileo 7.9 s.
+* No satellite was refused for load, so taking them later has still not been seen live.
 
 ### Ten minutes at 20 MS/s checked for gaps (25 December 2026)
 

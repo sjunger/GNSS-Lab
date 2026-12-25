@@ -33,7 +33,9 @@ them. The USB thread of the library runs in the reader process and gets the same
 as the tracking (next but one paragraph). Recordings (`gnsslab record`) and the wideband mode
 still use `hackrf_transfer`. Measured with a stand-in for the library
 ([stage 16](stage16_two_hackrfs.md#second-hackrf-in-its-own-process-24-december-2026)): nothing
-lost beside 26 threads of other programs. **Not yet tried with a real HackRF.**
+lost beside 26 threads of other programs. With two real HackRFs at 4 MS/s nothing was lost
+in ten minutes either ([live run](stage16_two_hackrfs.md#live-run-with-direct-reading-through-libhackrf-25-december-2026-1527));
+the level of one of them was lower than before, cause open.
 
 **Reading process.** A process of its own (`gnsslab/hackrfreader.py`) reads
 and does nothing else. In a thread of the receiver it would share

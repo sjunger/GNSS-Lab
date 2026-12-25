@@ -810,6 +810,34 @@ Ten minutes, both HackRFs, window covered from 25 s on, same setup as at 21:02.
 * **Position:** horizontal error 4.8 m (median) until 480 s and 4.4 m afterwards. The height was
   7.3 m too low, afterwards 10.3 m; the cause of this is still open.
 
+## Live run with direct reading through libhackrf (25 December 2026, 15:27)
+
+First run with two real HackRFs in which the reader processes receive through libhackrf;
+no `hackrf_transfer` ran. Ten minutes in the interface, HackRF A on L2C, B on L1/E1, 4 MS/s,
+antennas indoors at the window. Other programs took 2.6 cores in the median and up to 7.5
+(24 December, 23:40: 0.8 and 1.8).
+
+| | 24 December, 23:40 | 25 December, 15:27 |
+|---|---|---|
+| Reading | `hackrf_transfer` | libhackrf |
+| Samples lost A / B | 0 / 0 s | 0 / 0 s |
+| First position | 38.8 s | 64.8 s |
+| Positions, gaps | 568, none | 542, none |
+| Horizontal error to 480 s, median / 95 % | 3.3 / 8.6 m | 4.4 / 7.6 m |
+| Height error to 480 s, median | −3.3 m | −0.7 m |
+| Level of HackRF A | −28.1 … −28.4 dBFS | −30.8 … −31.0 dBFS |
+
+* The satellites differ between the runs, so the errors do not compare the ways of reading.
+* The first position came later because A got its ephemerides only at 64.7 s; the tie of
+  the two HackRFs followed at 69.0 s. Earlier runs needed 37 to 70 s.
+* One satellite was lost, the weak G04 L2C (24 dB-Hz).
+* Stop took 0.5 s, a second start and closing the window while receiving worked.
+* **Open: the level of HackRF A** is 2.6 dB lower than on the evening before. It also
+  differed between earlier runs (−26.1 dBFS on 23 December, −28.8 dBFS on 24 December, all with
+  `hackrf_transfer`), but was never this low. Whether the new way of reading has a part in it
+  is not known. The C/N0 values are not conspicuous (strongest L2C satellite 42 dB-Hz).
+  The level of HackRF B was not recorded.
+
 ## Why is the height too low?
 
 In 14 live runs with two HackRFs from 21 to 24 December 2026 the height was 3.7 m too low on

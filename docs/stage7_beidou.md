@@ -601,7 +601,8 @@ The cause lies outside GNSS-Lab and stays open. In practice: check every
 10 MS/s where it suffices. Live operation bridges the gaps anyway.
 
 **RAM buffer:** `gnsslab record` (and the recording in the user interface)
-lets hackrf_transfer write into a pipe; a thread of its own keeps it empty
+lets the program that reads the HackRF (since 25 December 2026 our own with libhackrf,
+[stage 5](stage5_live.md), before that hackrf_transfer) write into a pipe; a thread keeps it empty
 and another writes to disk, with up to `--buffer-mb` (default 1024 MB, 25 s
 at 20 MS/s) in between. It takes up stalls of a slow or full disk; it does
 not prevent the gaps above. How full it got is printed at the end and kept

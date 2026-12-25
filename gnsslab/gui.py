@@ -825,7 +825,7 @@ class RecordTab(QtWidgets.QWidget):
     # ---- recording with the HackRF (receive only)
     def _record_box(self):
         settings = self.main.settings
-        box = QtWidgets.QGroupBox("Record with the HackRF – receive only (hackrf_transfer -r)")
+        box = QtWidgets.QGroupBox("Record with the HackRF – receive only")
         h = QtWidgets.QHBoxLayout(box)
         self.r_duration = _number_field(float(settings.value("record/duration", 60)), 1, 3600, 0,
                                         10, "s")
@@ -935,7 +935,6 @@ class RecordTab(QtWidgets.QWidget):
         except (ValueError, FileNotFoundError) as e:
             QtWidgets.QMessageBox.warning(self, "Recording", str(e))
             return
-        b = rec.cmd
         settings = self.main.settings
         settings.setValue("record/duration", par.duration)
         settings.setValue("record/lna", par.lna)
@@ -947,15 +946,15 @@ class RecordTab(QtWidgets.QWidget):
         self.r_buffer = ""
         self.r_cancelled = False
         self.p_level.clear()
-        self.main.log("Recording (receive only, through a RAM buffer): " + " ".join(b)
+        self.main.log("Recording (receive only, through a RAM buffer): " + rec.source
                       + f" → {path}")
         self.r_button.setText("Stop")
         self.r_progress.setValue(0)
-        self.r_status.setText("Starting hackrf_transfer …")
+        self.r_status.setText("Starting the HackRF …")
         try:
             self.proc = rec.start()
         except OSError:
-            self.main.log("hackrf_transfer could not be started.")
+            self.main.log("The reception could not be started.")
             self._clean_up()
             return
         self.r_timer = QtCore.QTimer(self)
@@ -1014,7 +1013,7 @@ class RecordTab(QtWidgets.QWidget):
         if self.r_cancelled:
             self.r_status.setText(f"Cancelled after {duration:.1f} s – {path}")
         elif n == 0 or (code != 0 and n < self.r_par.samples):
-            self.r_status.setText(f"hackrf_transfer reports error {code}. HackRF connected, "
+            self.r_status.setText(f"The reception ended with error {code}. HackRF connected, "
                                   "PortaPack in HackRF mode?")
             self.main.log(f"Recording failed (code {code}).")
             return

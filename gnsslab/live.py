@@ -452,8 +452,8 @@ class HackRFSource(Source):
     process=True: a process of its own reads (hackrfreader), so that tracking and
     navigation cannot hold it up: directly through libhackrf (hackrflib) if it is
     installed with hackrf_transfer, else the standard output of hackrf_transfer. The
-    wideband split process reads hackrf_transfer with a thread (process=False): it is
-    such a process already and may not start another one."""
+    wideband split process (process=False) reads with a thread from a pipe: from our own
+    program with libhackrf (hackrfreader.stream_command) or from hackrf_transfer."""
     name = "HackRF"
     READ_QUEUE_S = 10.0                        # blocks waiting between the processes
 
@@ -468,7 +468,7 @@ class HackRFSource(Source):
         par = hackrf.RecordParams(**{**par.__dict__, "duration": None})
         self.par, self.program = par, prog
         self.command = hackrf.command("-", par, prog)      # checks: receive only
-        self.library = hackrflib.find(prog) if process else None
+        self.library = hackrflib.find(prog)
         self.capture = capture
         self.messages: deque = deque(maxlen=20)
         self.proc: Optional[subprocess.Popen] = None
@@ -548,7 +548,11 @@ class HackRFSource(Source):
 
     def _run_thread(self) -> None:
         hackrf.check_receive_only(self.command)
-        self.proc = subprocess.Popen(self.command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        run = self.command
+        if self.library is not None:
+            from .hackrfreader import stream_command
+            run = stream_command(self.library, self.par)
+        self.proc = subprocess.Popen(run, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      stdin=subprocess.DEVNULL)
         threading.Thread(target=self._stderr, daemon=True).start()
         fh = open(self.capture, "wb") if self.capture else None
@@ -567,6 +571,7 @@ class HackRFSource(Source):
                 fh.close()
             if self.proc.poll() is None:
                 self.proc.terminate()
+                self.proc.stdout.close()              # what still waits is not wanted
                 try:
                     self.proc.wait(3)
                 except subprocess.TimeoutExpired:
@@ -574,7 +579,8 @@ class HackRFSource(Source):
             code = self.proc.wait()
             if code not in (0, None) and not self._stop.is_set():
                 last = " | ".join(list(self.messages)[-3:])
-                self.error = f"hackrf_transfer exited (code {code}): {last}"
+                self.error = last if self.library is not None and last else \
+                    f"hackrf_transfer exited (code {code}): {last}"
 
 
 SEARCH_FFT_WORKERS = 2

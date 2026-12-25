@@ -13,7 +13,7 @@ import time
 import numpy as np
 import pytest
 
-from gnsslab import hackrf, hackrflib, live
+from gnsslab import hackrf, hackrflib, hackrfreader, live
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB = "libhackrf.0.dylib" if sys.platform == "darwin" else "libhackrf.so.0"
@@ -82,9 +82,6 @@ def test_library_only_next_to_the_program(tmp_path):
 @needs_cc
 def test_back_to_hackrf_transfer(home, monkeypatch):
     assert _source(home).library == str(home / "lib" / LIB)
-    wide = live.HackRFSource(hackrf.RecordParams(), process=False,
-                             program=str(home / "bin" / "hackrf_transfer"))
-    assert wide.library is None                       # the wideband split uses the program
     monkeypatch.setenv(hackrflib.FORCE_PROGRAM, "1")
     assert _source(home).library is None
 
@@ -140,8 +137,10 @@ def test_receiver_held_up(home):
     for _ in range(3):
         sum(range(int(3e7)))                          # one C call that keeps the lock
         blocks += q.fetch(100)
-    time.sleep(1.2)                                   # the next status
-    blocks += q.fetch(100)
+    end = time.time() + 1.2                           # the next status; the receiver goes on
+    while time.time() < end:                          # taking blocks (its queue holds 2 s)
+        blocks += q.fetch(100)
+        time.sleep(0.01)
     q.stop()
     q.wait(10)
     blocks += q.fetch(1000)
@@ -167,3 +166,91 @@ def test_errors_are_reported(home, tmp_path, monkeypatch):
     q.wait(15)
     assert "reception ended" in q.error
     assert [n for n, _ in _calls(tmp_path)[-3:]] == ["stop_rx", "close", "exit"]
+
+
+def _pattern(n: int, first: int = 0) -> np.ndarray:
+    """Bytes of the stand-in from byte `first` on."""
+    return ((np.arange(first, first + n) // 1000) % 100).astype(np.int8)
+
+
+@needs_cc
+def test_recording(home, tmp_path):
+    """The whole recording at 20 MS/s to the exact length; status lines as before."""
+    lines, target = [], str(tmp_path / "r.bin")
+    par = hackrf.RecordParams(duration=2.3, fs=20e6, bandwidth=20e6)
+    rec = hackrf.Recorder(target, par, str(home / "bin" / "hackrf_transfer"),
+                          output=lines.append)
+    assert rec.source.startswith("libhackrf")
+    rec.start()
+    assert rec.wait() == 0
+    np.testing.assert_array_equal(np.fromfile(target, np.int8), _pattern(par.bytes))
+    values = [v for v in map(hackrf.parse_status_line, lines) if "dbfs" in v]
+    assert values and all(abs(v["dbfs"] + 3.9) < 0.15 and v["overflows"] == 0
+                          and 35 < v["mb"] < 50 for v in values)
+    assert [n for n, _ in _calls(tmp_path)[-3:]] == ["stop_rx", "close", "exit"]
+    assert not (home / "bin" / "hackrf_transfer.started").exists()
+
+
+@needs_cc
+def test_recording_stopped_and_failed(home, tmp_path, monkeypatch):
+    prog = str(home / "bin" / "hackrf_transfer")
+    target = str(tmp_path / "s.bin")
+    rec = hackrf.Recorder(target, hackrf.RecordParams(duration=60, fs=4e6), prog,
+                          output=lambda z: None).start()
+    end = time.time() + 15
+    while rec.written < 4e6 and time.time() < end:
+        time.sleep(0.02)
+    rec.stop()
+    assert rec.wait() == 0 and rec.written >= 4e6
+    np.testing.assert_array_equal(np.fromfile(target, np.int8), _pattern(rec.written))
+    assert [n for n, _ in _calls(tmp_path)[-3:]] == ["stop_rx", "close", "exit"]
+    monkeypatch.setenv("FAKE_HACKRF_FAIL", "open")
+    lines = []
+    rec = hackrf.Recorder(target, hackrf.RecordParams(duration=1), prog, output=lines.append)
+    rec.start()
+    assert rec.wait() == 1 and rec.written == 0
+    assert any("opening failed" in z for z in lines)
+
+
+def test_pipe_not_read_in_time():
+    """Too much waiting: zeros instead of samples, the length stays right."""
+    r, w = os.pipe()
+    pipe = hackrfreader._Pipe(w, limit=300_000, total=950_000)
+    data = _pattern(1_000_000).tobytes()
+    for k in range(0, 1_000_000, 100_000):            # the writer has not started yet
+        pipe.emit(k, data[k:k + 100_000], 0.0)
+    assert pipe.done.is_set() and pipe.lost == 650_000
+    pipe.thread.start()
+    got = b""
+    while len(got) < 950_000:
+        got += os.read(r, 1 << 20)
+    pipe.finish()
+    os.close(w)
+    assert os.read(r, 10) == b""
+    os.close(r)
+    assert got == data[:300_000] + bytes(650_000)
+
+
+@needs_cc
+def test_wideband(home, tmp_path):
+    """The split process of the wideband mode reads through the library as well."""
+    inner = live.HackRFSource(hackrf.RecordParams(fs=20e6, bandwidth=20e6), process=False,
+                              program=str(home / "bin" / "hackrf_transfer"))
+    q = live.WideSource(inner)
+    q.start()
+    n, end = 0, time.time() + 30
+    while n < 6e6 and time.time() < end:
+        for start, iq in q.fetch(100):
+            assert start == n
+            assert q.take_band(start).size == iq.size
+            n += iq.size
+        time.sleep(0.01)
+    info = dict(q.info)
+    began = time.time()
+    q.stop()
+    q.wait(10)
+    assert n >= 6e6 and q.error is None and q.dropped == 0 and q.time_reliable
+    assert info["overflows"] == 0 and info["filled"] == 0
+    assert time.time() - began < 3
+    assert [n for n, _ in _calls(tmp_path)[-3:]] == ["stop_rx", "close", "exit"]
+    assert not (home / "bin" / "hackrf_transfer.started").exists()

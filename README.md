@@ -163,8 +163,9 @@ file is taken over and checked. On the command line:
 gnsslab record gps_l1_60s.bin --duration 60          # LNA 32 dB, VGA 30 dB, antenna power on
 ```
 
-GNSS-Lab calls `hackrf_transfer` for this (package `hackrf`, e.g. `brew install
-hackrf`), and **only with `-r` (receive)**. Commands with a transmit option
+GNSS-Lab needs the package `hackrf` for this (e.g. `brew install hackrf`) and **only
+receives**: it reads through the library libhackrf, of which it uses receive functions only,
+or without the library through `hackrf_transfer -r`. Commands with a transmit option
 (`-t`, `-c`, `-x`, `-R`) are rejected before the start. A PortaPack must be in
 HackRF mode. The antenna power (bias tee, 3.3 V) supplies an active antenna.
 For ephemerides (stages 3/4) record at least 40 s, better 60 s (480 MB at 4 MS/s).
@@ -305,9 +306,9 @@ gnsslab/
   osnma.py         stage 6B: OSNMA – TESLA keys, tags, DSM-KROOT/PKR, ECDSA P-256
   sbas.py          stage 6D: EGNOS/SBAS – tracking (2 ms symbols), Viterbi, messages, corrections
   plots.py         plots for the command line (matplotlib)
-  hackrf.py        recording via hackrf_transfer (receive only, transmit options blocked)
-  hackrflib.py     live: receives through libhackrf (receive functions only)
-  hackrfreader.py  live: reads the HackRF in a process of its own
+  hackrf.py        recording through a RAM buffer (receive only, transmit options blocked)
+  hackrflib.py     receives through libhackrf (receive functions only)
+  hackrfreader.py  reads the HackRF in a process of its own (live, recordings, wideband)
   secondprocess.py live: receiver of the second HackRF in a process of its own (stage 16)
   priority.py      live: precedence over other programs for the receiving threads (macOS)
   cli.py           command line `gnsslab`

@@ -2441,14 +2441,14 @@ def cmd_record(args):
           + (f" – full {rec.full} time(s): the disk could not keep up, samples may be "
              f"missing" if rec.full else ""))
     if rc != 0 and not rec.written:
-        sys.exit(f"hackrf_transfer ended with error {rc} (HackRF connected? PortaPack in "
+        sys.exit(f"the reception ended with error {rc} (HackRF connected? PortaPack in "
                  f"HackRF mode?)")
     n = os.path.getsize(args.output) // 2
     _write_rec_meta(args, par, start, n, overruns, buffer={"mb": args.buffer_mb,
                                                            "peak_mb": round(rec.peak_mb, 1),
                                                            "full": rec.full})
     if overruns:
-        print(f"\nWarning: hackrf_transfer dropped samples {sum(o['count'] for o in overruns)}"
+        print(f"\nWarning: the HackRF dropped samples {sum(o['count'] for o in overruns)}"
               f" time(s) (overruns, around " + ", ".join(f"{o['t_s']:.0f} s" for o in overruns[:8])
               + "). " + ("'gnsslab split' finds and fills the gaps." if args.wide else
                          f"Find and fill them: gnsslab gaps {args.output} --repair FIXED.bin"))
@@ -3143,7 +3143,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--save", metavar="PNG", help="save the plot to a file")
     p.set_defaults(func=cmd_info)
 
-    p = sub.add_parser("record", help="record with the HackRF (receive only, hackrf_transfer -r)")
+    p = sub.add_parser("record", help="record with the HackRF (receive only)")
     p.add_argument("output", help="target file (int8, like hackrf_transfer)")
     p.add_argument("--duration", type=float, default=60.0, help="duration [s] (default 60)")
     p.add_argument("--serial", metavar="DIGITS",

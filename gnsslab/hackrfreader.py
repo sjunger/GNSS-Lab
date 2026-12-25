@@ -11,11 +11,18 @@ library runs in this process, with precedence over other programs.
 
 Messages to the parent: ("data", first byte, raw bytes, time of arrival),
 ("info", dict, messages) and at the end ("end", error text or None).
+
+Recordings and the wideband mode read a pipe instead: stream_command() starts this module
+as a program that behaves like "hackrf_transfer -r -" (samples on standard output, the
+same status lines on standard error) but reads through libhackrf and keeps up to
+STREAM_BUFFER_S of samples while nobody takes them.
 """
 
 from __future__ import annotations
 
+import json
 import multiprocessing as mp
+import os
 import queue
 import signal
 import subprocess
@@ -189,3 +196,128 @@ def read_worker(command: list, n_bytes: int, capture, out, stop, sent,
             out.put(("end", error))
         else:                                  # nobody reads the queue any more
             out.cancel_join_thread()
+
+
+# ---------------------------------------------------------------------------
+# The same as a program with a pipe (recordings, wideband mode)
+# ---------------------------------------------------------------------------
+STREAM_BLOCK = 262144                                 # bytes, one USB transfer
+STREAM_BUFFER_S = 10.0                                # 400 MB at 20 MS/s
+
+
+def stream_command(library: str, par) -> list:
+    """Command line of the program that reads with libhackrf into its standard output."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    # the package from here, nothing from the current directory
+    boot = (f"import sys; sys.path = [{root!r}] + [p for p in sys.path if p]; "
+            "from gnsslab.hackrfreader import stream_main; sys.exit(stream_main(sys.argv[1:]))")
+    return [sys.executable, "-c", boot, library, json.dumps(par.__dict__)]
+
+
+def status_line(info: dict) -> str:
+    """The values of the last second as hackrf_transfer prints them."""
+    line = f"{info.get('mb', 0.0):.1f} MB / 1.000 sec"
+    if "dbfs" in info:
+        line += f", average power {info['dbfs']:.1f} dBfs"
+    if "overflows" in info:
+        line += f", {info['overflows']} overruns, longest {info.get('longest_bytes', 0)} bytes"
+    return line
+
+
+class _Pipe:
+    """Blocks waiting for standard output. When there are too many, the new ones are
+    replaced by zeros of the same length: the time axis stays right."""
+
+    def __init__(self, fd: int, limit: int, total=None):
+        self.fd, self.limit, self.total = fd, limit, total
+        self.done = threading.Event()                 # all wanted samples received
+        self.broken = threading.Event()               # nobody reads the pipe any more
+        self.lost = 0                                 # bytes replaced by zeros
+        self._q: "queue.SimpleQueue" = queue.SimpleQueue()
+        self._waiting = 0
+        self._lock = threading.Lock()
+        self.thread = threading.Thread(target=self._write, daemon=True)
+
+    def emit(self, start: int, raw: bytes, arrived: float) -> None:
+        """On the USB thread."""
+        if self.done.is_set():
+            return
+        if self.total is not None and start + len(raw) >= self.total:
+            raw = raw[:self.total - start]
+            self.done.set()
+        with self._lock:
+            full = self._waiting + len(raw) > self.limit
+            if not full:
+                self._waiting += len(raw)
+        if full:
+            self.lost += len(raw)
+        self._q.put(len(raw) if full else raw)
+
+    def _write(self) -> None:
+        from . import priority
+        priority.prefer()
+        try:
+            while True:
+                item = self._q.get()
+                if item is None:
+                    return
+                view = memoryview(bytes(item) if isinstance(item, int) else item)
+                while view:
+                    view = view[os.write(self.fd, view):]
+                if not isinstance(item, int):
+                    with self._lock:
+                        self._waiting -= len(item)
+        except OSError:
+            self.broken.set()
+
+    def finish(self) -> None:
+        """Hands over what still waits; to be called when the reception has ended."""
+        self._q.put(None)
+        self.thread.join()
+
+
+def stream_main(args: list) -> int:
+    """Receives until the duration is reached or SIGTERM comes; exit code."""
+    from . import hackrf, hackrflib, priority
+    par = hackrf.RecordParams(**json.loads(args[1]))
+    stop = threading.Event()
+    signal.signal(signal.SIGINT, signal.SIG_IGN)      # Ctrl+C: the parent ends us
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    priority.prefer()
+
+    def say(text: str) -> None:
+        try:
+            print(text, file=sys.stderr, flush=True)
+        except OSError:
+            pass
+    pipe = _Pipe(sys.stdout.fileno(), int(STREAM_BUFFER_S * 2 * par.fs),
+                 None if par.duration is None else par.bytes)
+    rx, error, seen, lost = None, None, None, 0
+    try:
+        rx = hackrflib.Receiver(args[0], par, STREAM_BLOCK, pipe.emit)
+        pipe.thread.start()
+        rx.start()
+        say(rx.message)
+        while not (stop.is_set() or pipe.done.is_set() or pipe.broken.is_set()):
+            error = rx.poll()
+            if error:
+                break
+            if rx.info.get("mb") is not None and rx.last_status != seen:
+                seen = rx.last_status
+                say(status_line(rx.info))
+            if pipe.lost > lost:
+                say(f"samples not taken in time: {(pipe.lost - lost) / 2 / par.fs * 1e3:.0f} ms "
+                    "replaced by zeros")
+                lost = pipe.lost
+            pipe.done.wait(0.1)
+    except Exception as e:                            # noqa: BLE001 – reported to the parent
+        error = str(e)
+    finally:
+        if rx is not None:
+            rx.stop()                                 # first: the HackRF is free again
+    if pipe.thread.ident is not None and not pipe.broken.is_set():
+        pipe.finish()
+    if error:
+        say(error)
+        return 1
+    return 0

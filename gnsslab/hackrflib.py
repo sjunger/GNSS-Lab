@@ -220,6 +220,11 @@ class Receiver:
             self._status(now)
         return None
 
+    @property
+    def last_status(self) -> float:
+        """When info was refreshed last."""
+        return self._last_status
+
     def _status(self, now: float) -> None:
         """The values hackrf_transfer prints every second (hackrf.parse_status_line)."""
         with self._lock:

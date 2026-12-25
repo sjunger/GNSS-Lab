@@ -161,15 +161,18 @@ CHUNK = 1 << 20
 
 
 class Recorder:
-    """hackrf_transfer writes into a pipe; a reader thread keeps it empty and a
-    writer thread puts the samples on disk, with up to buffer_mb in between.
+    """A program that reads the HackRF writes into a pipe; a reader thread keeps it empty
+    and a writer thread puts the samples on disk, with up to buffer_mb in between.
+
+    The program is our own one with libhackrf (hackrfreader.stream_command), which takes
+    precedence over other programs; without the library it is hackrf_transfer (cmd).
 
     Written straight to the disk, a stall of the disk of a few milliseconds held
     up hackrf_transfer's USB callback and the HackRF dropped samples without any
     overrun report (18 December 2026, 20 MS/s on an SSD 90 % full: 7 gaps of
     0.6–11.6 ms in 300 s; on a RAM disk none). The buffer takes up such stalls.
 
-    Status lines of hackrf_transfer (standard error) go to output(line) from a
+    Its status lines (standard error) go to output(line) from a
     thread of their own; written, buffered and peak_mb tell how it is going."""
 
     def __init__(self, path: str, par: RecordParams, program: Optional[str] = None,
@@ -179,6 +182,9 @@ class Recorder:
             raise FileNotFoundError(INSTALL_HINT)
         self.path, self.par = path, par
         self.cmd = command("-", par, prog)               # checks: receive only
+        from . import hackrflib, priority
+        self.library = hackrflib.find(prog)
+        self._activity = priority.Activity()              # no App Nap while recording
         self.output = output
         self.limit = int(buffer_mb * 1e6)
         self._q: deque = deque()
@@ -195,8 +201,23 @@ class Recorder:
     def peak_mb(self) -> float:
         return self.peak / 1e6
 
+    @property
+    def source(self) -> str:
+        """What reads the HackRF, for messages."""
+        if self.library is None:
+            return " ".join(self.cmd)
+        p = self.par
+        return (f"libhackrf, {p.fs / 1e6:g} MS/s at {p.fc / 1e6:.3f} MHz, LNA {p.lna} dB, "
+                f"VGA {p.vga} dB, preamplifier {'on' if p.amp else 'off'}, antenna power "
+                f"{'on' if p.antenna_power else 'off'}")
+
     def start(self) -> "Recorder":
-        self.proc = subprocess.Popen(self.cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        run = self.cmd
+        if self.library is not None:
+            from .hackrfreader import stream_command
+            run = stream_command(self.library, self.par)
+        self._activity.begin()
+        self.proc = subprocess.Popen(run, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      bufsize=0)
         self._threads = [threading.Thread(target=f, daemon=True)
                          for f in (self._read, self._write, self._status)]
@@ -205,6 +226,8 @@ class Recorder:
         return self
 
     def _read(self):
+        from . import priority
+        priority.prefer()
         fd = self.proc.stdout.fileno()
         try:
             while True:
@@ -226,6 +249,8 @@ class Recorder:
                 self._cv.notify_all()
 
     def _write(self):
+        from . import priority
+        priority.prefer()                                 # shares Python's lock with _read
         try:
             with open(self.path, "wb") as f:
                 while True:
@@ -267,6 +292,7 @@ class Recorder:
         rc = self.proc.wait()
         for t in self._threads:
             t.join()
+        self._activity.end()
         if self.error is not None:
             raise OSError(f"writing {self.path} failed: {self.error}")
         return rc
@@ -274,10 +300,10 @@ class Recorder:
 
 def record(path: str, par: RecordParams, output=print,
            buffer_mb: float = BUFFER_MB) -> "Recorder":
-    """Records with hackrf_transfer (receive only) through the RAM buffer and passes
-    on its status lines. Returns the finished Recorder (exit code in .returncode)."""
+    """Records with the HackRF (receive only) through the RAM buffer and passes on the
+    status lines. Returns the finished Recorder (exit code in .returncode)."""
     rec = Recorder(path, par, output=output, buffer_mb=buffer_mb)
-    output("Starting: " + " ".join(rec.cmd) + f"  (RAM buffer {buffer_mb:g} MB → {path})")
+    output("Starting: " + rec.source + f"  (RAM buffer {buffer_mb:g} MB → {path})")
     rec.start()
     try:
         while rec.proc.poll() is None:

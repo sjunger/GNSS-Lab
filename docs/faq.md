@@ -142,7 +142,7 @@ explicit 20 MHz filter the HackRF would choose 15 MHz and cut the bands.
 ### Can a recording lose samples?
 
 Yes, at high sample rates. The HackRF streams over USB 2.0; at 20 MS/s
-(40 MB/s) a busy computer or a slow disk can make hackrf_transfer drop a
+(40 MB/s) a busy computer or a slow disk can make the HackRF drop a
 block now and then. The file looks normal (level and spectrum unchanged),
 but from that point all satellites are shifted by the same amount: every
 channel loses lock at the same moment. In the first wideband recording

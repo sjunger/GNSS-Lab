@@ -30,12 +30,22 @@ later be evaluated with stages 1–4.
 **Why not hackrf_transfer.** It is a program of its own at normal priority. With every core
 taken by other programs it gets none in time, and samples are lost before GNSS-Lab sees
 them. The USB thread of the library runs in the reader process and gets the same precedence
-as the tracking (next but one paragraph). Recordings (`gnsslab record`) and the wideband mode
-still use `hackrf_transfer`. Measured with a stand-in for the library
+as the tracking (next but one paragraph). Measured with a stand-in for the library
 ([stage 16](stage16_two_hackrfs.md#second-hackrf-in-its-own-process-24-december-2026)): nothing
 lost beside 26 threads of other programs. With two real HackRFs at 4 MS/s nothing was lost
 in ten minutes either ([live run](stage16_two_hackrfs.md#live-run-with-direct-reading-through-libhackrf-25-december-2026-1527)).
 Level and spectrum are the same as with `hackrf_transfer`.
+
+**Recordings and wideband mode.** `gnsslab record`, the recording in the user interface and
+the split process of the wideband mode start the same reading as a program of its own that
+behaves like `hackrf_transfer -r -`: samples on standard output, the same status lines
+(`hackrfreader.stream_command`). It keeps up to 10 s of samples in memory while nobody takes
+them; beyond that it puts zeros in place of the samples and says so, so that the time axis
+stays right. Without the library `hackrf_transfer` runs as before. Load test at 20 MS/s with a
+stand-in for the library, 26 threads of other programs for 14 s, all cores busy: recording of
+26 s complete, every byte right; wideband mode without a dropped or filled sample, at most
+0.1 s behind. **Not yet tried with a real HackRF.** The gaps at 20 MS/s that no program
+reports ([stage 7](stage7_beidou.md)) may have another cause; whether they become fewer is open.
 
 **Reading process.** A process of its own (`gnsslab/hackrfreader.py`) reads
 and does nothing else. In a thread of the receiver it would share

@@ -801,8 +801,9 @@ overruns, RAM buffer at most 4 MB. Other programs took 2.8 cores in the mean, 9.
 
 Recordings on 18 December had 0.3 to 1.4 gaps per minute, so about 3 to 14 would have been
 expected here. That speaks for the new way of reading, but gaps came in clusters, and it is
-one recording. Entries "0 gaps" of that table were made with the old version of the search
-and may not have been checked properly either.
+one recording. Of the entries "0 gaps" of that table, the one at 10 MS/s is most likely
+right: the saved result shows 6 satellites found, and minutes before and after the same search
+found gaps with almost the same ones. For the RAM disk no result was kept: not verifiable.
 
 **Built into `gnsslab gaps` and `gnsslab split`.** If fewer than 80 % of the short probes are
 usable on L1, the search repeats itself with long ones (120 ms every 0.25 s, satellites
@@ -817,6 +818,27 @@ two satellites. Tried with:
 | artificial, 24–25 dB-Hz | 0.77 ms | "not checked" |
 | L1 recording of 21 December (4 MS/s), 3 sections of 60 s | 9 gaps, as above | all found, moment within 2 ms, length within 0.1 samples |
 | the same recording, all 600 s | nothing | no gap, 2397 of 2397 steps checked (short probes: 1 of 2401 usable) |
+
+**Older recordings checked again.** All 13 kept recordings of 11 to 22 December for which the
+search has a band, 30 to 240 s long: every earlier result was right.
+
+| Recording | usable probes | gaps |
+|---|---|---|
+| L1, 11 December, wideband (split) | 960 of 960 | the three known ones |
+| L1, 14 December, 184 s | 735 of 735 | none |
+| L1, 17 December, 60 s | 240 of 240 | none |
+| L1, 21 December, 60 s (stage 16, step 1) | long ones needed: 212 of 233 | none |
+| L1, 21 December, 180 s | long ones needed: 714 of 714 | none |
+| L1, 21 December, 2 × 30 s | long ones needed: 113 of 113 each | none |
+| L2C, 20 December | 500 of 500 | none |
+| L5, 17 December | 480 of 480 | the known one (9.039 ms) |
+| E5b, 19 December | 480 of 480 | the known one (22.358 ms) |
+| B3I, 22 December | 480 of 480 | the known one (11 µs) |
+| GLONASS, 12 December | 240 of 240 | none |
+| GLONASS, 17 December | 480 of 480 | the two known ones |
+
+On the four L1 recordings that needed the long probes the old search would have had too few
+usable ones for its "no gaps found".
 
 It takes about 6 minutes for 10 minutes of recording at 4 MS/s. Limits: a gap of exactly
 whole milliseconds does not move the code phase and stays unseen; two gaps within about a

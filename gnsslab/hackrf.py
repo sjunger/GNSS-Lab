@@ -131,6 +131,7 @@ def find_program(extra_paths: Optional[List[str]] = None) -> Optional[str]:
 _POWER = re.compile(r"average power\s+(-?[\d.]+)\s*dBfs", re.IGNORECASE)
 _RATE = re.compile(r"([\d.]+)\s*M(?:i)?B\s*/\s*[\d.]+\s*sec", re.IGNORECASE)
 _OVERFLOW = re.compile(r"(\d+)\s+(?:overflows?|overruns?)", re.IGNORECASE)
+_ZEROS = re.compile(r"not taken in time: (\d+) bytes")
 _LONGEST = re.compile(r"longest\s+(\d+)\s+bytes", re.IGNORECASE)
 
 
@@ -150,6 +151,9 @@ def parse_status_line(line: str) -> dict:
     m = _OVERFLOW.search(line)
     if m:
         out["overflows"] = int(m.group(1))
+    m = _ZEROS.search(line)
+    if m:
+        out["zero_bytes"] = int(m.group(1))            # our own program (hackrfreader)
     m = _LONGEST.search(line)
     if m:
         out["longest_bytes"] = int(m.group(1))
@@ -276,9 +280,10 @@ class Recorder:
                 self._cv.notify_all()
 
     def _status(self):
+        from .hackrfreader import WAITING
         for raw in iter(self.proc.stderr.readline, b""):
             for line in raw.decode(errors="replace").replace("\r", "\n").split("\n"):
-                if line.strip():
+                if line.strip() and not line.startswith(WAITING):
                     self.output(line.rstrip())
 
     def running(self) -> bool:

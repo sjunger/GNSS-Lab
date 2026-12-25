@@ -44,8 +44,16 @@ them; beyond that it puts zeros in place of the samples and says so, so that the
 stays right. Without the library `hackrf_transfer` runs as before. Load test at 20 MS/s with a
 stand-in for the library, 26 threads of other programs for 14 s, all cores busy: recording of
 26 s complete, every byte right; wideband mode without a dropped or filled sample, at most
-0.1 s behind. **Not yet tried with a real HackRF.** The gaps at 20 MS/s that no program
-reports ([stage 7](stage7_beidou.md)) may have another cause; whether they become fewer is open.
+0.1 s behind. With a real HackRF at 20 MS/s: a recording of 180 s without a gap, but losses in
+the live wideband mode, see [stage 7](stage7_beidou.md#wideband-mode-read-through-libhackrf-25-december-2026).
+
+**All threads of the reading process.** libhackrf uses libusb, and libusb takes finished
+transfers with a thread of its own, at normal priority. `priority.prefer_all()` therefore gives
+every thread of the reading process precedence, not only our own.
+
+**When the receiver does not keep up,** blocks wait: 2 s in the receiver, 10 s more in the
+reading process. Until 25 December the receiver dropped everything beyond its 2 s, although the
+reading process still had room.
 
 **Reading process.** A process of its own (`gnsslab/hackrfreader.py`) reads
 and does nothing else. In a thread of the receiver it would share

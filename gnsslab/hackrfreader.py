@@ -202,6 +202,7 @@ def read_worker(command: list, n_bytes: int, capture, out, stop, sent,
 # The same as a program with a pipe (recordings, wideband mode)
 # ---------------------------------------------------------------------------
 STREAM_BLOCK = 262144                                 # bytes, one USB transfer
+WAITING = "bytes waiting:"                            # line for the program that reads the pipe
 STREAM_BUFFER_S = 10.0                                # 400 MB at 20 MS/s
 
 
@@ -234,7 +235,7 @@ class _Pipe:
         self.broken = threading.Event()               # nobody reads the pipe any more
         self.lost = 0                                 # bytes replaced by zeros
         self._q: "queue.SimpleQueue" = queue.SimpleQueue()
-        self._waiting = 0
+        self._waiting = self._zeros = 0               # bytes, zeros among them
         self._lock = threading.Lock()
         self.thread = threading.Thread(target=self._write, daemon=True)
 
@@ -246,9 +247,10 @@ class _Pipe:
             raw = raw[:self.total - start]
             self.done.set()
         with self._lock:
-            full = self._waiting + len(raw) > self.limit
-            if not full:
-                self._waiting += len(raw)
+            full = self._waiting - self._zeros + len(raw) > self.limit
+            self._waiting += len(raw)
+            if full:
+                self._zeros += len(raw)
         if full:
             self.lost += len(raw)
         self._q.put(len(raw) if full else raw)
@@ -264,11 +266,19 @@ class _Pipe:
                 view = memoryview(bytes(item) if isinstance(item, int) else item)
                 while view:
                     view = view[os.write(self.fd, view):]
-                if not isinstance(item, int):
-                    with self._lock:
-                        self._waiting -= len(item)
+                n = item if isinstance(item, int) else len(item)
+                with self._lock:
+                    self._waiting -= n
+                    if isinstance(item, int):
+                        self._zeros -= n
         except OSError:
             self.broken.set()
+
+    @property
+    def waiting(self) -> int:
+        """Bytes received and not yet taken."""
+        with self._lock:
+            return self._waiting
 
     def finish(self) -> None:
         """Hands over what still waits; to be called when the reception has ended."""
@@ -292,7 +302,7 @@ def stream_main(args: list) -> int:
             pass
     pipe = _Pipe(sys.stdout.fileno(), int(STREAM_BUFFER_S * 2 * par.fs),
                  None if par.duration is None else par.bytes)
-    rx, error, seen, lost = None, None, None, 0
+    rx, error, seen, lost, told = None, None, None, 0, 0
     try:
         rx = hackrflib.Receiver(args[0], par, STREAM_BLOCK, pipe.emit)
         pipe.thread.start()
@@ -306,9 +316,13 @@ def stream_main(args: list) -> int:
                 seen = rx.last_status
                 say(status_line(rx.info))
             if pipe.lost > lost:
-                say(f"samples not taken in time: {(pipe.lost - lost) / 2 / par.fs * 1e3:.0f} ms "
-                    "replaced by zeros")
+                say(f"samples not taken in time: {pipe.lost - lost} bytes "
+                    f"({(pipe.lost - lost) / 2 / par.fs * 1e3:.0f} ms) replaced by zeros")
                 lost = pipe.lost
+            waiting = pipe.waiting
+            if waiting > 0.1 * 2 * par.fs or told:    # tells the receiver how far it is behind
+                told = waiting if waiting > 0.1 * 2 * par.fs else 0
+                say(f"{WAITING} {told}")
             pipe.done.wait(0.1)
     except Exception as e:                            # noqa: BLE001 – reported to the parent
         error = str(e)

@@ -34,15 +34,27 @@ class _TimeConstraint(ctypes.Structure):
                 ("constraint", ctypes.c_uint32), ("preemptible", ctypes.c_int)]
 
 
-def _set_policy(flavor: int, policy: ctypes.Structure, ident: Optional[int] = None) -> bool:
-    """thread_policy_set() for the calling thread or the Python thread `ident`."""
+def _set_policy(flavor: int, policy: ctypes.Structure, ident: Optional[int] = None,
+                port: Optional[int] = None) -> bool:
+    """thread_policy_set() for the calling thread, the Python thread `ident` or the
+    Mach thread `port`."""
     lib = ctypes.CDLL(None)
-    lib.pthread_self.restype = ctypes.c_void_p
-    lib.pthread_mach_thread_np.argtypes = [ctypes.c_void_p]
-    lib.pthread_mach_thread_np.restype = ctypes.c_uint32
-    thread = ctypes.c_uint32(lib.pthread_mach_thread_np(ident or lib.pthread_self()))
+    if port is None:
+        lib.pthread_self.restype = ctypes.c_void_p
+        lib.pthread_mach_thread_np.argtypes = [ctypes.c_void_p]
+        lib.pthread_mach_thread_np.restype = ctypes.c_uint32
+        port = lib.pthread_mach_thread_np(ident or lib.pthread_self())
+    thread = ctypes.c_uint32(port)
     return lib.thread_policy_set(thread, flavor, ctypes.byref(policy),
                                  ctypes.sizeof(policy) // 4) == 0
+
+
+def _time_constraint() -> _TimeConstraint:
+    base = _Timebase()
+    ctypes.CDLL(None).mach_timebase_info(ctypes.byref(base))
+    ticks = [int(t * 1e9 * base.denom / base.numer)
+             for t in (PERIOD_S, COMPUTATION_S, CONSTRAINT_S)]
+    return _TimeConstraint(*ticks, 1)
 
 
 def prefer(ident: Optional[int] = None) -> bool:
@@ -51,13 +63,33 @@ def prefer(ident: Optional[int] = None) -> bool:
     if sys.platform != "darwin":
         return False
     try:
-        base = _Timebase()
-        ctypes.CDLL(None).mach_timebase_info(ctypes.byref(base))
-        ticks = [int(t * 1e9 * base.denom / base.numer)
-                 for t in (PERIOD_S, COMPUTATION_S, CONSTRAINT_S)]
-        return _set_policy(THREAD_TIME_CONSTRAINT_POLICY, _TimeConstraint(*ticks, 1), ident)
+        return _set_policy(THREAD_TIME_CONSTRAINT_POLICY, _time_constraint(), ident)
     except (OSError, AttributeError, ZeroDivisionError):
         return False
+
+
+def prefer_all() -> int:
+    """The same for every thread of this process, also those that libraries started; the
+    number of threads. For the process that reads the HackRF: libusb takes the finished
+    transfers with a thread of its own, at normal priority. When that got no core, the
+    HackRF lost samples although our own threads were in time."""
+    if sys.platform != "darwin":
+        return 0
+    try:
+        lib = ctypes.CDLL(None)
+        task = ctypes.c_uint32.in_dll(lib, "mach_task_self_")
+        ports, n = ctypes.POINTER(ctypes.c_uint32)(), ctypes.c_uint32()
+        if lib.task_threads(task, ctypes.byref(ports), ctypes.byref(n)) != 0:
+            return 0
+        policy, done = _time_constraint(), 0
+        for k in range(n.value):
+            done += _set_policy(THREAD_TIME_CONSTRAINT_POLICY, policy, port=ports[k])
+            lib.mach_port_deallocate(task, ctypes.c_uint32(ports[k]))
+        lib.mach_vm_deallocate(task, ctypes.c_uint64(ctypes.cast(ports, ctypes.c_void_p).value),
+                               ctypes.c_uint64(4 * n.value))
+        return done
+    except (OSError, AttributeError, ValueError, ZeroDivisionError):
+        return 0
 
 
 def release(ident: Optional[int] = None) -> bool:

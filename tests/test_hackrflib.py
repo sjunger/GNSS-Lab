@@ -152,6 +152,45 @@ def test_receiver_held_up(home):
 
 
 @needs_cc
+def test_receiver_stands_still(home):
+    """Nobody takes blocks for longer than the queue of the source holds (2 s): they wait in
+    the reading process, nothing is dropped, and the backlog says how much it is."""
+    for process in (True, False):
+        q = live.HackRFSource(hackrf.RecordParams(fs=4e6), process=process,
+                              program=str(home / "bin" / "hackrf_transfer"))
+        q.start()
+        end = time.time() + 15
+        while not q.q.qsize() and time.time() < end:
+            time.sleep(0.01)
+        time.sleep(3.5)
+        assert 2.7 < q.backlog / q.fs < 4.2, process
+        pos, end = 0, time.time() + 15
+        while pos < 5 * q.fs and time.time() < end:
+            for start, iq in q.fetch(100):
+                assert start == pos
+                pos += iq.size
+            time.sleep(0.01)
+        q.stop()
+        q.wait(10)
+        assert pos >= 5 * q.fs and q.error is None and q.dropped == 0 and q.zeros == 0
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Mach threads")
+def test_all_threads_preferred():
+    """Threads started by libraries get precedence as well; checked in another process."""
+    code = ("import os, subprocess, threading, time\n"
+            "from gnsslab import priority\n"
+            "[threading.Thread(target=time.sleep, args=(3,), daemon=True).start() for _ in 'ab']\n"
+            "assert priority.prefer_all() >= 3\n"
+            "print(subprocess.run(['ps', '-M', str(os.getpid())], capture_output=True, "
+            "text=True).stdout)")
+    root = os.path.dirname(HERE)
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=root)
+    assert out.returncode == 0, out.stderr
+    assert len(re.findall(r"\b9\dR\b", out.stdout)) >= 3, out.stdout
+
+
+@needs_cc
 def test_errors_are_reported(home, tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_HACKRF_FAIL", "open")
     q = _source(home)
@@ -219,12 +258,13 @@ def test_pipe_not_read_in_time():
     data = _pattern(1_000_000).tobytes()
     for k in range(0, 1_000_000, 100_000):            # the writer has not started yet
         pipe.emit(k, data[k:k + 100_000], 0.0)
-    assert pipe.done.is_set() and pipe.lost == 650_000
+    assert pipe.done.is_set() and pipe.lost == 650_000 and pipe.waiting == 950_000
     pipe.thread.start()
     got = b""
     while len(got) < 950_000:
         got += os.read(r, 1 << 20)
     pipe.finish()
+    assert pipe.waiting == 0
     os.close(w)
     assert os.read(r, 10) == b""
     os.close(r)
@@ -239,7 +279,7 @@ def test_wideband(home, tmp_path):
     q = live.WideSource(inner)
     q.start()
     n, end = 0, time.time() + 30
-    while n < 6e6 and time.time() < end:
+    while (n < 6e6 or "overflows" not in q.info) and time.time() < end:   # first status: 1–2 s
         for start, iq in q.fetch(100):
             assert start == n
             assert q.take_band(start).size == iq.size

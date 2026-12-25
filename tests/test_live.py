@@ -217,7 +217,7 @@ def test_hackrf_reader_not_held_up(tmp_path):
     late.unlink(missing_ok=True)                  # the start does not count
     for _ in range(2):
         t = time.perf_counter()
-        sum(range(int(1.5e7)))                    # one C call that keeps the lock
+        sum(range(int(3e7)))                      # one C call that keeps the lock
         assert time.perf_counter() - t > 0.06
         time.sleep(0.3)
         blocks += q.fetch(100)
@@ -435,6 +435,8 @@ def test_wide_backlog_counts_samples_on_their_way(tmp_path):
     assert ws.backlog == 0
     ws._sent = SimpleNamespace(value=ws.read + 5000)
     assert ws.backlog == 5000
+    ws._unsplit = SimpleNamespace(value=300)          # not split yet
+    assert ws.backlog == 5300
 
 
 def test_live_satellite_status(live_file, tmp_path):

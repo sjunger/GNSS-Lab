@@ -728,6 +728,34 @@ used if no BDGIM came from B1C. The streaming split agrees bit for bit
 with the file split in a thread; through the process the bands are int8
 like the band files (tests `tests/test_live_wide.py`).
 
+### Wideband mode read through libhackrf (25 December 2026)
+
+First runs at 20 MS/s with the reading program of our own ([stage 5](stage5_live.md)); one
+HackRF, L1 antenna indoors at the window; other programs took 6 to 7 cores in the mean.
+
+* **Recording, 180 s:** complete, no overrun, `gnsslab gaps` finds no gap (3 satellites, 720
+  probes). One recording is too short to say that gaps became fewer.
+* **Live, 300 s:** 7 overruns, the longest 655104 bytes (16 ms). All satellites were lost
+  or jumped several times, the first position came after 165.8 s.
+
+**Most likely cause of the overruns.** The HackRF has transfers for 26 ms at 20 MS/s. libusb's
+own thread, which takes the finished ones, ran at normal priority (seen with the real
+HackRF, not receiving). In the live mode split, tracking and search together with the other
+programs kept all cores busy. Test with the recording played back by a stand-in for the library
+that has such a thread, 26 threads of other programs for 54 s, one run each:
+
+| The thread of the library | lost | latest |
+|---|---|---|
+| normal priority | 16.6 s | 150 ms |
+| with precedence (`priority.prefer_all`) | 0 | 0.05 ms |
+
+**Second finding.** In the same test the split process dropped 5 s, because its queue holds
+2 s and the split took almost a whole core. It now lets the samples wait in the reading program
+(up to 10 s more); then nothing was dropped, with up to 9.7 s waiting. Waiting samples count as
+backlog, so the receiver does not report them as lost.
+
+**Not yet repeated with a real HackRF.**
+
 ## Open
 
 - D2 (GEO satellites on B1I, with the differential corrections and the

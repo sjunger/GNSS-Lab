@@ -171,6 +171,7 @@ class Receiver:
         self._last_data = self._last_status = time.monotonic()
         self._check(lib.start_rx(d, self._callback, None), "start of the reception")
         self._streaming = True
+        priority.prefer_all()                         # libusb's own thread too
         # the firmware switches the bias tee off when it goes idle: once more while it runs
         self._check(lib.set_antenna_enable(d, int(par.antenna_power)), "antenna power")
         release = lib.library_release()

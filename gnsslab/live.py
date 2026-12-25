@@ -472,15 +472,26 @@ class HackRFSource(Source):
         self.capture = capture
         self.messages: deque = deque(maxlen=20)
         self.proc: Optional[subprocess.Popen] = None
+        self.zeros = 0                         # samples our program replaced by zeros
+        self._pipe_waiting = 0                 # bytes waiting there
 
     def _stderr(self) -> None:
+        from .hackrfreader import WAITING
         for raw in self.proc.stderr:
             line = raw.decode(errors="replace").strip()
-            if line:
+            if line.startswith(WAITING):
+                self._pipe_waiting = int(line[len(WAITING):])
+            elif line:
                 self.messages.append(line)
-                self.info.update(hackrf.parse_status_line(line))
+                values = hackrf.parse_status_line(line)
+                self.zeros += values.pop("zero_bytes", 0) // 2
+                self.info.update(values)
 
     def _take(self, raw: bytes, arrived: float) -> None:
+        # The queue here holds 2 s, the reading process 10 s more: wait instead of dropping.
+        # (hackrf_transfer behind a plain pipe cannot wait: there blocks are dropped.)
+        while (self.process or self.library) and self.q.full() and not self._stop.is_set():
+            time.sleep(0.005)
         if not self.time_reliable:
             # computer clock at the first sample (for the guard's time comparison)
             self.reference_time = arrived - len(raw) / 2 / self.fs
@@ -494,7 +505,7 @@ class HackRFSource(Source):
         waiting = super().backlog
         if self._sent is not None:
             waiting += max(0, int(self._sent.value) // 2 - self.read)
-        return waiting
+        return waiting + self._pipe_waiting // 2
 
     def _run(self) -> None:
         if self.process:
@@ -669,11 +680,12 @@ def _quantize(y: np.ndarray) -> bytes:
     return np.clip(np.round(out), -128, 127).astype(np.int8).tobytes()
 
 
-def split_worker(spec: tuple, out, stop, sent=None) -> None:
+def split_worker(spec: tuple, out, stop, sent=None, waiting=None) -> None:
     """Runs in its own process: reads the 20-MS/s source and splits it into the
     L1 and the B1I band. Sends ("data", start, l1, b1i), ("info", dict) and at
-    the end ("end", error)."""
-    from .wideband import Splitter
+    the end ("end", error). sent: band samples handed over; waiting: band samples that
+    still have to be split."""
+    from .wideband import DECIM, Splitter
     error = None
     src = None
     try:
@@ -683,14 +695,26 @@ def split_worker(spec: tuple, out, stop, sent=None) -> None:
         sp = Splitter(src.fs)
         src.start()
         split_time, next_info, n_out, helpers = 0.0, 0.0, 0, set()
+        in_hand = 0                                       # samples fetched, not handed over
+
+        def behind() -> None:
+            if waiting is not None:
+                waiting.value = (src.backlog + in_hand) // DECIM
+
+        def filled() -> int:
+            return sp.filled + getattr(src, "zeros", 0)
+
         while not stop.is_set():
+            behind()
             blocks = src.fetch(4)
             if not blocks:
                 if src.finished or src.error:
                     break
                 time.sleep(0.003)
                 continue
+            in_hand = sum(iq.size for _, iq in blocks)
             for start, iq in blocks:
+                behind()
                 t = time.time()
                 bands = sp.feed(start, iq)
                 n_out += bands["l1"].size                 # band sample after this block
@@ -701,21 +725,24 @@ def split_worker(spec: tuple, out, stop, sent=None) -> None:
                         out.put(msg, timeout=0.2)
                         if sent is not None:              # band samples on their way
                             sent.value = n_out
+                        in_hand -= iq.size
+                        behind()
                         break
                     except queue.Full:
+                        behind()
                         continue
             if time.time() >= next_info:
                 next_info = time.time() + 1.0
                 if not src.blocking:
                     priority.prefer_threads(helpers)
                 out.put(("info", {"info": dict(src.info), "split_time": split_time,
-                                  "filled": sp.filled, "inner_dropped": src.dropped,
+                                  "filled": filled(), "inner_dropped": src.dropped,
                                   "reference_time": src.reference_time,
                                   "time_reliable": src.time_reliable,
                                   "messages": list(getattr(src, "messages", []))[-5:]}))
         error = src.error
         out.put(("info", {"info": dict(src.info), "split_time": split_time,
-                          "filled": sp.filled, "inner_dropped": src.dropped,
+                          "filled": filled(), "inner_dropped": src.dropped,
                           "reference_time": src.reference_time,
                           "time_reliable": src.time_reliable,
                           "messages": list(getattr(src, "messages", []))[-5:]}))
@@ -751,6 +778,8 @@ class WideSource(Source):
         self.inner = inner
         self.process = process
         self.splitter = Splitter(inner.fs)
+        # band samples handed over by the split process / still to be split there
+        self._sent = self._unsplit = None
         self.side: Dict[int, np.ndarray] = {}
         self._side_lock = threading.Lock()
         self.split_time = 0.0
@@ -830,8 +859,9 @@ class WideSource(Source):
         q = ctx.Queue(maxsize=max(40, int(self.SPLIT_QUEUE_S / block_s)))
         stop = ctx.Event()
         self._sent = ctx.Value("q", 0, lock=False)
+        self._unsplit = ctx.Value("q", 0, lock=False)
         proc = ctx.Process(target=split_worker,
-                           args=(_source_spec(self.inner), q, stop, self._sent),
+                           args=(_source_spec(self.inner), q, stop, self._sent, self._unsplit),
                            name="gnsslab-split", daemon=True)
         proc.start()
         try:
@@ -898,9 +928,10 @@ class WideSource(Source):
         from the split process: up to 10 s – without them the wall-clock check
         took queued signal for lost (2nd 60-min run)."""
         waiting = super().backlog
-        sent = getattr(self, "_sent", None)
-        if sent is not None:
-            waiting += max(0, int(sent.value) - self.read)
+        if self._sent is not None:
+            waiting += max(0, int(self._sent.value) - self.read)
+        if self._unsplit is not None:
+            waiting += int(self._unsplit.value)
         return waiting
 
     def take_band(self, start: int) -> Optional[np.ndarray]:

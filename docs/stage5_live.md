@@ -219,8 +219,9 @@ about 45 s more (4 MS/s, all 36 PRNs, fast cores).
 In the replays nothing was dropped; the largest backlog was 0.55 s. With a
 HackRF in the wideband mode the searches were as fast, but samples were lost
 ([stage 7](stage7_beidou.md)): under full load for lack of reserve in the split. With the cheaper
-split nothing was lost in the repeated run, and there was no overrun. Under full load
-(26 threads of higher priority) a search still takes minutes. Not yet checked with two HackRFs or on the
+split nothing was lost in the repeated run, and there was no overrun. With `nice 10` a search
+under full load took minutes; with the priority of a window this has only been measured on the bench,
+in the live run no search fell into the load. Not yet checked with two HackRFs or on the
 L5 band.
 
 ## Ephemeris cache

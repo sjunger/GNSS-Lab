@@ -832,7 +832,22 @@ programs took up to 7.9 cores in the first minute as well):
 * **Under full load the search still starves:** the BeiDou search took 218.8 s, as before the change
   (211 s), and ended with the load. It begins before the load, but the load threads have a
   higher priority. After the load: B1I 7.3 s, GPS 0.9 s, Galileo 7.9 s.
-* No satellite was refused for load, so taking them later has still not been seen live.
+* No satellite was refused for load, so taking them later was not seen in this run.
+
+**Once more with the search at the priority of a window** (26 December 2026, 00:40, same load from
+60 to 240 s; other programs took about 5 cores before and after it):
+
+* No overrun, nothing dropped or filled; split 20 % of a core. 261 positions without a pause,
+  the first after 39.8 s; horizontal error 9.8 m median, 18 m at 95 %.
+* The BeiDou search took 25.7 s and was finished before the load. **Whether a search now gets on
+  under full load was not shown:** from 52 s on the tracking load was mostly above the limit of 80 %, so
+  no further search started.
+* Refused satellites seen live for the first time: 6 found satellites were refused, 3 of them were
+  taken 10 to 97 s later (C34 on B1I, C31, C21), two of them under full load. All 11 channels
+  stayed to the end.
+* The tracking took 85 % of a core for 10.3 channels under load, 8.2 % per channel. The run of
+  18:32 and that of 23:00 had 7.3 % under load, an earlier one of the same evening only 3.9 %. So the higher cost
+  is older than the new priority; its cause is open.
 
 ### Ten minutes at 20 MS/s checked for gaps (25 December 2026)
 

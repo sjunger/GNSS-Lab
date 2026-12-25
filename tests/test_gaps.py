@@ -44,14 +44,41 @@ def test_no_gap(tmp_path):
     assert r.gaps == [] and r.checked and r.usable == r.probes
 
 
-def test_weak_signals_are_not_no_gap(tmp_path):
-    """Satellites found by the long search but too weak for the probes: no verdict
-    (25 December 2026: 'no gaps found' without one usable probe)."""
+def test_gaps_with_weak_satellites(tmp_path):
+    """31 to 33 dB-Hz: too weak for the short probes, found with the long ones –
+    moment, size and whole ms (5.2 ms are missing)."""
     p = str(tmp_path / "w.bin")
-    _recording(p, 4.0, 3062, dur=8.0, sz=sg.random_scenario(5, cn0_range=(33, 34), seed=3))
+    cut = _recording(p, 6.1, 20800, dur=12.0, sz=sg.random_scenario(5, cn0_range=(31, 33), seed=7))
+    r = gaps.find_gaps(p)
+    assert r.checked and len(r.gaps) == 1
+    g = r.gaps[0]
+    assert abs(g.sample - cut) <= 5 * 4000
+    assert g.missing == pytest.approx(20800, abs=1.0) and g.whole_ms == 5
+
+
+def test_weak_satellites_without_a_gap(tmp_path):
+    p = str(tmp_path / "w0.bin")
+    _recording(p, 100.0, 0, dur=10.0, sz=sg.random_scenario(5, cn0_range=(31, 33), seed=5))
+    r = gaps.find_gaps(p)
+    assert r.checked and r.gaps == []
+
+
+def test_signals_too_weak_are_not_no_gap(tmp_path):
+    """Too weak for the long probes too: no verdict (25 December 2026: 'no gaps
+    found' without one usable probe)."""
+    p = str(tmp_path / "x.bin")
+    _recording(p, 4.0, 3062, dur=8.0, sz=sg.random_scenario(5, cn0_range=(24, 25), seed=3))
     r = gaps.find_gaps(p)
     assert not r.gaps and not r.checked
     assert r.notes
+
+
+def test_agreed_code_phase():
+    """All but one probe must agree; two old and two new values are no value."""
+    a = gaps._agreed(np.array([3999.5, 0.5, 0.0, 700.0]), 4000, 1.5)
+    assert gaps._wrap(a, 4000) == pytest.approx(0, abs=0.5)
+    assert gaps._agreed(np.array([10.0, 10.0, 810.0, 810.0]), 4000, 1.5) is None
+    assert gaps._agreed(np.array([10.0, np.nan, np.nan, 10.0]), 4000, 1.5) is None
 
 
 def test_l1_must_be_in_the_middle(tmp_path):

@@ -792,7 +792,7 @@ overruns, RAM buffer at most 4 MB. Other programs took 2.8 cores in the mean, 9.
   frequency; on the L1 band taken out with `gnsslab split` the satellites (31–35 dB-Hz) were
   too weak for its probes of 20 ms. Not one probe was usable, yet it said "no gaps found". It
   now refuses a recording whose centre is not L1, counts the usable probes and says "not
-  checked" below 80 %.
+  checked" below 80 %. (Since the same evening it can check such recordings, see below.)
 * **Checked instead** with a script: code phase of 2 to 4 satellites every 0.25 s from 120 ms
   each, a gap being the same jump in at least two of them. 2364 of 2366 steps could be tested:
   **no gap.** Blind only for gaps of whole milliseconds and below about 0.6 µs.
@@ -803,6 +803,24 @@ Recordings on 18 December had 0.3 to 1.4 gaps per minute, so about 3 to 14 would
 expected here. That speaks for the new way of reading, but gaps came in clusters, and it is
 one recording. Entries "0 gaps" of that table were made with the old version of the search
 and may not have been checked properly either.
+
+**Built into `gnsslab gaps` and `gnsslab split`.** If fewer than 80 % of the short probes are
+usable on L1, the search repeats itself with long ones (120 ms every 0.25 s, satellites
+searched anew every two minutes). The change from the old to the new code phase must stand
+out by 4 sigma on both sides of the gap; the whole ms come from the bit edges of at least
+two satellites. Tried with:
+
+| signal | cut out | result |
+|---|---|---|
+| artificial, 30–33 dB-Hz, 5 recordings of 30 s | 15 gaps: 0.05, 0.6 and 5.2 ms | all found, moment within 2 ms, length within 0.1 samples |
+| artificial, 31–33 dB-Hz, 30 s | nothing | no gap |
+| artificial, 24–25 dB-Hz | 0.77 ms | "not checked" |
+| L1 recording of 21 December (4 MS/s), 3 sections of 60 s | 9 gaps, as above | all found, moment within 2 ms, length within 0.1 samples |
+| the same recording, all 600 s | nothing | no gap, 2397 of 2397 steps checked (short probes: 1 of 2401 usable) |
+
+It takes about 6 minutes for 10 minutes of recording at 4 MS/s. Limits: a gap of exactly
+whole milliseconds does not move the code phase and stays unseen; two gaps within about a
+second may be reported as one or not at all; the other bands have only the short probes.
 
 ## Open
 

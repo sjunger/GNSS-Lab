@@ -20,6 +20,12 @@ The size is only known modulo one C/A code period (1 ms = 4000 samples at
 20 MS/s, so this is no limit in practice; the recording's NAME.rec.json
 contains the overruns hackrf_transfer reported (gnsslab record) for comparison.
 
+Weak satellites (below about 38 dB-Hz, an antenna at a window) are lost in the noise of
+such short probes. If fewer than 80 % of the probes were usable, GPS L1 is searched again
+with long ones (_weak_gaps): the code phase every 0.25 s from 120 ms each, a gap being the
+same step in at least two satellites. Which satellites are used is decided anew every
+two minutes.
+
 Besides GPS L1 the bands of their own are supported (find_gaps(band=…)):
 
 * "l5" – the pilots of GPS L5, Galileo E5a and BeiDou B2a. Their secondary
@@ -293,10 +299,16 @@ def find_gaps(path: str, fmt: str = "int8", fs: float = 4e6, probe_s: float = 0.
         tolerance = max(1.5, 0.375 * fs / chip)
     if min_snr is None:                          # peak / median; noise alone stays below 3
         min_snr = 6.0 if band == "gps" else 3.5
+    def weak(reason: str) -> GapReport:
+        report(f"  {reason} – searching again with long probes for weak signals …")
+        return _weak_gaps(path, fmt, fs, start_s, end, tolerance, report, progress)
+
     found = sorted(_signals(path, fmt, fs, band, start_s * 1000, fc, report),
                    key=lambda k: -k.cn0)[:max_sats]
     notes: List[str] = []
     if len(found) < min_sats:
+        if band == "gps":
+            return weak(f"only {len(found)} satellite(s) at the start")
         return GapReport(fs, [], [k.key for k in found], 0, (end / fs),
                          [f"only {len(found)} satellite(s) found – no gap search"])
     pr = _Probe(path, fmt, fs, found, chip, period_ms)
@@ -311,6 +323,8 @@ def find_gaps(path: str, fmt: str = "int8", fs: float = 4e6, probe_s: float = 0.
         m = pr.measure(pos, probe_ms)
         probes += 1
         usable += sum(snr >= min_snr for _, snr in m.values()) >= 2
+        if band == "gps" and probes == 120 and usable < 12:
+            return weak(f"only {usable} of the first {probes} probes usable")
         jumps = {}
         for p, (ph, snr) in m.items():
             h = hist[p]
@@ -370,6 +384,8 @@ def find_gaps(path: str, fmt: str = "int8", fs: float = 4e6, probe_s: float = 0.
             progress((pos - start_s * fs) / max(1, end - start_s * fs))
         pos += step
     rep = GapReport(fs, gaps, pr.prns, probes, (end / fs), notes, usable)
+    if not rep.checked and band == "gps":
+        return weak(f"only {usable} of {probes} probes usable")
     if not rep.checked:
         notes.append(f"signals too weak: only {usable} of {probes} probes usable – gaps may "
                      "have been missed")
@@ -505,3 +521,206 @@ def _whole_periods(pr: _Probe, hist: dict, g: int, frac: float, n: int,
     if cnt[k] < max(1, (len(votes) + 1) // 2):
         return 0, 0
     return k, int(cnt[k])
+
+
+# ---------------------------------------------------------------------------
+# Weak satellites (GPS L1): long probes
+# ---------------------------------------------------------------------------
+WEAK_MS, WEAK_STEP_S = 120, 0.25
+WEAK_SNR = 1.7                            # peak / median of 120 ms; noise alone stays below 1.4
+WEAK_SECTION_S = 120.0                    # satellites are searched anew for every section
+WEAK_SIDE = 4                             # probes before and after a possible gap
+
+
+def _weak_gaps(path: str, fmt: str, fs: float, start_s: float, end: int, tolerance: float,
+               report, progress=None) -> GapReport:
+    """The search with long probes, section by section."""
+    n = int(round(fs * 1e-3))
+    step = int(round(WEAK_STEP_S * 1000)) * n
+    overlap = 2 * WEAK_SIDE * step            # every step has its neighbours on both sides
+    gaps: List[Gap] = []
+    used: List[int] = []
+    probes = usable = 0
+    notes: List[str] = []
+    first = int(round(start_s * 1000)) * n
+    begin = first
+    while end - begin > overlap + WEAK_MS * n:
+        stop = min(end, begin + int(WEAK_SECTION_S * fs) + overlap)
+        if end - stop < 10 * fs:                          # no short rest of its own
+            stop = end
+        sigs = {}
+        for part in (0.0, 0.05, 0.3, 0.6, 0.9):          # the strongest at several moments
+            at = (begin + part * (stop - begin)) / fs * 1000
+            if part and (len(sigs) >= 4 or (part < 0.1 and len(sigs) >= 2)):
+                continue
+            for s in _signals(path, fmt, fs, "gps", at, None, lambda text: None):
+                sigs.setdefault(s.key, s)
+        rows, tested, prns = 0, 0, []
+        if len(sigs) >= 2:
+            pr = _Probe(path, fmt, fs, sorted(sigs.values(), key=lambda k: -k.cn0)[:6])
+            rows, tested, prns, new = _weak_section(pr, begin, stop, step, tolerance)
+            for g in new:
+                if not gaps or g.sample - gaps[-1].sample > step:
+                    gaps.append(g)
+                    report(f"  gap at {g.time_s:8.3f} s: {g.missing:8.1f} samples missing "
+                           f"({g.missing / fs * 1e3:.3f} ms, {g.sats} satellites"
+                           + (f", whole ms from the bit edges of {g.bit_votes}" if g.bit_votes
+                              else ", whole ms unknown – assumed 0") + ")")
+        else:
+            rows = max(0, (stop - begin - WEAK_MS * n) // step + 1 - 2 * WEAK_SIDE)
+        if tested < MIN_USABLE * rows:
+            notes.append(f"{begin / fs:.0f}–{stop / fs:.0f} s: only {tested} of {rows} steps "
+                         "could be checked, signals too weak")
+        probes, usable = probes + rows, usable + tested
+        used += [p for p in prns if p not in used]
+        if progress:
+            progress((stop - first) / max(1, end - first))
+        if stop >= end:
+            break
+        begin = stop - overlap
+    if not probes:
+        notes.append(f"no gap search: too few satellites or less than "
+                     f"{(overlap + WEAK_MS * n) / fs:.1f} s of signal")
+    return GapReport(fs, gaps, used, probes, end / fs, notes, usable)
+
+
+def _weak_section(pr: _Probe, begin: int, stop: int, step: int, tolerance: float) -> tuple:
+    """(possible gap positions, those checked, satellites used, gaps) of one section."""
+    n, side = pr.n, WEAK_SIDE
+    pos = np.arange(begin, stop - WEAK_MS * n + 1, step)
+    phase = np.full((len(pos), len(pr.prns)), np.nan)
+    for i, s in enumerate(pos):
+        for j, (ph, snr) in enumerate(pr.measure(int(s), WEAK_MS, follow=False).values()):
+            if snr > WEAK_SNR:
+                phase[i, j] = ph
+    keep = np.nonzero(np.mean(np.isfinite(phase), axis=0) > 0.3)[0]
+    # drift of the code phase per sample, from the Doppler: known without a history
+    rate = np.array([-pr.dop[p] / F_L1 for p in pr.prns])
+    steps = {}                                            # probe after the gap → (jump, satellites)
+    tested = 0
+    for i in range(side, len(pos) - side + 1):
+        jumps = {}
+        for j in keep:
+            y = phase[i - side:i + side, j]
+            ok = np.isfinite(y)
+            if ok[:side].sum() < side - 1 or ok[side:].sum() < side - 1:
+                continue
+            u = y - rate[j] * (pos[i - side:i + side] - pos[i])
+            before, after = _agreed(u[:side], n, tolerance), _agreed(u[side:], n, tolerance)
+            if before is not None and after is not None:
+                jumps[j] = _wrap(after - before, n)
+        if len(jumps) < 2:
+            continue
+        tested += 1
+        v = np.array(list(jumps.values()))
+        best = max(v, key=lambda x: np.sum(np.abs(_wrap(v - x, n)) < tolerance))
+        same = [j for j in jumps if abs(_wrap(jumps[j] - best, n)) < tolerance]
+        if abs(best) > tolerance and len(same) >= 2:
+            steps[i] = (best + float(np.median([_wrap(jumps[j] - best, n) for j in same])), same,
+                        float(np.ptp([_wrap(jumps[j] - best, n) for j in same])))
+    gaps = []
+    group: List[int] = []
+    for i in sorted(steps) + [10 ** 9]:
+        if group and i - group[-1] > 1:                   # one gap shows at several steps
+            g = _weak_gap(pr, phase, pos, rate, group, steps)
+            if g is not None:
+                gaps.append(g)
+            group = []
+        group.append(i)
+    return max(0, len(pos) - 2 * side + 1), tested, [pr.prns[j] for j in keep], gaps
+
+
+def _agreed(u: np.ndarray, n: int, tolerance: float) -> Optional[float]:
+    """Code phase that all but one of the probes on one side show, else None. No median of
+    all: with two probes before and two after a gap it lies half way between them."""
+    u = u[np.isfinite(u)]
+    if len(u) < WEAK_SIDE - 1:
+        return None
+    d = _wrap(u[:, None] - u[None, :], n)                 # [other probe, reference]
+    near = np.abs(d) < tolerance
+    k = int(np.argmax(near.sum(axis=0)))
+    if near[:, k].sum() < WEAK_SIDE - 1:
+        return None
+    return float(u[k] + np.mean(d[near[:, k], k]))
+
+
+def _weak_gap(pr: _Probe, phase, pos, rate, group, steps) -> Optional[Gap]:
+    """Moment and size of a gap seen at the probes `group`."""
+    n, side = pr.n, WEAK_SIDE
+    best = None
+    for i in group:                                       # the moment with the clearest change
+        jump, same, spread = steps[i]
+        start = int(pos[i - 2])
+        ms = int((pos[i] - pos[i - 2]) // n) + WEAK_MS + 100
+        lags = {}
+        for j in same:
+            y = phase[i - side:i - 1, j]                  # surely before the gap
+            t = pos[i - side:i - 1]
+            ok = np.isfinite(y)
+            if not ok.any():
+                continue
+            u = y[ok] - rate[j] * (t[ok] - start)
+            l0 = u[0] + float(np.median(_wrap(u - u[0], n)))
+            lags[pr.prns[j]] = [(l0, rate[j]), (l0 + jump, rate[j])]
+        v = pr.power_at(start, ms, lags) if lags else np.zeros((0, 2))
+        edge = 60                                         # rows needed on both sides
+        if len(v) < 3 * edge:
+            continue
+        d = v[:, 1] - v[:, 0]                             # > 0: the new code phase
+        total = np.concatenate([[0.0], np.cumsum(d)])
+        k = int(np.argmin(total))                         # old before row k, new from there on
+        if not edge <= k <= len(d) - edge:
+            continue          # the window misses the gap: its border is not the moment
+        # Both sides must stand out from the noise of the summed powers by 4 sigma.
+        clear = min(-total[k] / (np.std(d[:k]) * np.sqrt(k)),
+                    (total[-1] - total[k]) / (np.std(d[k:]) * np.sqrt(len(d) - k)))
+        if clear > 4 and (best is None or clear > best[0]):
+            best = (clear, start + k * n, jump, same, spread)
+    if best is None:
+        return None
+    _, g, jump, same, spread = best
+    frac = float((-jump) % n)
+    votes = []
+    for j in same:
+        p = pr.prns[j]
+        e1, e2 = _weak_bit_edge(pr, p, g - 2100 * n, n), _weak_bit_edge(pr, p, g + 100 * n, n)
+        if e1 is not None and e2 is not None:
+            votes.append(int(round(((e1 - e2) % (20 * n) - frac) / n)) % 20)
+    whole, count = 0, 0
+    if votes:
+        c = np.bincount(votes, minlength=20)
+        whole, count = int(np.argmax(c)), int(np.max(c))
+    if count < 2:                                         # one weak satellite is no proof
+        whole, count = 0, 0
+    return Gap(g, frac + whole * n, g / pr.fs, len(same), spread, whole if count else None, count)
+
+
+def _weak_bit_edge(pr: _Probe, prn: int, start: int, n: int, ms: int = 2000) -> Optional[float]:
+    """Data-bit edges of a weak GPS satellite in file samples (modulo 20 ms): the offset at
+    which coherent sums over 20 ms have the most power."""
+    if start < 0:
+        return None
+    x = pr.rows(start, 100)
+    if x is None:
+        return None
+    k0 = int(np.argmax(np.sum(np.abs(pr.corr(x, start, prn)) ** 2, axis=0)))
+    first = start + k0
+    x = pr.rows(first, ms)
+    if x is None:
+        return None
+    c = pr.corr(x, first, prn)
+    col = np.round(-pr.dop[prn] / F_L1 * n * np.arange(ms)).astype(int) % n
+    z = c[np.arange(ms), col]
+    for a in range(0, ms, 500):                           # rest of the Doppler, 0.5 s at a time
+        q = z[a:a + 500]
+        f = np.angle(np.sum((q[1:] * np.conj(q[:-1])) ** 2)) / 2
+        t = np.arange(len(q))
+        grid = f + np.linspace(-0.12, 0.12, 49)           # ±19 Hz around it, fine
+        e = [sum(np.sum(np.abs((q * np.exp(-1j * w * t))[o:o + 480].reshape(-1, 20).sum(1)) ** 2)
+                 for o in (0, 5, 10, 15)) for w in grid]
+        z[a:a + 500] = q * np.exp(-1j * grid[int(np.argmax(e))] * t)
+    e = np.array([np.sum(np.abs(z[o:o + ms - 20].reshape(-1, 20).sum(1)) ** 2) for o in range(20)])
+    o = int(np.argmax(e))
+    if e[o] < 1.3 * np.median(e):
+        return None
+    return float((first + o * n) % (20 * n))

@@ -132,7 +132,9 @@ of B minus start of A), `--sync`.
 
 **Step 1, hardware (21 December 2026).** Both HackRFs (PortaPack, TCXO, firmware
 2.4.0) on their own USB buses, 60 s at the same time with 4 MS/s each: no overrun,
-no gap (`gnsslab gaps` on both). Crystal errors +0.348 ppm (A) and about +0.19 ppm
+no gap reported (`gnsslab gaps` on both; for the L1 file of B this may not have been a real
+check, see [stage 7](stage7_beidou.md#ten-minutes-at-20-mss-checked-for-gaps-25-december-2026)
+– two later recordings of 600 s from the same day are verified: no gap in either). Crystal errors +0.348 ppm (A) and about +0.19 ppm
 (B).
 
 **Recordings (same 60 s).** A: GPS L2C, 6 satellites. B: GPS L1 with the old

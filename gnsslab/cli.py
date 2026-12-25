@@ -2790,7 +2790,7 @@ def _split_gap_check(args, out, res, progress):
         print(f"  hackrf_transfer reported {sum(o['count'] for o in meta['overruns'])} "
               f"overrun(s) at " + ", ".join(f"{o['t_s']:.0f} s" for o in meta["overruns"]))
     if not rep.gaps:
-        print("  no gaps found")
+        print("  no gaps found" if rep.checked else "  not checked")
         return res
     if any(g.whole_ms is None for g in rep.gaps):
         print("  note: for at least one gap the whole milliseconds could not be read from the "
@@ -2805,7 +2805,8 @@ def _split_gap_check(args, out, res, progress):
                          gaps=fill, gap_info=info)
     print(f"\n  done in {time.time() - t0:.0f} s – checking again …")
     again = gp.find_gaps(out["l1"], "int8", fs, report=print)
-    print("  no gaps left" if not again.gaps else
+    print("  no gaps left" if not again.gaps and again.checked else
+          "  not checked" if not again.gaps else
           f"  {len(again.gaps)} gap(s) left – sections: see 'gnsslab gaps {out['l1']}'")
     return res
 
@@ -3015,7 +3016,10 @@ def cmd_gaps(args):
     print(f"Searching {args.file} for dropped samples ("
           + {"gps": "GPS L1", "l5": "L5 band", "e5b": "E5b band",
              "l2c": "GPS L2C", "b3i": "BeiDou B3I", "glonass": "GLONASS"}[band] + ") …")
-    rep = gp.find_gaps(args.file, args.format, args.fs, report=print, band=band, fc=fc)
+    try:
+        rep = gp.find_gaps(args.file, args.format, args.fs, report=print, band=band, fc=fc)
+    except ValueError as e:
+        sys.exit(str(e))
     for h in rep.notes:
         print("  note: " + h)
     if meta.get("overruns"):
@@ -3023,9 +3027,9 @@ def cmd_gaps(args):
               f"overrun(s) at " + ", ".join(f"{o['t_s']:.0f} s" for o in meta["overruns"]))
     from .position import sat_label
     print("  satellites used: " + ", ".join(sat_label(p) for p in rep.prns)
-          + f"; {rep.probes} probes over {rep.duration_s:.0f} s")
+          + f"; {rep.usable} of {rep.probes} probes usable over {rep.duration_s:.0f} s")
     if not rep.gaps:
-        print("  no gaps found" if rep.probes else "  not checked")
+        print("  no gaps found" if rep.checked else "  not checked")
     else:
         edges = [0.0] + [g.time_s for g in rep.gaps] + [rep.duration_s]
         longest = max(range(len(edges) - 1), key=lambda i: edges[i + 1] - edges[i])

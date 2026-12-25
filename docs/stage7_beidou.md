@@ -733,8 +733,10 @@ like the band files (tests `tests/test_live_wide.py`).
 First runs at 20 MS/s with the reading program of our own ([stage 5](stage5_live.md)); one
 HackRF, L1 antenna indoors at the window; other programs took 6 to 7 cores in the mean.
 
-* **Recording, 180 s:** complete, no overrun, `gnsslab gaps` finds no gap (3 satellites, 720
-  probes). One recording is too short to say that gaps became fewer.
+* **Recording, 180 s:** complete, no overrun. Whether it had gaps is not known: an earlier
+  version of this text said "no gap", but the search had looked at the centre of the recording
+  (1568.259 MHz), where there is no GPS signal. The recording is deleted. For a valid check
+  see [below](#ten-minutes-at-20-mss-checked-for-gaps-25-december-2026).
 * **Live, 300 s:** 7 overruns, the longest 655104 bytes (16 ms). All satellites were lost
   or jumped several times, the first position came after 165.8 s.
 
@@ -780,6 +782,27 @@ ran as well; programs other than GNSS-Lab took 8.7 of the 10 cores in the mean.
   took 211 s and ended only with the load. Its 4 satellites were then not taken, because the
   compute load was just above the limit (86 %, limit 80 %). Until then five satellites had
   to do, which explains the larger error at 95 % at least in part.
+
+### Ten minutes at 20 MS/s checked for gaps (25 December 2026)
+
+Recording of 600 s (18:40, HackRF B, wideband plan, read through libhackrf): complete, 0
+overruns, RAM buffer at most 4 MB. Other programs took 2.8 cores in the mean, 9.1 at most.
+
+* **`gnsslab gaps` could not check it.** On the wideband file it searched at the wrong
+  frequency; on the L1 band taken out with `gnsslab split` the satellites (31–35 dB-Hz) were
+  too weak for its probes of 20 ms. Not one probe was usable, yet it said "no gaps found". It
+  now refuses a recording whose centre is not L1, counts the usable probes and says "not
+  checked" below 80 %.
+* **Checked instead** with a script: code phase of 2 to 4 satellites every 0.25 s from 120 ms
+  each, a gap being the same jump in at least two of them. 2364 of 2366 steps could be tested:
+  **no gap.** Blind only for gaps of whole milliseconds and below about 0.6 µs.
+* **Control:** in copies of ten sections of 60 s, 0.05, 0.6 and 5.2 ms were cut out; all 30 cuts
+  were found and nothing else (the first section with probes of 60 ms).
+
+Recordings on 18 December had 0.3 to 1.4 gaps per minute, so about 3 to 14 would have been
+expected here. That speaks for the new way of reading, but gaps came in clusters, and it is
+one recording. Entries "0 gaps" of that table were made with the old version of the search
+and may not have been checked properly either.
 
 ## Open
 

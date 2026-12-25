@@ -40,7 +40,24 @@ def test_gap_found_with_whole_ms(tmp_path, missing):
 def test_no_gap(tmp_path):
     p = str(tmp_path / "n.bin")
     _recording(p, 100.0, 0, dur=8.0)
-    assert gaps.find_gaps(p).gaps == []
+    r = gaps.find_gaps(p)
+    assert r.gaps == [] and r.checked and r.usable == r.probes
+
+
+def test_weak_signals_are_not_no_gap(tmp_path):
+    """Satellites found by the long search but too weak for the probes: no verdict
+    (25 December 2026: 'no gaps found' without one usable probe)."""
+    p = str(tmp_path / "w.bin")
+    _recording(p, 4.0, 3062, dur=8.0, sz=sg.random_scenario(5, cn0_range=(33, 34), seed=3))
+    r = gaps.find_gaps(p)
+    assert not r.gaps and not r.checked
+    assert r.notes
+
+
+def test_l1_must_be_in_the_middle(tmp_path):
+    """A wideband recording (centre 1568.259 MHz) has no GPS signal at its centre."""
+    with pytest.raises(ValueError, match="split"):
+        gaps.find_gaps(str(tmp_path / "none.bin"), fs=20e6, fc=1568.259e6)
 
 
 def test_gap_filler(tmp_path):

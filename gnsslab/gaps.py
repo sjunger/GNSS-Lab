@@ -46,7 +46,7 @@ from typing import Callable, List, Optional
 import numpy as np
 
 from .cacode import sampled_code
-from .constants import F_CHIP
+from .constants import F_CHIP, F_L1
 from .iq import read_iq, sample_count
 
 
@@ -75,9 +75,16 @@ class GapReport:
     probes: int
     duration_s: float
     notes: List[str] = field(default_factory=list)
+    usable: int = 0                 # probes in which at least two satellites were strong enough
+
+    @property
+    def checked(self) -> bool:
+        """False: without gaps found this says nothing about the recording."""
+        return self.probes > 0 and self.usable >= MIN_USABLE * self.probes
 
     def as_dict(self) -> dict:
         return {"fs": self.fs, "duration_s": self.duration_s, "probes": self.probes,
+                "usable": self.usable, "checked": self.checked,
                 "prns": self.prns, "gaps": [g.as_dict() for g in self.gaps],
                 "notes": self.notes}
 
@@ -95,6 +102,7 @@ class _Sig:
 
 BANDS = {"gps": ("gps",), "l5": ("l5", "e5a", "b2a"), "glonass": ("glonass",),
          "e5b": ("e5b", "b2b"), "l2c": ("l2c",), "b3i": ("b3i",)}
+MIN_USABLE = 0.8                          # share of usable probes for a verdict "no gaps"
 PERIOD_MS = {"l2c": 20}                   # code period of the search, 1 ms for the others
 
 
@@ -269,6 +277,10 @@ def find_gaps(path: str, fmt: str = "int8", fs: float = 4e6, probe_s: float = 0.
               report=lambda s: None) -> GapReport:
     """Searches a recording for dropped samples (see module text). band: "gps"
     (GPS L1), "l5", "e5b", "l2c", "b3i" or "glonass"; fc: centre frequency, for the GLONASS channels."""
+    if band == "gps" and fc and abs(fc - F_L1) > 1e6:
+        raise ValueError(f"centre {fc / 1e6:.3f} MHz: GPS L1 is not in the middle of this "
+                         "recording – take the L1 band out first (gnsslab split; it searches "
+                         "for gaps too)")
     total = sample_count(path, fmt)
     end = total if duration_s is None else min(total, int((start_s + duration_s) * fs))
     if band not in BANDS:
@@ -293,11 +305,12 @@ def find_gaps(path: str, fmt: str = "int8", fs: float = 4e6, probe_s: float = 0.
     pos = int(round(start_s * fs))
     hist = {p: [] for p in pr.prns}          # (sample, unwrapped code phase)
     gaps: List[Gap] = []
-    probes = 0
+    probes = usable = 0
     shift = 0.0                                # total correction for later predictions
     while pos + probe_ms * n <= end:
         m = pr.measure(pos, probe_ms)
         probes += 1
+        usable += sum(snr >= min_snr for _, snr in m.values()) >= 2
         jumps = {}
         for p, (ph, snr) in m.items():
             h = hist[p]
@@ -356,7 +369,11 @@ def find_gaps(path: str, fmt: str = "int8", fs: float = 4e6, probe_s: float = 0.
         if progress:
             progress((pos - start_s * fs) / max(1, end - start_s * fs))
         pos += step
-    return GapReport(fs, gaps, pr.prns, probes, (end / fs), notes)
+    rep = GapReport(fs, gaps, pr.prns, probes, (end / fs), notes, usable)
+    if not rep.checked:
+        notes.append(f"signals too weak: only {usable} of {probes} probes usable – gaps may "
+                     "have been missed")
+    return rep
 
 
 def _locate(pr: _Probe, hist: dict, a: int, b: int, jump: float, n: int,

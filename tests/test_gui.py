@@ -13,6 +13,10 @@ from PySide6 import QtWidgets  # noqa: E402
 
 from gnsslab.signalgen import SatSignal, Scenario, generate_file  # noqa: E402
 
+# Ends a hang only. The longest replay takes 80 s alone, 210 s beside three others and took
+# more than 300 s in the whole suite with other programs running (25 Dec 2026).
+HANG_S = 900
+
 
 @pytest.fixture(scope="module")
 def app():
@@ -133,7 +137,7 @@ def test_gui_live_gps_and_galileo(app, tmp_path):
     lt.start()
     assert not lt.systems.isEnabled() and not lt.sbas_on.isEnabled()
     t = time.time()
-    while lt.worker is not None and time.time() - t < 400:      # ends a hang only; 96 s when quiet
+    while lt.worker is not None and time.time() - t < HANG_S:
         app.processEvents()
         time.sleep(0.01)
     for _ in range(10):
@@ -398,7 +402,7 @@ def test_gui_live_b1i_wideband(app, tmp_path):
     lt.start()
     assert not lt.wide_on.isEnabled()
     t = time.time()
-    while lt.worker is not None and time.time() - t < 180:
+    while lt.worker is not None and time.time() - t < HANG_S:
         app.processEvents()
         time.sleep(0.01)
     for _ in range(10):
@@ -493,7 +497,7 @@ def test_gui_live_l5_band(app, tmp_path):
     lt.wide_on.setChecked(False)
     lt.start()
     t = time.time()
-    while lt.worker is not None and time.time() - t < 600:
+    while lt.worker is not None and time.time() - t < HANG_S:
         app.processEvents()
         time.sleep(0.01)
     for _ in range(10):
@@ -582,7 +586,7 @@ def test_gui_l2c(app, tmp_path):
     lt.wide_on.setChecked(False)
     lt.start()
     t = time.time()
-    while lt.worker is not None and time.time() - t < 300:
+    while lt.worker is not None and time.time() - t < HANG_S:
         app.processEvents()
         time.sleep(0.01)
     for _ in range(10):
@@ -632,7 +636,7 @@ def test_gui_b3i(app, tmp_path):
     lt.wide_on.setChecked(False)
     lt.start()
     t = time.time()
-    while lt.worker is not None and time.time() - t < 300:
+    while lt.worker is not None and time.time() - t < HANG_S:
         app.processEvents()
         time.sleep(0.01)
     for _ in range(10):
@@ -864,7 +868,7 @@ def test_gui_live_second_hackrf(app, tmp_path):
     lt.start()
     assert not lt.second_on.isEnabled()
     t = time.time()
-    while lt.worker is not None and time.time() - t < 300:
+    while lt.worker is not None and time.time() - t < HANG_S:
         app.processEvents()
         time.sleep(0.01)
     for _ in range(10):

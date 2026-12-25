@@ -5,8 +5,8 @@ same time – for example GPS L2C with the multi-band antenna on one and GPS L1 
 Galileo E1 with the old window antenna on the other – and all their satellites go
 into one position.
 
-Receive only, as everywhere in GNSS-Lab: both devices run `hackrf_transfer -r`,
-each picked by its serial number (`-d`).
+Receive only, as everywhere in GNSS-Lab: each device is picked by its serial number and
+read in a process of its own ([stage 5](stage5_live.md#structure)).
 
 ## The problem: two clocks
 
@@ -786,7 +786,13 @@ in real time, the window covered; for 25 s other programs kept nearly all ten co
 * **8 threads:** nothing was missing before the receiver either, no satellite was lost to a gap.
 * **26 threads:** `hackrf_transfer` itself no longer got a core in time. Between 1.1 and 1.6 s
   were reported missing before the receiver, in many pieces, and nearly all satellites were
-  lost. It runs at normal priority, and another process cannot raise it. This limit remains.
+  lost. It runs at normal priority, and another process cannot raise it. Since
+  25 December the reader process receives through libhackrf itself
+  ([stage 5](stage5_live.md#structure)). The same load again, with a stand-in for the library
+  that plays back the same recordings and has the room of the real one (4 blocks of 262144
+  bytes): 0 s lost on both, before the receiver and in it, all ten cores busy (9.9), main
+  process 0.44 of a core, second one 0.24. Of 11 satellites one weak one was lost (G04 on
+  L2C, 23 dB-Hz). One run, without a real HackRF.
 * **Position:** 240 s in real time, first position after 62.8 s, then one every second without
   a break (177). Horizontal error 2.0 m (median), 95 % below 6.2 m, height 0.3 m too low.
 

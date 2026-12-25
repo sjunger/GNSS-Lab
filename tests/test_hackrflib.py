@@ -1,0 +1,167 @@
+"""Reading through libhackrf (gnsslab/hackrflib.py): receive only, settings, stream, errors.
+
+No hardware: tests/fake_hackrf.c is compiled into a stand-in for the library.
+"""
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import time
+
+import numpy as np
+import pytest
+
+from gnsslab import hackrf, hackrflib, live
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIB = "libhackrf.0.dylib" if sys.platform == "darwin" else "libhackrf.so.0"
+CC = shutil.which("cc")
+needs_cc = pytest.mark.skipif(CC is None or sys.platform.startswith("win"),
+                              reason="needs a C compiler")
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    """An installation with bin/hackrf_transfer (must never run) and lib/libhackrf."""
+    home = tmp_path_factory.mktemp("hackrf")
+    (home / "bin").mkdir()
+    (home / "lib").mkdir()
+    prog = home / "bin" / "hackrf_transfer"
+    prog.write_text("#!/bin/sh\necho started >> \"$0.started\"\nexit 1\n")
+    prog.chmod(prog.stat().st_mode | stat.S_IXUSR)
+    subprocess.run([CC, "-shared", "-fPIC", "-O2", "-pthread", "-o", str(home / "lib" / LIB),
+                    os.path.join(HERE, "fake_hackrf.c")], check=True)
+    return home
+
+
+@pytest.fixture
+def home(built, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_HACKRF_LOG", str(tmp_path / "calls.txt"))
+    for name in ("FAKE_HACKRF_FAIL", "FAKE_HACKRF_END", hackrflib.FORCE_PROGRAM):
+        monkeypatch.delenv(name, raising=False)
+    return built
+
+
+def _source(home, **par):
+    return live.HackRFSource(hackrf.RecordParams(**{"fs": 4e6, **par}),
+                             program=str(home / "bin" / "hackrf_transfer"))
+
+
+def _calls(tmp_path):
+    return [(n, int(v)) for n, v in
+            (line.split() for line in (tmp_path / "calls.txt").read_text().splitlines())]
+
+
+def test_only_receive_functions():
+    hackrflib.check_receive_only(hackrflib.RECEIVE_FUNCTIONS)
+    for name in ("hackrf_start_tx", "hackrf_set_txvga_gain", "hackrf_init_sweep",
+                 "hackrf_spiflash_write", "hackrf_reset"):
+        with pytest.raises(hackrf.TransmitForbidden):
+            hackrflib.check_receive_only([name])
+    # no part of the program names a transmit function of the library
+    folder = os.path.dirname(hackrflib.__file__)
+    for name in os.listdir(folder):
+        if name.endswith(".py"):
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                assert not re.search(r"hackrf_(start|stop|set|enable)_tx", fh.read()), name
+
+
+def test_library_only_next_to_the_program(tmp_path):
+    """A stand-in for hackrf_transfer never leads to an installed library."""
+    prog = tmp_path / "bin" / "hackrf_transfer"
+    prog.parent.mkdir()
+    prog.write_text("")
+    assert hackrflib.find(str(prog)) is None and hackrflib.find(None) is None
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / LIB).write_text("not a library")
+    assert hackrflib.find(str(prog)) is None
+
+
+@needs_cc
+def test_back_to_hackrf_transfer(home, monkeypatch):
+    assert _source(home).library == str(home / "lib" / LIB)
+    wide = live.HackRFSource(hackrf.RecordParams(), process=False,
+                             program=str(home / "bin" / "hackrf_transfer"))
+    assert wide.library is None                       # the wideband split uses the program
+    monkeypatch.setenv(hackrflib.FORCE_PROGRAM, "1")
+    assert _source(home).library is None
+
+
+@needs_cc
+def test_stream_and_settings(home, tmp_path):
+    """Every byte arrives in order; the settings reach the device before the start; the
+    device is given back; hackrf_transfer never runs."""
+    cap = tmp_path / "capture.bin"
+    q = live.HackRFSource(
+        hackrf.RecordParams(fs=4e6, fc=1227.6e6, lna=24, vga=30, bandwidth=2.5e6, serial="12"),
+        capture=str(cap), program=str(home / "bin" / "hackrf_transfer"))
+    q.start()
+    blocks, end = [], time.time() + 20
+    while sum(b.size for _, b in blocks) < 10e6 and time.time() < end:
+        blocks += q.fetch(100)
+        time.sleep(0.01)
+    info = dict(q.info)
+    q.stop()
+    q.wait(10)
+    blocks += q.fetch(1000)
+    assert q.error is None and q.dropped == 0 and q.time_reliable
+    pos = 0
+    for start, iq in blocks:
+        assert start == pos
+        pos += iq.size
+    assert pos >= 10e6
+    value = np.concatenate([b.real for _, b in blocks])
+    np.testing.assert_array_equal(value, (2 * np.arange(pos) // 1000) % 100)
+    assert cap.stat().st_size >= 2 * pos
+    assert info["overflows"] == 0 and 5 < info["mb"] < 12 and -20 < info["dbfs"] < 0
+    calls = _calls(tmp_path)
+    before = calls[:calls.index(("start_rx", 0))]
+    assert before[:2] == [("init", 0), ("open", 12)]
+    assert {("rate", 4000000), ("filter", 2500000), ("freq", 1227600000), ("amp", 0),
+            ("antenna", 1), ("lna", 24), ("vga", 30)} <= set(before)
+    assert before.index(("rate", 4000000)) < before.index(("filter", 2500000))
+    assert [n for n, _ in calls[-3:]] == ["stop_rx", "close", "exit"]
+    assert not (home / "bin" / "hackrf_transfer.started").exists()
+
+
+@needs_cc
+def test_receiver_held_up(home):
+    """The receiver's process keeps Python's lock for a while: nothing is lost."""
+    q = _source(home)
+    q.start()
+    blocks, end = [], time.time() + 15
+    while not blocks and time.time() < end:
+        blocks += q.fetch(100)
+        time.sleep(0.01)
+    for _ in range(3):
+        sum(range(int(3e7)))                          # one C call that keeps the lock
+        blocks += q.fetch(100)
+    time.sleep(1.2)                                   # the next status
+    blocks += q.fetch(100)
+    q.stop()
+    q.wait(10)
+    blocks += q.fetch(1000)
+    assert q.error is None and q.dropped == 0 and q.info["overflows"] == 0
+    pos = 0
+    for start, iq in blocks:
+        assert start == pos
+        pos += iq.size
+
+
+@needs_cc
+def test_errors_are_reported(home, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_HACKRF_FAIL", "open")
+    q = _source(home)
+    q.start()
+    q.wait(15)
+    assert "opening failed" in q.error and "not found" in q.error
+    assert _calls(tmp_path)[-1][0] == "exit"
+    monkeypatch.delenv("FAKE_HACKRF_FAIL")
+    monkeypatch.setenv("FAKE_HACKRF_END", "10")       # unplugged during the reception
+    q = _source(home)
+    q.start()
+    q.wait(15)
+    assert "reception ended" in q.error
+    assert [n for n, _ in _calls(tmp_path)[-3:]] == ["stop_rx", "close", "exit"]

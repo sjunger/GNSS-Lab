@@ -306,7 +306,8 @@ gnsslab/
   sbas.py          stage 6D: EGNOS/SBAS – tracking (2 ms symbols), Viterbi, messages, corrections
   plots.py         plots for the command line (matplotlib)
   hackrf.py        recording via hackrf_transfer (receive only, transmit options blocked)
-  hackrfreader.py  live: reads hackrf_transfer in a process of its own
+  hackrflib.py     live: receives through libhackrf (receive functions only)
+  hackrfreader.py  live: reads the HackRF in a process of its own
   secondprocess.py live: receiver of the second HackRF in a process of its own (stage 16)
   priority.py      live: precedence over other programs for the receiving threads (macOS)
   cli.py           command line `gnsslab`

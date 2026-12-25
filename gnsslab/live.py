@@ -52,6 +52,7 @@ from . import estimation as es
 from . import geoid
 from . import guard as gd
 from . import hackrf
+from . import hackrflib
 from . import inav
 from . import livedetail
 from . import navigation as nv
@@ -446,12 +447,13 @@ class FileSource(Source):
 
 
 class HackRFSource(Source):
-    """Live data from hackrf_transfer via standard output – receive only.
+    """Live data from the HackRF – receive only.
 
-    process=True: a process of its own empties the pipe (hackrfreader), so that
-    tracking and navigation cannot hold it up. The wideband split process reads
-    with a thread (process=False): it is such a process already and may not
-    start another one."""
+    process=True: a process of its own reads (hackrfreader), so that tracking and
+    navigation cannot hold it up: directly through libhackrf (hackrflib) if it is
+    installed with hackrf_transfer, else the standard output of hackrf_transfer. The
+    wideband split process reads hackrf_transfer with a thread (process=False): it is
+    such a process already and may not start another one."""
     name = "HackRF"
     READ_QUEUE_S = 10.0                        # blocks waiting between the processes
 
@@ -466,6 +468,7 @@ class HackRFSource(Source):
         par = hackrf.RecordParams(**{**par.__dict__, "duration": None})
         self.par, self.program = par, prog
         self.command = hackrf.command("-", par, prog)      # checks: receive only
+        self.library = hackrflib.find(prog) if process else None
         self.capture = capture
         self.messages: deque = deque(maxlen=20)
         self.proc: Optional[subprocess.Popen] = None
@@ -510,7 +513,7 @@ class HackRFSource(Source):
         self._sent = ctx.Value("q", 0, lock=False)
         proc = ctx.Process(target=read_worker, name="gnsslab-hackrf", daemon=True,
                            args=(self.command, 2 * self.block, self.capture, q, stop,
-                                 self._sent, n))
+                                 self._sent, n, self.library, self.par))
         proc.start()
         try:
             while True:
@@ -1554,7 +1557,7 @@ class LiveReceiver:
         return max(0, int((MAX_LOAD - load) / per))
 
     def _overruns(self) -> None:
-        """hackrf_transfer counts dropped USB transfers ("overruns"). The stream
+        """The HackRF counts dropped USB transfers ("overruns"). The stream
         just gets shorter, so every tracked signal jumps by an unknown number
         of samples: say so at once (instead of a puzzling burst of losses and
         guard alarms) and search again soon."""
@@ -1564,7 +1567,7 @@ class LiveReceiver:
         new = n - self._overruns_seen
         self._overruns_seen = n
         longest = self.source.info.get("longest_bytes")
-        self.report(f"hackrf_transfer: {new} overrun{'s' if new > 1 else ''} – samples lost on "
+        self.report(f"HackRF: {new} overrun{'s' if new > 1 else ''} – samples lost on "
                     f"USB" + (f" (longest so far {longest} bytes)" if longest else "")
                     + ", the signal jumps; channels may be lost and are searched again")
         if self._search is None:

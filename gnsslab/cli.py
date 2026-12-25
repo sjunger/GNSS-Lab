@@ -2210,7 +2210,7 @@ def cmd_live(args):
     over = (getattr(source, "info", None) or {}).get("overflows")
     if over:
         longest = source.info.get("longest_bytes")
-        print(f"hackrf_transfer: {over} overruns (samples lost on USB"
+        print(f"HackRF: {over} overruns (samples lost on USB"
               + (f", longest {longest} bytes" if longest else "")
               + ") – every one is a jump in the signal")
     if z.get("data_gaps"):

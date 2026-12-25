@@ -7,7 +7,7 @@ HackRF receives. A new position comes every second.
 ## Structure
 
 ```
-hackrf_transfer -r -  ──►  reader process  ──►  queue  ──►  ring buffer (3 s)
+HackRF (libhackrf)    ──►  reader process  ──►  queue  ──►  ring buffer (3 s)
                                                                 │
                    satellite search (own process) ◄─────────────┤
                                                                 ▼
@@ -18,19 +18,30 @@ hackrf_transfer -r -  ──►  reader process  ──►  queue  ──►  ri
                                      position every second ─► display
 ```
 
-**Data path.** `hackrf_transfer` writes to standard output with `-r -`.
-GNSS-Lab reads the stream in blocks of 50 ms. The command goes through the
-same check as for a recording: exactly one `-r`, no transmit option. The raw
-data can optionally be captured to a file at the same time. That file can
+**Data path.** The reader process receives through the library libhackrf
+(`gnsslab/hackrflib.py`) and passes the stream on in blocks of 50 ms. Only a fixed list of
+receive functions of the library is ever looked up; none of them can transmit. It has to be
+the libhackrf installed together with `hackrf_transfer`. Without it, or with
+`GNSSLAB_HACKRF_TRANSFER=1` in the environment, `hackrf_transfer` writes to standard output
+with `-r -` as before; that command goes through the same check as for a recording: exactly
+one `-r`, no transmit option. The raw data can optionally be captured to a file at the same time. That file can
 later be evaluated with stages 1–4.
 
-**Reading process.** A process of its own (`gnsslab/hackrfreader.py`) empties
-the pipe and does nothing else. In a thread of the receiver it would share
+**Why not hackrf_transfer.** It is a program of its own at normal priority. With every core
+taken by other programs it gets none in time, and samples are lost before GNSS-Lab sees
+them. The USB thread of the library runs in the reader process and gets the same precedence
+as the tracking (next but one paragraph). Recordings (`gnsslab record`) and the wideband mode
+still use `hackrf_transfer`. Measured with a stand-in for the library
+([stage 16](stage16_two_hackrfs.md#second-hackrf-in-its-own-process-24-december-2026)): nothing
+lost beside 26 threads of other programs. **Not yet tried with a real HackRF.**
+
+**Reading process.** A process of its own (`gnsslab/hackrfreader.py`) reads
+and does nothing else. In a thread of the receiver it would share
 Python's interpreter lock with tracking, navigation and position; the HackRF
 tools hold only about 50 ms of samples, and what does not fit is lost without
 a report. The process keeps up to 10 s in memory while the receiver is busy.
 In the wideband mode the split process does the reading. This holds for every
-band: a new band uses `HackRFSource` and never reads `hackrf_transfer` in the
+band: a new band uses `HackRFSource` and never reads the HackRF in the
 receiver itself.
 
 **Precedence over other programs (macOS).** The receiver needs only a part of one

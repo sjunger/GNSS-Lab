@@ -13,8 +13,9 @@ split() turns such a recording into two ordinary 4 MS/s recordings:
 Both pass through the same mixer–filter–decimator, so their sample clocks
 are identical: sample n of one band is sample n of the other. That is what
 allows one common position from both bands. Each band: mixing to 0 Hz
-(phase-continuous table of 20 000 samples, because 7.161 MHz / 20 MHz =
-7161/20000), a 121-tap low-pass (pass band ±1.8 MHz), decimation by 5.
+(phase-continuous over 20 000 samples, because 7.161 MHz / 20 MHz =
+7161/20000), a 121-tap low-pass (pass band ±1.8 MHz), decimation by 5 – all of it with
+one Fourier transform for both bands (BandFilter).
 The output is int8 like a HackRF recording, scaled to an RMS of 20 LSB.
 
 Samples that hackrf_transfer dropped (overruns) break the time axis. split()
@@ -112,18 +113,75 @@ def _mixer_table(f_shift: float, fs: float, n: int) -> np.ndarray:
     return np.exp(-2j * np.pi * (f_shift / fs) * t).astype(np.complex64)
 
 
-def _decimate(x: np.ndarray, h: np.ndarray, down: int) -> np.ndarray:
-    """Filtered and decimated: y[m] = Σ h[k]·x[m·down + k] (valid part only)."""
-    try:
-        # overlap-add FFT convolution: 2.4× faster than upfirdn for 121 taps (live
-        # operation splits 20 MS/s in real time); differs by ~1e-6 LSB
-        from scipy.signal import oaconvolve
-        return oaconvolve(x, h[::-1].astype(np.complex64), mode="valid")[::down] \
-            .astype(np.complex64, copy=False)
-    except ImportError:            # pragma: no cover – numpy only
-        n_out = (len(x) - len(h)) // down + 1
-        idx = np.arange(n_out)[:, None] * down + np.arange(len(h))[None, :]
-        return (x[idx] @ h[::-1]).astype(np.complex64)
+PASS_BINS = 2600        # ±2.6 MHz: beyond, the low-pass is below −110 dB (bins of 1 kHz)
+
+
+class BandFilter:
+    """Mixer, low-pass and decimator for both bands in the frequency domain (overlap-save).
+
+    y[m] = Σ h[k]·x[5m + k]·exp(−2πi·f·(5m + k)), valid part only. One Fourier transform of
+    TABLE_LEN = 20 000 samples (1 ms, bins of 1 kHz) serves both bands: the shift by
+    ±7161 kHz is a shift by whole bins, the filter a product, and the decimation an inverse
+    transform of only 4000 points. Bins outside the pass band are left out. The pieces
+    are small enough for the processor's cache."""
+
+    def __init__(self, fs: float, fc: float, h: np.ndarray):
+        try:
+            from scipy import fft
+        except ImportError:            # pragma: no cover – numpy only
+            from numpy import fft
+        self.fft, self.taps = fft, len(h)
+        self.step = (TABLE_LEN - self.taps + 1) // DECIM * DECIM      # new samples per piece
+        self.tables = {b: _mixer_table(f - fc, fs, TABLE_LEN) for b, f in BANDS.items()}
+        small = TABLE_LEN // DECIM
+        k = np.arange(-PASS_BINS, PASS_BINS)
+        response = np.conj(np.fft.fft(h, TABLE_LEN))[k] / DECIM
+        # the bins -small/2 … small/2 first, then those that fold onto them
+        inner = np.abs(k + 0.5) < small / 2
+        self.parts = []
+        for part in (k[inner], k[k < -small // 2], k[k >= small // 2]):
+            self.parts.append((part, response[part + PASS_BINS].astype(np.complex64),
+                               int(part[0]) % small))
+        self.shift = {b: int(round((f - fc) * TABLE_LEN / fs)) for b, f in BANDS.items()}
+        self.small = small
+
+    def __call__(self, x: np.ndarray, pos: int) -> Dict[str, np.ndarray]:
+        """x: complex64, its first sample being number pos of the stream (mixer phase)."""
+        n_out = (len(x) - self.taps) // DECIM + 1 if len(x) >= self.taps else 0
+        if n_out <= 0:
+            return {b: np.zeros(0, np.complex64) for b in BANDS}
+        per = self.step // DECIM                               # output samples per piece
+        pieces = -(-n_out // per)
+        out = {b: np.empty((pieces, per), np.complex64) for b in BANDS}
+        group = 8                                              # pieces at a time
+        for a in range(0, pieces, group):
+            m = min(group, pieces - a)
+            frames = np.zeros((m, TABLE_LEN), np.complex64)
+            for i in range(m):
+                s = x[(a + i) * self.step:(a + i) * self.step + TABLE_LEN]
+                frames[i, :len(s)] = s
+            spec = self.fft.fft(frames, axis=1)
+            for b, f in self.shift.items():
+                y = np.zeros((m, self.small), np.complex64)
+                for bins, resp, at in self.parts:
+                    # consecutive bins, in the spectrum and in y with at most one wrap
+                    for lo, hi in _runs(int(bins[0]) + f, len(bins), TABLE_LEN, at, self.small):
+                        src = (int(bins[0]) + f + lo) % TABLE_LEN
+                        dst = (at + lo) % self.small
+                        y[:, dst:dst + hi - lo] += spec[:, src:src + hi - lo] * resp[lo:hi]
+                y = self.fft.ifft(y, axis=1)[:, :per]
+                start = (pos + np.arange(a, a + m) * self.step) % TABLE_LEN
+                out[b][a:a + m] = y * self.tables[b][start][:, None]
+        return {b: v.reshape(-1)[:n_out] for b, v in out.items()}
+
+
+def _runs(src: int, count: int, src_len: int, dst: int, dst_len: int) -> list:
+    """Splits count consecutive places where the source or the target wraps round."""
+    cuts = {0, count}
+    for first, size in ((src % src_len, src_len), (dst % dst_len, dst_len)):
+        cuts.update(range(size - first, count, size))
+    cuts = sorted(cuts)
+    return list(zip(cuts[:-1], cuts[1:]))
 
 
 def output_paths(path: str) -> Dict[str, str]:
@@ -145,7 +203,7 @@ def split(path: str, fmt: str = "int8", fs: float = WIDE_FS, fc: float = WIDE_FC
     src = GapFiller(path, fmt, gaps)
     total = src.total
     per = TABLE_LEN * max(1, int(round(block_s * fs / TABLE_LEN)))   # block: whole table periods
-    tables = {b: _mixer_table(f - fc, fs, TABLE_LEN) for b, f in BANDS.items()}
+    bands = BandFilter(fs, fc, h)
     tail = np.zeros(TAPS - 1, dtype=np.complex64)   # filter memory (start: zeros)
     scale: Dict[str, float] = {}
     for b, out in outputs.items():
@@ -159,11 +217,9 @@ def split(path: str, fmt: str = "int8", fs: float = WIDE_FS, fc: float = WIDE_FC
             break
         x = src.read(pos, n)
         xx = np.concatenate([tail, x])
+        ys = bands(xx, pos - len(tail))
         for b, out in outputs.items():
-            tab = np.tile(tables[b], int(np.ceil((len(xx)) / TABLE_LEN)) + 1)
-            # phase of the mixer at the first sample of xx (= pos − len(tail))
-            off = (pos - len(tail)) % TABLE_LEN
-            y = _decimate(xx * tab[off:off + len(xx)], h, DECIM)
+            y = ys[b]
             if b not in scale:
                 rms = float(np.sqrt(np.mean(np.abs(y) ** 2))) or 1.0
                 scale[b] = TARGET_RMS / rms
@@ -207,8 +263,7 @@ class Splitter:
     def __init__(self, fs: float = WIDE_FS, fc: float = WIDE_FC, fixed_scale: float = None):
         if fs != WIDE_FS:
             raise ValueError(f"sample rate must be {WIDE_FS / 1e6:g} MS/s")
-        self.h = lowpass(fs)
-        self.tables = {b: _mixer_table(f - fc, fs, TABLE_LEN) for b, f in BANDS.items()}
+        self.bands = BandFilter(fs, fc, lowpass(fs))
         self.pending = np.zeros(TAPS - 1, dtype=np.complex64)   # filter memory + remainder
         self.pos = -(TAPS - 1)            # absolute input sample of pending[0]
         self.scale: Dict[str, float] = {} if fixed_scale is None else \
@@ -220,23 +275,17 @@ class Splitter:
         if start > expected:
             gap = start - expected
             self.filled += gap
-            x = np.concatenate([np.zeros(gap, np.complex64), x.astype(np.complex64)])
+            x = np.concatenate([np.zeros(gap, np.complex64), x])
         elif start < expected:
             x = x[expected - start:]
-        xx = np.concatenate([self.pending, x.astype(np.complex64)])
+        xx = np.concatenate([self.pending, x]).astype(np.complex64, copy=False)
         n_out = (len(xx) - TAPS) // DECIM + 1 if len(xx) >= TAPS else 0
         out = {}
-        for b, tab in self.tables.items():
-            if n_out <= 0:
-                out[b] = np.zeros(0, np.complex64)
-                continue
-            use = xx[:(n_out - 1) * DECIM + TAPS]
-            idx = (self.pos + np.arange(len(use))) % TABLE_LEN
-            y = _decimate(use * tab[idx], self.h, DECIM)
-            if b not in self.scale:
+        for b, y in self.bands(xx, self.pos).items():
+            if n_out > 0 and b not in self.scale:
                 rms = float(np.sqrt(np.mean(np.abs(y) ** 2))) or 1.0
                 self.scale[b] = TARGET_RMS / rms
-            out[b] = (y * self.scale[b]).astype(np.complex64)
+            out[b] = y * np.float32(self.scale.get(b, 1.0))
         consumed = n_out * DECIM
         self.pending = xx[consumed:]
         self.pos += consumed

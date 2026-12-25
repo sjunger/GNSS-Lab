@@ -803,6 +803,23 @@ emulator took about 5 more cores until the load began): **a failure, 85 of 300 s
   precedence took 47 ms before, 65 ms at the start and 82 ms after 80 s of load. Precedence gives
   a thread a core, not a fast one.
 
+### Split with a sixth to a third of the computing (25 December 2026)
+
+Until then each band was mixed and filtered on its own at 20 MS/s, with a large Fourier
+transform forth and back. Now (`wideband.BandFilter`) one transform of 20 000 samples (1 ms, bins of
+1 kHz) serves both bands: mixing is a shift by ±7161 bins, the low-pass a product, the decimation an
+inverse transform of only 4000 points, and the bins beyond ±2.6 MHz (below −110 dB)
+are left out. The pieces fit into the processor's cache.
+
+| Split, share of a core | before | now |
+|---|---|---|
+| alone, two passes | 44 / 26 % | 7.6 / 7.9 % |
+| live replay under 26 load threads, 66 s, two runs each | 73–96 % | 18 / 17 % |
+
+The bands are the same: largest difference 0.0004 LSB, 99.998 % of the int8 values identical,
+the rest differ by one step on the edge of rounding. Nothing was dropped in the replays, and the
+receiver no longer fell more than 1 s behind (before in both runs that report it). Not yet checked with a HackRF.
+
 ### Ten minutes at 20 MS/s checked for gaps (25 December 2026)
 
 Recording of 600 s (18:40, HackRF B, wideband plan, read through libhackrf): complete, 0

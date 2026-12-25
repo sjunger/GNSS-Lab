@@ -1,6 +1,7 @@
 """Live wideband mode: the streaming splitter equals split(), WideSource keeps
 both bands on one sample axis."""
 import numpy as np
+import pytest
 
 from gnsslab import live
 from gnsslab import wideband as wb
@@ -32,7 +33,8 @@ def test_splitter_matches_split(tmp_path):
         q = np.clip(np.round(y.real), -128, 127)
         m = min(len(q), len(ref))
         assert m >= len(ref) - 1
-        assert np.abs(q[:m] - ref.real[:m]).max() == 0
+        d = np.abs(q[:m] - ref.real[:m])
+        assert d.max() <= 1 and np.mean(d > 0) < 1e-4       # a value on the edge of rounding
 
 
 def test_splitter_fills_dropped_input():
@@ -81,3 +83,22 @@ def test_wide_source_process(tmp_path):
         # the scale comes from the first block instead of the whole file: compare shapes
         c = np.vdot(y, ref) / (np.linalg.norm(y) * np.linalg.norm(ref))
         assert abs(c) > 0.999
+
+
+@pytest.mark.parametrize("n, pos", [(121, 0), (125, 7), (20000, 19990), (47123, -120),
+                                    (190003, 123456789)])
+def test_split_like_the_direct_formula(n, pos):
+    """The common Fourier transform for both bands against mixer, low-pass and decimation
+    written out, for any block length and mixer phase."""
+    from gnsslab import wideband as wb
+    rng = np.random.default_rng(n)
+    x = (rng.normal(0, 20, n) + 1j * rng.normal(0, 20, n)).astype(np.complex64)
+    h = wb.lowpass()
+    y = wb.BandFilter(wb.WIDE_FS, wb.WIDE_FC, h)(x, pos)
+    m = np.unique(np.linspace(0, (n - wb.TAPS) // wb.DECIM, 300).astype(int))
+    k = m[:, None] * wb.DECIM + np.arange(wb.TAPS)
+    for b, f in wb.BANDS.items():
+        turns = ((k + pos) * round((f - wb.WIDE_FC) / 1e3) % 20000) / 20000
+        want = (x[k] * np.exp(-2j * np.pi * turns)) @ h.astype(float)
+        assert len(y[b]) == (n - wb.TAPS) // wb.DECIM + 1
+        assert np.abs(y[b][m] - want).max() < 2e-3          # input 28 LSB rms

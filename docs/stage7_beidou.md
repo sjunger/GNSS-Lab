@@ -765,10 +765,21 @@ backlog, so the receiver does not report them as lost.
 | Load of the split process | 76 % of a core | 30 % |
 | Other programs, mean / highest | 6.1 / 8.9 cores | 1.0 / 6.3 cores |
 
-The wideband mode works through libhackrf. The computer was far less busy in the second run,
-though, so it does not prove that the precedence removed the overruns: **a live run with a real
-HackRF under full load is still missing.** Of the satellites tracked, G26 (28 dB-Hz) and C36
-(no secondary code sync) were lost, neither at an overrun.
+Of the satellites tracked, G26 (28 dB-Hz) and C36 (no secondary code sync) were lost, neither
+at an overrun. The computer was far less busy in the second run, so a third one followed.
+
+**Under full load** (18:32, 300 s, the same HackRF): from 60 to 240 s, 26 threads of a load program
+ran as well; programs other than GNSS-Lab took 8.7 of the 10 cores in the mean.
+
+* **No overrun, nothing dropped or filled.** The run of 17:09 had 7 overruns with 6.1 cores taken.
+  Precedence for all threads of the reading process therefore also holds with a real HackRF.
+* First position after 38.8 s, 261 positions, horizontal error 7.3 m median, 40 m at 95 %.
+* The five satellites tracked before the load all stayed through it; G27 (27 dB-Hz) was
+  lost at 290 s, after the load.
+* **What suffers is the satellite search:** it runs without precedence on purpose. The BeiDou search
+  took 211 s and ended only with the load. Its 4 satellites were then not taken, because the
+  compute load was just above the limit (86 %, limit 80 %). Until then five satellites had
+  to do, which explains the larger error at 95 % at least in part.
 
 ## Open
 

@@ -624,10 +624,10 @@ def test_fast_band_confirms_weak_satellites_with_a_longer_search():
     assert len(said) == 1 and "not confirmed" in said[0]
 
 
-def test_fast_band_searches_short_first_and_on_fast_cores():
+def test_fast_band_searches_short_first():
     """L5 and E5b band in real time: one short search per system, then the long one
-    first for the system with the fewest satellites; until the first position on
-    the fast cores. A replay keeps both stages in one search."""
+    first for the system with the fewest satellites. A replay keeps both stages in
+    one search."""
     from concurrent.futures import ProcessPoolExecutor
     from types import SimpleNamespace
     from gnsslab import live, position as po
@@ -638,7 +638,7 @@ def test_fast_band_searches_short_first_and_on_fast_cores():
             pass
 
         def submit(self, fn, iq, start, fs, free, stages, n, system, *a):
-            sent.append((system, tuple(stages), a[3]))      # a[3]: background
+            sent.append((system, tuple(stages)))
             return SimpleNamespace(done=lambda: True, result=lambda: {
                 "system": system, "compute_time": 1.0, "found": []})
 
@@ -666,10 +666,9 @@ def test_fast_band_searches_short_first_and_on_fast_cores():
             rx.ring.end = max(rx.ring.end, rx.next_search)
             rx._check_search()
         if blocking:
-            assert sent[0] == ("e5b", (20, 200), None) and sent[1] == ("b2b", (20, 200), None)
+            assert sent[:2] == [("e5b", (20, 200)), ("b2b", (20, 200))]
         else:
-            assert sent == [("e5b", (20,), False), ("b2b", (20,), False),
-                            ("b2b", (200,), False), ("e5b", (200,), True)]
+            assert sent == [("e5b", (20,)), ("b2b", (20,)), ("b2b", (200,)), ("e5b", (200,))]
     # L5 band: GPS L5 (unhealthy) does not get the first long search
     sent.clear()
     rx.par.systems, rx.source.blocking = ("e5a", "b2a", "l5"), False
@@ -978,7 +977,7 @@ def test_quick_searches_after_the_loss_of_all_satellites():
 
     class Pool:
         def submit(self, fn, iq, start, fs, free, stages, n, system, *a):
-            sent.append((system, list(free), sorted(a[4]), a[0]))
+            sent.append((system, list(free), sorted(a[3]), a[0]))
             return SimpleNamespace(done=lambda: True, result=lambda: {
                 "system": system, "compute_time": 1.0, "found": []})
 
@@ -1006,3 +1005,92 @@ def test_quick_searches_after_the_loss_of_all_satellites():
     assert np.diff([x[4] for x in quick]).max() <= 2.5
     later = [x for x in sent if x[4] >= 121]
     assert later and all(len(x[1]) > 6 for x in later)
+
+
+def _loaded_receiver(monkeypatch, tmp_path):
+    """Live receiver at 100 s with four GPS channels, at the load limit, without work."""
+    from types import SimpleNamespace
+    from gnsslab import live
+    p = str(tmp_path / "z.bin")
+    np.zeros(8000, np.int8).tofile(p)
+    rx = live.LiveReceiver(live.FileSource(p, 4e6, "int8", speed=1.0), live.LiveParams(guard=False))
+    rx.ring.end = int(100 * rx.fs)
+    rx.channels = {k: SimpleNamespace(prn=k, system="gps") for k in (1, 2, 3, 4)}
+    rx._room, rx.load = (lambda: 0), (lambda: 0.9)
+    monkeypatch.setattr(rx, "_refresh", lambda f, **kw: dict(f, ms=kw.get("ms")))
+    monkeypatch.setattr(rx, "_start_channel", lambda f, target: rx.channels.update({f["prn"]: f}))
+    return rx
+
+
+def _found(*prns):
+    return {"found": [{"prn": p, "system": "gps", "cn0": 30.0 + p, "doppler": 0.0,
+                       "code_start": 0.0} for p in prns], "compute_time": 1.0, "system": "gps"}
+
+
+def test_satellites_refused_for_load_are_taken_later(monkeypatch, tmp_path):
+    """Live 25 Dec 2026: four satellites found at 86 % compute load were thrown away."""
+    rx = _loaded_receiver(monkeypatch, tmp_path)
+    rx._adopt(_found(7, 9))
+    assert sorted(rx._refused) == [7, 9] and len(rx.channels) == 4
+    rx.ring.end += int(11 * rx.fs)
+    rx._take_refused()
+    assert len(rx.channels) == 4                     # still no room
+    rx._room = lambda: 2
+    rx._take_refused()
+    assert rx.channels[9]["ms"] == 200 and 7 not in rx.channels     # the strongest
+    rx._take_refused()
+    assert 7 not in rx.channels                      # the load is measured anew first
+    rx.ring.end += int(11 * rx.fs)
+    rx._take_refused()
+    assert 7 in rx.channels and not rx._refused
+
+
+def test_refused_satellites_expire(monkeypatch, tmp_path):
+    rx = _loaded_receiver(monkeypatch, tmp_path)
+    rx._adopt(_found(7))
+    rx.ring.end += int(200 * rx.fs)
+    rx._room = lambda: 2
+    rx._take_refused()
+    assert len(rx.channels) == 4 and not rx._refused
+
+
+def test_search_slows_down_only_when_behind(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from gnsslab import live
+    rx = _loaded_receiver(monkeypatch, tmp_path)
+    calls = []
+    monkeypatch.setattr(live, "_background", lambda on, pid=0: calls.append((on, pid)) or True)
+    monkeypatch.setattr(live, "ProcessPoolExecutor", SimpleNamespace)
+    rx._ex = SimpleNamespace(_processes={4711: None})
+    src = rx.source = SimpleNamespace(backlog=0, dropped=0, blocking=False)
+    rx._realtime = lambda: True
+    rx._search_speed()
+    assert calls == []                               # keeps up: fast cores
+    src.backlog = int(1.5 * rx.fs)
+    rx._search_speed()
+    src.backlog = 0
+    rx._search_speed()
+    assert calls == [(True, 4711)]                   # at once, and for a while
+    rx.ring.end += int((live.SLOW_S + 1) * rx.fs)
+    rx._search_speed()
+    assert calls == [(True, 4711), (False, 4711)]
+    src.dropped = 1000                               # lost samples count as well
+    rx._search_speed()
+    assert calls[-1] == (True, 4711)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
+def test_another_process_moves_to_the_efficiency_cores_and_back():
+    import subprocess
+    p = subprocess.Popen(["/bin/sleep", "60"])
+
+    def level():
+        return int(subprocess.run(["ps", "-o", "pri=", "-p", str(p.pid)], capture_output=True,
+                                  text=True).stdout)
+    try:
+        before = level()
+        assert live._background(True, p.pid) and level() < 10 < before
+        assert live._background(False, p.pid) and level() == before
+    finally:
+        p.kill()
+        p.wait()

@@ -323,7 +323,8 @@ macOS the search process runs on the efficiency cores, so that it does not slow
 down the tracking (stage 7). Changed for the L5 and the E5b band in real time:
 
 - Until the first position the search runs on the fast cores, as long as the
-  compute load stays below 60 %; afterwards on the efficiency cores again.
+  compute load stays below 60 %; afterwards on the efficiency cores again. (Since
+  25 December 2026 it stays on the fast cores in all bands, unless the receiver falls behind.)
 - The first search of each system has only its short stage (20 ms). What it
   finds is tracked at once. The 200-ms searches follow, first for the system
   with the fewest satellites.

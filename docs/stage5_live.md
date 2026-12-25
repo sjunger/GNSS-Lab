@@ -72,8 +72,8 @@ and tracking therefore use the time-constraint class of macOS, which is meant fo
 and measuring (`gnsslab/priority.py`); no special rights are needed. The helper threads
 and, while receiving, the thread of the window get it as well: whoever holds Python's
 interpreter lock and gets no core stops the tracking. Looking again after a data gap uses one
-FFT thread for the same reason. The satellite search stays in the background and takes
-longer while the computer is busy.
+FFT thread for the same reason. The satellite search has low priority and takes longer
+while the computer is busy ([more](#search-on-the-fast-cores-25-december-2026)).
 
 **App Nap (macOS).** When the window is covered or another program is in front, macOS may
 put the whole program with its child processes to the lowest priority, after about 30 s in
@@ -149,7 +149,7 @@ seconds. It therefore runs in its own process, so the tracking does not stall.
 * **First search:** 20 ms, with fewer than 4 detections 200 ms (like
   `staged_search`).
 * **L5 and E5b band in real time:** the 20-ms search of every system first, the
-  200-ms searches after them; until the first position on the fast cores
+  200-ms searches after them
   ([stage 14](stage14_e5b.md)). A satellite found by a long search is looked for
   again in the current signal with 40 ms, then with 200 ms.
 * **Afterwards:** every 30 s with 200 ms for all PRNs not tracked; as long as
@@ -169,6 +169,36 @@ a time mark and an ephemeris. The epoch lies 0.25 s before the newest sample,
 so that C/N0 and lock indicator are already computed there. The solution is
 the same as in stage 4. The summary with plausibility check and Doppler check
 covers the last 30 s.
+
+### Search on the fast cores (25 December 2026)
+
+On macOS the search process used to run in the background band, on the efficiency cores only,
+so that it took no computing time from the tracking. Since the tracking has precedence
+(`priority.py`) that is no longer needed, and it was expensive. Measured on a MacBook with M5
+(4 fast, 6 efficiency cores), one run each:
+
+| | background band | fast cores, low priority |
+|---|---|---|
+| BeiDou search, 6 PRNs, 80 ms, idle computer | 14.6 s | 2.4 s |
+| the same under 14 load threads | not done after 42 s | 13.2 s |
+| replay in real time (L1, 4 MS/s), first GPS search done after | 25.6 s | 5.2 s |
+
+What applies now:
+
+- The search runs on the fast cores with low priority (`nice 10`).
+- If the receiver is more than 1 s behind real time or signal was dropped, the search – a
+  running one too – goes to the efficiency cores for 60 s, with a message.
+- The search process starts before the HackRF does. Under 14 load threads its start alone had
+  taken about 20 s; the first search in a replay was done after 12.8 s instead of 32.3 s.
+- Satellites found but refused because of the compute load (limit 80 %) used to be thrown away.
+  They are kept for 180 s; when there is room, the strongest is looked at again in the
+  current signal (200 ms) and taken, one every 10 s.
+
+Long searches remain long: if 40 ms show too few Galileo satellites, the 200-ms stage takes
+about 45 s more (4 MS/s, all 36 PRNs, fast cores).
+
+In the replays nothing was dropped; the largest backlog was 0.55 s. Not yet
+checked with a HackRF, in the wideband mode, with two HackRFs or on the L5 band.
 
 ## Ephemeris cache
 

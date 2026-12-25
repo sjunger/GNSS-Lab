@@ -105,7 +105,7 @@ def test_search_near_the_expected_doppler(mixed):
     an expected Doppler is still searched everywhere."""
     from gnsslab.live import search_job
     sz, iq = mixed
-    args = (iq, 0, sz.fs, [5, 11, 24], (40,), 4, "galileo", sz.offset_hz(), "orbits", False, None)
+    args = (iq, 0, sz.fs, [5, 11, 24], (40,), 4, "galileo", sz.offset_hz(), "orbits", False)
     wide = {f["prn"]: f for f in search_job(*args)["found"]}
     assert sorted(wide) == [11, 24]
     near = {p: f["doppler"] + 200.0 for p, f in wide.items()}

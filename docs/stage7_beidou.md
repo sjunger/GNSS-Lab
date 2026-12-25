@@ -695,8 +695,8 @@ searches: the tracking then reached 132 % of a core, the thread collecting
 the split bands got too little time, the split process stalled, and the
 buffer of `hackrf_transfer` overflowed – 5.6 s of signal in the hour. Since
 then the queue between split process and receiver holds 10 s instead of 2 s,
-and on macOS the search process runs in the background band (efficiency
-cores). Epochs with PDOP above 100 are dropped (`LiveParams.max_pdop`): after
+and on macOS the search process ran in the background band (efficiency
+cores; since 25 December 2026 only when the receiver falls behind). Epochs with PDOP above 100 are dropped (`LiveParams.max_pdop`): after
 the losses, fixes with PDOP 749 and 3592 had reached the display, up to
 1845 km off.
 
@@ -778,10 +778,13 @@ ran as well; programs other than GNSS-Lab took 8.7 of the 10 cores in the mean.
 * First position after 38.8 s, 261 positions, horizontal error 7.3 m median, 40 m at 95 %.
 * The five satellites tracked before the load all stayed through it; G27 (27 dB-Hz) was
   lost at 290 s, after the load.
-* **What suffers is the satellite search:** it runs without precedence on purpose. The BeiDou search
-  took 211 s and ended only with the load. Its 4 satellites were then not taken, because the
-  compute load was just above the limit (86 %, limit 80 %). Until then five satellites had
-  to do, which explains the larger error at 95 % at least in part.
+* **What suffers is the satellite search:** it ran without precedence on purpose. The BeiDou search
+  took 211 s and ended only with the load. Its 4 satellites (B1C) were taken then, at
+  240 s; until then five satellites had to do, which explains the larger error at 95 % at
+  least in part. Four satellites of the next search (B1I, 254 s) were refused, because the
+  compute load was just above the limit (86 %, limit 80 %); other programs took up to 6.6
+  cores at that time. (An earlier version of this text had mixed up the two searches.)
+  The cause and the change: [stage 5](stage5_live.md#search-on-the-fast-cores-25-december-2026).
 
 ### Ten minutes at 20 MS/s checked for gaps (25 December 2026)
 

@@ -606,43 +606,55 @@ MAX_LOAD = 0.8
 LOAD_PER_CHANNEL = 0.05
 
 
-def _lower_priority(background: bool = False) -> None:
-    """Search process: a long search must not slow down tracking (live test:
-    the receiver fell 4 s behind real time during a 25 s search). On macOS the
-    process also goes into the background band: it runs on the efficiency
-    cores and leaves the performance cores to tracking and the wideband split
-    (60-min live test, MacBook Air: searches drove the tracking to 132 % of a
-    core and the split process lost 5.6 s of signal)."""
+# The search leaves the fast cores for SLOW_S when the receiver is this far behind [s]:
+SLOW_BACKLOG_S, SLOW_S = 1.0, 60.0
+# satellites found but not taken for lack of computing time: how long the result is good
+# for a second look (the Doppler changes by up to 1 Hz/s, looked at within ±250 Hz), and
+# the time between two of them (the load is a mean over ~10 s)
+REFUSED_S, REFUSED_EVERY_S = 180.0, 10.0
+
+
+def _lower_priority() -> None:
+    """Search process: a long search must not slow down tracking (live test: the
+    receiver fell 4 s behind real time during a 25 s search)."""
     try:
         os.nice(10)
     except (AttributeError, OSError):          # pragma: no cover - Windows
         pass
-    if background and hasattr(os, "PRIO_DARWIN_BG"):    # pragma: no cover - macOS only
-        # real time only: on a replay the slow cores would only make it slower
-        _background(True)
 
 
-def _background(on: bool) -> None:
-    """macOS: move this process into the background band (efficiency cores) or
-    back to the fast cores. Elsewhere nothing happens."""
-    if hasattr(os, "PRIO_DARWIN_BG"):                   # pragma: no cover - macOS only
-        try:
-            os.setpriority(os.PRIO_DARWIN_PROCESS, 0, os.PRIO_DARWIN_BG if on else 0)
-        except OSError:
-            pass
+def _background(on: bool, pid: int = 0) -> bool:
+    """macOS: move a process (0: this one) into the background band – efficiency cores
+    only – or back. Elsewhere nothing happens.
+
+    Until 25 December 2026 the search always ran there, because on the fast cores it took
+    computing time from the tracking. Since the tracking has precedence (priority.py) this is
+    only needed when the receiver falls behind: the same search takes 6 times as long."""
+    if not hasattr(os, "PRIO_DARWIN_BG"):
+        return False
+    try:                                                # pragma: no cover - macOS only
+        os.setpriority(os.PRIO_DARWIN_PROCESS, pid, os.PRIO_DARWIN_BG if on else 0)
+        return True
+    except OSError:                                     # pragma: no cover - macOS only
+        return False
 
 
-def _search_process(background: bool = False) -> None:
+def _search_process() -> None:
     """Start of the search process: low priority, and it ends with the receiver's
     process (after a forced quit it would wait for work for ever)."""
     import multiprocessing as mp
-    _lower_priority(background)
+    _lower_priority()
     parent = mp.parent_process()
     if parent is not None:
         def watch() -> None:
             parent.join()
             os._exit(1)
         threading.Thread(target=watch, daemon=True).start()
+
+
+def _search_ready() -> None:
+    """First work of the search process: the modules of a search are loaded."""
+    from . import acquisition  # noqa: F401
 
 
 def _end_executor(ex) -> None:
@@ -1067,7 +1079,7 @@ def _search_around(iq: np.ndarray, par, start: int, offset_hz: Optional[float],
 def search_job(iq: np.ndarray, start: int, fs: float, prns: Sequence[int],
                stages: Sequence[int], min_sats: int, system: str = "gps",
                offset_hz: Optional[float] = None, offset_source: str = "",
-               offset_prior: bool = False, background: Optional[bool] = None,
+               offset_prior: bool = False,
                expected: Optional[Dict[int, float]] = None, measured: bool = False) -> dict:
     """Searches in iq (runs in its own process). Stages: integration times [ms].
 
@@ -1076,15 +1088,12 @@ def search_job(iq: np.ndarray, start: int, fs: float, prns: Sequence[int],
     offset known from the clock drift of the position fix or from an earlier
     GPS search (same oscillator); it replaces the estimate of this search in
     the plausibility check. offset_prior: offset_hz is only a stored start
-    value, checked against the detections (see check_plausibility). background:
-    run this search on the efficiency cores or not (macOS; None: as it is).
+    value, checked against the detections (see check_plausibility).
     expected: Doppler of a satellite [Hz, with the receiver offset] from its
     orbit; only ±EXPECTED_SPAN Hz around it are searched. measured: offset_hz
     is known to some 10 Hz, so the others are searched only as far around it as
     satellites can be (max_sat_doppler, more would be implausible anyway).
     """
-    if background is not None:
-        _background(background)
     from . import acquisition
     from .acquisition import AcqParams, acquire
     # two FFT threads: tracking (one core), split and hackrf_transfer keep theirs
@@ -1451,6 +1460,9 @@ class LiveReceiver:
         self._almanac_new = 0
         self._searches_of: Dict[str, int] = {}      # searches per system (full search cycle)
         self._next_system = 0               # searches alternate between the systems
+        self._slow, self._slow_until, self._slow_dropped = False, -1.0, 0   # _search_speed()
+        self._refused: Dict[int, tuple] = {}        # found, no computing time: (result, time)
+        self._next_refused = 0.0
         self._long_started = False          # L5/E5b band: order after the short searches chosen
         self._released: Dict[int, float] = {}       # unhealthy satellites: not searched until …
         self._next_release = 0.0
@@ -1492,8 +1504,7 @@ class LiveReceiver:
                 try:
                     import multiprocessing as mp
                     self._ex = ProcessPoolExecutor(1, mp_context=mp.get_context("spawn"),
-                                                   initializer=_search_process,
-                                                   initargs=(self._realtime(),))
+                                                   initializer=_search_process)
                 except (OSError, ValueError):
                     self._ex = None
             if self._ex is None:
@@ -1525,11 +1536,13 @@ class LiveReceiver:
                 self._check_sbas_search()
             self._overruns()
             self._behind()
+            self._search_speed()
             self._losses()
             self._fade_check()
             self._reacquire()
             self._guard_step()
             self._check_search()
+            self._take_refused()
             self._navigation()
             self._position()
             self._sat_status()
@@ -1862,8 +1875,7 @@ class LiveReceiver:
             free = [p for p in free if p in expected] or free
         self._search = self._executor().submit(search_job, iq, start, self.fs, free, stages,
                                                min_sats, system, offset, source, prior,
-                                               self._search_background(system), expected,
-                                               measured)
+                                               expected, measured)
         self._search_info = {"t": t, "system": system, "skipped": skipped}
         self.searches += 1
         self._next_system += 1
@@ -1880,14 +1892,25 @@ class LiveReceiver:
             gap = self.QUICK_PAUSE_S
         self.next_search = self.ring.end + int(gap * self.fs)
 
-    def _search_background(self, system: str) -> Optional[bool]:
-        """L5 and E5b band in real time: until the first position the search runs on
-        the fast cores (there is little to track yet; on the efficiency cores of
-        an Apple M5 it took five times as long), afterwards in the background."""
-        if system not in OWN_BANDS or not self._realtime() \
-                or not isinstance(self._ex, ProcessPoolExecutor):
-            return None
-        return bool(self.solutions) or (self.load() or 0.0) > 0.6
+    def _search_speed(self) -> None:
+        """Live: the search runs on the fast cores (at low priority). If the receiver falls
+        behind real time, it goes to the efficiency cores for a while, a running one too."""
+        if not self._realtime() or not isinstance(self._ex, ProcessPoolExecutor):
+            return
+        t = self.ring.end / self.fs
+        behind = self.source.backlog / self.fs
+        if behind > SLOW_BACKLOG_S or self.source.dropped > self._slow_dropped:
+            self._slow_until = t + SLOW_S
+            self._slow_dropped = self.source.dropped
+        slow = t < self._slow_until
+        if slow == self._slow:
+            return
+        done = [_background(slow, pid) for pid in list(self._ex._processes or {})]
+        if not any(done):
+            return
+        self._slow = slow
+        self.report(f"receiver {behind:.1f} s behind real time – satellite search slowed down"
+                    if slow else "satellite search at full speed again")
 
     def _observer(self) -> Optional[tuple]:
         """(GPS seconds since the epoch at the newest sample, ECEF position, source)
@@ -2175,7 +2198,11 @@ class LiveReceiver:
         if room is not None and len(self.channels) >= self.par.min_sats and len(found) > room:
             what = f"only the {room} strongest of" if room else "none of the"
             self.report(f"compute load {100 * self.load():.0f} %: {what} {len(found)} found "
-                        f"satellites taken (real-time limit)")
+                        f"satellites taken (real-time limit), the others when there is room")
+            for f in found[room:]:
+                self._refused[po.sat_id(f.get("system", "gps"), f["prn"])] = \
+                    (f, self.ring.end / self.fs)
+            self._next_refused = self.ring.end / self.fs + REFUSED_EVERY_S
             found = found[:room]
         for f in found:
             system = f.get("system", "gps")
@@ -2194,6 +2221,29 @@ class LiveReceiver:
             new.append(f"{name} ({f['cn0']:.0f} dB-Hz)")
         self.report(f"search done ({res['compute_time']:.1f} s): "
                     + (("new " + ", ".join(new)) if new else "no new satellites"))
+
+    def _take_refused(self) -> None:
+        """Satellites found but not taken for lack of computing time (_adopt): the strongest
+        one is looked at again in the current signal as soon as there is room."""
+        t = self.ring.end / self.fs
+        if not self._refused or t < self._next_refused:
+            return
+        self._refused = {sid: x for sid, x in self._refused.items()
+                         if t - x[1] <= REFUSED_S and sid not in self.channels}
+        if not self._refused or t <= self._jump_until or self._reacq \
+                or len(self.channels) >= self.par.max_channels or self._room() == 0 \
+                or self.source.backlog > 0.5 * self.fs:
+            return
+        self._next_refused = t + REFUSED_EVERY_S
+        sid = max(self._refused, key=lambda k: self._refused[k][0]["cn0"])
+        f, _ = self._refused.pop(sid)
+        # 200 ms: in 40 ms a weak satellite would be missed
+        g = self._refresh(f, ms=200) if f.get("system", "gps") in ("gps", "b1i", "glonass") \
+            else self._confirm(f)
+        if g is not None:
+            self._start_channel(g, max(self.ring.begin, self.ring.end - int(0.2 * self.fs)))
+            self.report(f"{sat_text(sid)}: taken now, there is computing time "
+                        f"({g['cn0']:.0f} dB-Hz)")
 
     def _confirm(self, f: dict) -> Optional[dict]:
         """A search result that is seconds old, found again in the current signal.
@@ -3773,6 +3823,10 @@ class LiveReceiver:
             # normal priority, and the tracking would wait for them
             fft_workers, acquisition.FFT_WORKERS = acquisition.FFT_WORKERS, 1
         stop = self._stop = stop or threading.Event()
+        for rx in (self, self.partner):
+            # its process takes a while to start, under full load many seconds
+            if rx is not None and realtime and rx.par.process_for_search:
+                rx._executor().submit(_search_ready)
         if self.partner is not None:
             self.partner._stop = stop
             self.partner.source.start()

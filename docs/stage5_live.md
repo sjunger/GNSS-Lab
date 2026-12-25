@@ -197,8 +197,11 @@ What applies now:
 Long searches remain long: if 40 ms show too few Galileo satellites, the 200-ms stage takes
 about 45 s more (4 MS/s, all 36 PRNs, fast cores).
 
-In the replays nothing was dropped; the largest backlog was 0.55 s. Not yet
-checked with a HackRF, in the wideband mode, with two HackRFs or on the L5 band.
+In the replays nothing was dropped; the largest backlog was 0.55 s. With a
+HackRF in the wideband mode the searches were as fast, but samples were lost
+([stage 7](stage7_beidou.md)): under full load for lack of reserve in the split; whether
+the 7 overruns have to do with the search is open. Not yet checked with two HackRFs or on the
+L5 band.
 
 ## Ephemeris cache
 

@@ -786,6 +786,23 @@ ran as well; programs other than GNSS-Lab took 8.7 of the 10 cores in the mean.
   cores at that time. (An earlier version of this text had mixed up the two searches.)
   The cause and the change: [stage 5](stage5_live.md#search-on-the-fast-cores-25-december-2026).
 
+**Repeated with the search on the fast cores** (22:26, 300 s, same load from 60 to 240 s, an
+emulator took about 5 more cores until the load began): **a failure, 85 of 300 s of signal lost.**
+
+* The searches were fast (GPS 2.2 s, Galileo 1.7 s, BeiDou 15.9 s, B1I 0.9 s), 8 satellites after 24 s,
+  first position after 47.8 s.
+* 7 overruns, 6 at 4.5 s and 1 at 55.6 s, both times before the load and while a search ran on
+  the fast cores. Whether the search causes them is open.
+* From 56 s on the receiver was behind and the search went to the efficiency cores, as
+  planned. From 123 s on signal was lost all the same, until no satellite was left.
+* **Cause of the large loss: the split into the two bands has no reserve.** It took 85 % of a core in
+  this run and 79 % in the good one of 18:32 (without load 30 %); above 100 % the RAM buffer of 10 s
+  runs full. In a replay under the same load the split took 73 and 90 % with the
+  new search, 96 and 89 % with the old one: the search is not the reason.
+* The computer itself gets slower under lasting load: the same calculation in a thread with
+  precedence took 47 ms before, 65 ms at the start and 82 ms after 80 s of load. Precedence gives
+  a thread a core, not a fast one.
+
 ### Ten minutes at 20 MS/s checked for gaps (25 December 2026)
 
 Recording of 600 s (18:40, HackRF B, wideband plan, read through libhackrf): complete, 0

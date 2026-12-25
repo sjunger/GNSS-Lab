@@ -594,7 +594,10 @@ class HackRFSource(Source):
                     f"hackrf_transfer exited (code {code}): {last}"
 
 
-SEARCH_FFT_WORKERS = 2
+# One FFT thread per search: tracking, split and reading keep their cores (a search on all
+# cores pushed the tracking behind real time), and helper threads have no precedence – under
+# full load a search with two threads took twice as long as with one (24 instead of 12 s)
+SEARCH_FFT_WORKERS = 1
 # L5/E5b band: second, longer look for a satellite of the long search (_confirm)
 CONFIRM_MS, CONFIRM_Z = 200, 8.0
 # compute load (share of one core) above which no further channels are taken:
@@ -614,10 +617,17 @@ SLOW_BACKLOG_S, SLOW_S = 1.0, 60.0
 REFUSED_S, REFUSED_EVERY_S = 180.0, 10.0
 
 
-def _lower_priority() -> None:
-    """Search process: a long search must not slow down tracking (live test: the
-    receiver fell 4 s behind real time during a 25 s search)."""
-    try:
+def _search_priority() -> None:
+    """Search process: behind the tracking, but not behind every other program.
+
+    macOS: the priority of a window. The tracking and the reading of the HackRF stay ahead
+    (priority.prefer). With "nice 10", as before 26 December 2026, a search under full load
+    got next to no computing time (live: BeiDou 211 and 219 s). Elsewhere nothing has
+    precedence, so the search steps back (live test: the receiver fell 4 s behind real time
+    during a 25 s search)."""
+    if priority.release():
+        return
+    try:                                       # pragma: no cover - not on macOS
         os.nice(10)
     except (AttributeError, OSError):          # pragma: no cover - Windows
         pass
@@ -640,10 +650,10 @@ def _background(on: bool, pid: int = 0) -> bool:
 
 
 def _search_process() -> None:
-    """Start of the search process: low priority, and it ends with the receiver's
+    """Start of the search process: its priority, and it ends with the receiver's
     process (after a forced quit it would wait for work for ever)."""
     import multiprocessing as mp
-    _lower_priority()
+    _search_priority()
     parent = mp.parent_process()
     if parent is not None:
         def watch() -> None:
@@ -1096,8 +1106,6 @@ def search_job(iq: np.ndarray, start: int, fs: float, prns: Sequence[int],
     """
     from . import acquisition
     from .acquisition import AcqParams, acquire
-    # two FFT threads: tracking (one core), split and hackrf_transfer keep theirs
-    # (live test: a search on all cores pushed the tracking behind real time)
     acquisition.FFT_WORKERS = SEARCH_FFT_WORKERS
     n = samples_per_ms(fs)
     t0 = time.time()
@@ -1893,7 +1901,7 @@ class LiveReceiver:
         self.next_search = self.ring.end + int(gap * self.fs)
 
     def _search_speed(self) -> None:
-        """Live: the search runs on the fast cores (at low priority). If the receiver falls
+        """Live: the search runs on the fast cores, behind the tracking. If the receiver falls
         behind real time, it goes to the efficiency cores for a while, a running one too."""
         if not self._realtime() or not isinstance(self._ex, ProcessPoolExecutor):
             return

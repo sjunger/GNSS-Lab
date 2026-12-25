@@ -1094,3 +1094,24 @@ def test_another_process_moves_to_the_efficiency_cores_and_back():
     finally:
         p.kill()
         p.wait()
+
+
+def _own_level():
+    import subprocess
+    return int(subprocess.run(["ps", "-o", "pri=", "-p", str(os.getpid())], capture_output=True,
+                              text=True).stdout)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
+def test_search_process_at_the_priority_of_a_window():
+    """Before programs that compute in the background (31 to 37), behind the tracking (97);
+    after a stay on the efficiency cores the same again."""
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(1, mp_context=mp.get_context("spawn"),
+                             initializer=live._search_process) as ex:
+        before = ex.submit(_own_level).result()
+        assert 40 < before < 64
+        pid, = ex._processes
+        assert live._background(True, pid) and ex.submit(_own_level).result() < 10
+        assert live._background(False, pid) and ex.submit(_own_level).result() == before

@@ -185,7 +185,8 @@ so that it took no computing time from the tracking. Since the tracking has prec
 
 What applies now:
 
-- The search runs on the fast cores with low priority (`nice 10`).
+- The search runs on the fast cores, at first with low priority (`nice 10`); since 26 December
+  at the priority of a window with one computing thread, see below.
 - If the receiver is more than 1 s behind real time or signal was dropped, the search – a
   running one too – goes to the efficiency cores for 60 s, with a message.
 - The search process starts before the HackRF does. Under 14 load threads its start alone had
@@ -193,6 +194,24 @@ What applies now:
 - Satellites found but refused because of the compute load (limit 80 %) used to be thrown away.
   They are kept for 180 s; when there is room, the strongest is looked at again in the
   current signal (200 ms) and taken, one every 10 s.
+
+**Priority under full load (26 December 2026).** With `nice 10` a search under 26 load threads got next
+to no computing time (live: 211 and 219 s). The same BeiDou search (6 PRNs, 80 ms) under
+this load:
+
+| Priority | FFT threads | done after |
+|---|---|---|
+| `nice 10` (as before) | 2 | not after 30 s |
+| normal; class "user interactive" | 2 | not after 30 s |
+| window (46) | 2 | 24.5 s |
+| window (46), for all threads of the process | 2 | 24–25 s |
+| **window (46)** | **1** | **10.8 and 12.8 s** |
+| time constraint, as the tracking (97) | 1 | 12.2 s |
+
+Helper threads of the Fourier transform hold up the search when they get no core. So it now runs with one
+thread at the priority of a window, behind the tracking and the reading of the HackRF. On an
+idle computer that costs about one second (4.2 instead of 3.2 s). In a wideband replay under this load nothing was
+lost, and the tracking load stayed the same. Not on macOS: `nice 10` as before.
 
 Long searches remain long: if 40 ms show too few Galileo satellites, the 200-ms stage takes
 about 45 s more (4 MS/s, all 36 PRNs, fast cores).

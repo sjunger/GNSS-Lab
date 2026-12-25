@@ -754,7 +754,21 @@ that has such a thread, 26 threads of other programs for 54 s, one run each:
 (up to 10 s more); then nothing was dropped, with up to 9.7 s waiting. Waiting samples count as
 backlog, so the receiver does not report them as lost.
 
-**Not yet repeated with a real HackRF.**
+**Repeated live with the same HackRF** (18:13, 300 s, both changes in):
+
+| | 17:09, before | 18:13, after |
+|---|---|---|
+| Overruns | 7 | 0 |
+| First position | 165.8 s | 47.8 s |
+| Positions | 105 | 252 |
+| Horizontal error, median / 95 % | 12.6 / 58 m | 7.3 / 24 m |
+| Load of the split process | 76 % of a core | 30 % |
+| Other programs, mean / highest | 6.1 / 8.9 cores | 1.0 / 6.3 cores |
+
+The wideband mode works through libhackrf. The computer was far less busy in the second run,
+though, so it does not prove that the precedence removed the overruns: **a live run with a real
+HackRF under full load is still missing.** Of the satellites tracked, G26 (28 dB-Hz) and C36
+(no secondary code sync) were lost, neither at an overrun.
 
 ## Open
 

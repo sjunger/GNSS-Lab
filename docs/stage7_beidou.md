@@ -845,9 +845,26 @@ programs took up to 7.9 cores in the first minute as well):
 * Refused satellites seen live for the first time: 6 found satellites were refused, 3 of them were
   taken 10 to 97 s later (C34 on B1I, C31, C21), two of them under full load. All 11 channels
   stayed to the end.
-* The tracking took 85 % of a core for 10.3 channels under load, 8.2 % per channel. The run of
-  18:32 and that of 23:00 had 7.3 % under load, an earlier one of the same evening only 3.9 %. So the higher cost
-  is older than the new priority; its cause is open.
+* The tracking took 85 % of a core for 10.3 channels under load, 8.2 % per channel; in the runs of
+  18:32 and 23:00 it was 7.3 % under load. The run of 18:13 without load threads needed 3.9 %.
+
+**Why a channel costs twice as much beside other programs.** The same calculation with the
+precedence of the tracking, repeated for 5 s each (26 December 2026, an emulator with 2.5 cores
+running beside it; compute time is a share of the time):
+
+| Other load | Compute time | Clock of the core | Duration |
+|---|---|---|---|
+| none added | 25 % | 2.18 GHz | 9.5 ms |
+| none added | 85 % | 4.09 GHz | 5.2 ms |
+| 4 threads | 85 % | 3.63 GHz | 5.6 ms |
+| 16 threads | 85 % | 3.30 GHz | 6.3 ms |
+| 26 threads as in the live runs | 85 % | 2.51 GHz | 8.4 ms |
+
+The calculation always ran on a fast core and did the same work per clock cycle (7.1 to 7.4
+instructions), and in a run before it the CPU time was equal to the elapsed time: it does not wait, the Mac
+lowers the clock. It does so when all cores are busy, the more the longer it lasts, and also
+when there is little to do. The precedence cannot change that; only less computing per
+channel helps. The clock was not recorded in the live runs themselves.
 
 ### Ten minutes at 20 MS/s checked for gaps (25 December 2026)
 

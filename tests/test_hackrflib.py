@@ -115,7 +115,9 @@ def test_stream_and_settings(home, tmp_path):
     value = np.concatenate([b.real for _, b in blocks])
     np.testing.assert_array_equal(value, (2 * np.arange(pos) // 1000) % 100)
     assert cap.stat().st_size >= 2 * pos
-    assert info["overflows"] == 0 and 5 < info["mb"] < 12 and -20 < info["dbfs"] < 0
+    assert info["overflows"] == 0 and 5 < info["mb"] < 12
+    # int8 values 0 … 99 evenly: mean square 3283.5, I and Q together −3.9 dBFS
+    assert abs(info["dbfs"] + 3.9) < 0.15
     calls = _calls(tmp_path)
     before = calls[:calls.index(("start_rx", 0))]
     assert before[:2] == [("init", 0), ("open", 12)]

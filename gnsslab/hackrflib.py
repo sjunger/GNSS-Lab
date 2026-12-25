@@ -188,7 +188,8 @@ class Receiver:
         if n <= 0:
             return 0
         raw = ctypes.string_at(t.buffer, n)
-        part = memoryview(raw).cast("b")[:1024].tolist()    # enough for the level
+        # about 1000 values from the whole transfer (odd step: I and Q) are enough for the level
+        part = memoryview(raw).cast("b")[::255].tolist()
         with self._lock:
             self._bytes += n
             self._power += sum(v * v for v in part)
@@ -227,7 +228,7 @@ class Receiver:
         self.info["mb"] = (total - self._seen) / 1e6
         self._seen, self._last_status = total, now
         if values:
-            ratio = power / values / 127.0 ** 2
+            ratio = 2 * power / values / 127.0 ** 2       # I² + Q², as hackrf_transfer
             self.info["dbfs"] = round(10 * math.log10(ratio), 1) if ratio > 0 else -99.0
         if self._m0:
             m0 = _M0State()

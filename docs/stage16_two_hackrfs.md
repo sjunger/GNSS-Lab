@@ -825,18 +825,25 @@ antennas indoors at the window. Other programs took 2.6 cores in the median and 
 | Positions, gaps | 568, none | 542, none |
 | Horizontal error to 480 s, median / 95 % | 3.3 / 8.6 m | 4.4 / 7.6 m |
 | Height error to 480 s, median | −3.3 m | −0.7 m |
-| Level of HackRF A | −28.1 … −28.4 dBFS | −30.8 … −31.0 dBFS |
+| Level of HackRF A | −28.1 … −28.4 dBFS | −30.8 … −31.0 dBFS shown, 3 dB too low (see below) |
 
 * The satellites differ between the runs, so the errors do not compare the ways of reading.
 * The first position came later because A got its ephemerides only at 64.7 s; the tie of
   the two HackRFs followed at 69.0 s. Earlier runs needed 37 to 70 s.
 * One satellite was lost, the weak G04 L2C (24 dB-Hz).
 * Stop took 0.5 s, a second start and closing the window while receiving worked.
-* **Open: the level of HackRF A** is 2.6 dB lower than on the evening before. It also
-  differed between earlier runs (−26.1 dBFS on 23 December, −28.8 dBFS on 24 December, all with
-  `hackrf_transfer`), but was never this low. Whether the new way of reading has a part in it
-  is not known. The C/N0 values are not conspicuous (strongest L2C satellite 42 dB-Hz).
-  The level of HackRF B was not recorded.
+* **The level of HackRF A looked 2.6 dB lower** than on the evening before. It was only the
+  display: `hackrf_transfer` counts I² + Q², the new code counted the mean of the two, 3 dB
+  less. Corrected. Checked by receiving with both HackRFs through both ways in turn, 5 s each,
+  twice; level (I² + Q²) computed from the samples:
+
+  | | `hackrf_transfer` | libhackrf |
+  |---|---|---|
+  | HackRF A, L2C | −28.46 / −28.45 dBFS | −28.47 / −28.35 dBFS |
+  | HackRF B, L1 | −26.17 / −26.15 dBFS | −26.16 / −26.17 dBFS |
+
+  The edges of the spectrum agree within 0.1 dB too, so gains, filter and antenna power
+  work the same in both ways.
 
 ## Why is the height too low?
 

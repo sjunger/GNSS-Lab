@@ -106,8 +106,9 @@ The mean code phase differs by at most 0.1 m, the signal strength by at most 0.0
 little at high Doppler: within its period of 10 ms the code moves too far for a second use.
 
 Replay of 120 s of a real recording (GPS and Galileo, 7 satellites found): computing 38 → 24 % of a core,
-the same 85 positions; they differ by 1.4 m in the mean, with a scatter of 12 m to the east. Not
-yet checked with a HackRF.
+the same 85 positions; they differ by 1.4 m in the mean, with a scatter of 12 m to the east. With
+a HackRF in the wideband mode a channel took 5.2 instead of 8.2 % of a core under full load
+([stage 7](stage7_beidou.md)).
 
 ## Tests
 

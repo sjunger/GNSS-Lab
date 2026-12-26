@@ -866,6 +866,27 @@ lowers the clock. It does so when all cores are busy, the more the longer it las
 when there is little to do. The precedence cannot change that; only less computing per
 channel helps. The clock was not recorded in the live runs themselves.
 
+**With the cheaper tracking** ([stage 2](stage2_tracking.md#replicas-used-again-26-december-2026);
+26 December 2026, 01:45, HackRF B, same load threads from 60 to 240 s):
+
+| | 00:40 | 01:45 |
+|---|---|---|
+| Channels under load | 10.3 | 11.4 |
+| Tracking under load (mean, maximum) | 85, 93 % | 60, 78 % |
+| per channel | 8.2 % | 5.2 % |
+| Satellites refused for load | 6 | 0 |
+| Overruns, dropped, filled | 0 | 0 |
+| Horizontal error, median and 95 % | 9.8 and 18 m | 8.7 and 33 m |
+
+* **A search under full load was seen for the first time since the new priority:** BeiDou, 7 PRNs
+  with 200 ms, started and finished within the load after 82.6 s; it found C34, which was tracked from then on.
+  That is still slow. The 211 and 219 s before were searches of two stages, so the
+  times cannot be compared directly.
+* The largest errors (up to 43 m) belong to the first minute; under load the median was 5.2 m.
+* At 189.7 s, under load, the receiver was 1.1 s behind real time for a moment. It caught up, nothing was
+  lost. No search was running then; the cause is open.
+* C42 was lost after 266 s at 21 dB-Hz.
+
 ### Ten minutes at 20 MS/s checked for gaps (25 December 2026)
 
 Recording of 600 s (18:40, HackRF B, wideband plan, read through libhackrf): complete, 0

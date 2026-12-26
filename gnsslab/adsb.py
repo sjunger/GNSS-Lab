@@ -274,7 +274,7 @@ class Assessment:
                 e, n = east_north_km(a.lat, a.lon, lat0, lon0)
                 pts.append({"e": e, "n": n, "q": "spoofed" if a.hex in flagged else a.quality,
                             "alt_ft": a.alt_ft})
-        return {"t": self.t, "source": self.source, "credit": SOURCES[self.source]["credit"],
+        return {"t": self.t, "source": self.source, "credit": SOURCES.get(self.source, {}).get("credit", self.source),
                 "radius_nm": self.radius_nm, "n_adsb": self.n_adsb,
                 "n_degraded": len(self.degraded), "n_lost": len(self.lost),
                 "n_spoofed": len(self.spoofed), "share": self.share,

@@ -414,6 +414,7 @@ class Aircraft:
     seen: float = 0.0                    # time of the last message
     seen_pos: Optional[float] = None
     adsb: bool = False
+    no_pos: Optional[float] = None       # since when it says that it has no position
     trail: deque = field(default_factory=lambda: deque(maxlen=600))   # (t, lat, lon)
     _cpr: Dict[int, tuple] = field(default_factory=dict)
     _nic_a: int = 0
@@ -467,7 +468,10 @@ class Aircrafts:
                 setattr(a, k, z[k])
         if "nic_a" in z:
             a._nic_a = z["nic_a"]
+        if z["tc"] == 0 and a.no_pos is None:            # "no position": its GNSS is lost
+            a.no_pos = m.t
         if "cpr" in z:
+            a.no_pos = None
             a.nic = nic(z["tc"], a._nic_a, z.get("nic_b", 0))
             self._position(a, m.t, z)
 
@@ -502,10 +506,17 @@ class Aircrafts:
                 return
         a._bad = 0
         a.lat, a.lon, a.seen_pos = pos[0], pos[1], t
-        if not a.trail or t - a.trail[-1][0] >= 1.0:
+        if not a.trail or t - a.trail[-1][0] >= 4.0:
             a.trail.append((t, *pos))
         if self.ref:
             self.range_km = max(self.range_km, distance_km(*pos, *self.ref))
+
+    LOST_S, LOST_MAX_S = 5.0, 600.0
+
+    def lost(self, a: Aircraft, now: float) -> bool:
+        """It had a position and has reported for LOST_S that it has none any more."""
+        return a.no_pos is not None and a.seen_pos is not None and not a.ground and \
+            a.seen - a.no_pos >= self.LOST_S and now - a.seen_pos < self.LOST_MAX_S
 
     def current(self, now: float) -> List[Aircraft]:
         """Aircraft heard within FORGET_S, older ones are forgotten."""
@@ -534,6 +545,10 @@ class Aircrafts:
                  "seen": round(now - a.seen, 1), "rssi": round(a.level, 1)}
             if a.lat is not None:
                 d.update(lat=a.lat, lon=a.lon, seen_pos=round(now - a.seen_pos, 1))
+                if self.lost(a, now):            # as readsb: the last good position and its time
+                    good = (time.time() if clock is None else clock) - (now - a.seen_pos)
+                    d.update(gpsOkBefore=round(good, 1), gpsOkLat=a.lat, gpsOkLon=a.lon,
+                             seen_pos=d["seen"])
             out.append({k: v for k, v in d.items() if v is not None and v != ""})
         return {"now": time.time() if clock is None else clock, "messages": self.messages,
                 "aircraft": out}
@@ -638,7 +653,8 @@ class Receiver:
                  "track": a.track, "vert_rate": a.vert_rate, "squawk": a.squawk,
                  "emergency": a.emergency, "nic": a.nic, "nac_p": a.nac_p, "sil": a.sil,
                  "level": a.level, "messages": a.messages, "adsb": a.adsb,
-                 "age_s": self.now - a.seen, "degraded": self._degraded(a)}
+                 "age_s": self.now - a.seen, "lost": self.aircraft.lost(a, self.now),
+                 "degraded": self._degraded(a) or self.aircraft.lost(a, self.now)}
             if a.lat is not None:
                 z["age_pos_s"] = self.now - a.seen_pos
                 z["en"] = east_north_km(a.lat, a.lon, *self._centre)
@@ -658,6 +674,127 @@ class Receiver:
         from .adsb import NACP_OK, NIC_OK
         return a.adsb and ((a.nic is not None and a.nic < NIC_OK) or
                            (a.nac_p is not None and a.nac_p < NACP_OK))
+
+
+# ---------------------------------------------------------------------------
+# In a process of its own
+# ---------------------------------------------------------------------------
+def _work(conn, spec: tuple, ref) -> None:
+    """The process: a Receiver that sends its state every second until told to stop."""
+    import signal
+    import threading
+    from . import live
+    try:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)      # Ctrl+C: the first process ends us
+    except (ValueError, OSError):                         # pragma: no cover
+        pass
+    stop, error = threading.Event(), None
+
+    def listen():                                         # a message or the end of the other side
+        try:
+            conn.recv()
+        except (EOFError, OSError):
+            pass
+        stop.set()
+    threading.Thread(target=listen, daemon=True).start()
+
+    def send(z):
+        try:
+            conn.send(("state", z, rx.aircraft.readsb(rx.now, rx.clock)))
+        except OSError:
+            stop.set()
+    try:
+        rx = Receiver(live._build_source(spec, process=True), ref)
+        rx.run(stop, send)
+        error = rx.source.error
+    except Exception as e:                                # noqa: BLE001 - reported
+        error = f"{type(e).__name__}: {e}"
+    try:
+        conn.send(("end", error))
+        conn.close()
+    except OSError:
+        pass
+
+
+class Reception:
+    """A Receiver in a process of its own, so that a GNSS live run in this one is not slowed down.
+    `state` (as Receiver.snapshot) and `data` (readsb format) are the newest ones; data is
+    None before the first and after the end."""
+
+    def __init__(self, source, ref: Optional[Tuple[float, float]] = None):
+        from . import live
+        self._spec, self._ref = live._source_spec(source), ref
+        self.serial = getattr(getattr(source, "par", None), "serial", None)
+        self.state: Optional[dict] = None
+        self.data: Optional[dict] = None
+        self.error: Optional[str] = None
+        self._conn = self.proc = None
+        self._stopping = False
+
+    def start(self) -> None:
+        import atexit
+        import multiprocessing as mp
+        import threading
+        ctx = mp.get_context("spawn")
+        self._conn, child = ctx.Pipe()
+        # not a daemon: it starts the process that reads the HackRF
+        self.proc = ctx.Process(target=_work, args=(child, self._spec, self._ref), daemon=False,
+                                name="gnsslab-aircraft")
+        self.proc.start()
+        child.close()
+        atexit.register(self.stop)       # before multiprocessing waits for its children
+        self._thread = threading.Thread(target=self._receive, daemon=True)
+        self._thread.start()
+
+    def _receive(self) -> None:
+        ended = False
+        try:
+            while not ended:
+                m = self._conn.recv()
+                if m[0] == "state":
+                    self.state, self.data = m[1], m[2]
+                else:
+                    ended, self.error = True, m[1]
+        except (EOFError, OSError):
+            if not self._stopping:
+                self.error = "the process of the aircraft reception ended unexpectedly"
+        self.data = None
+
+    @property
+    def running(self) -> bool:
+        return self.proc is not None and self._thread.is_alive()
+
+    def stop(self) -> None:
+        if self.running and not self._stopping:
+            self._stopping = True
+            try:
+                self._conn.send("stop")
+            except OSError:
+                pass
+
+    def wait(self, timeout: float = 10.0) -> None:
+        import atexit
+        if self.proc is None:
+            return
+        self._thread.join(timeout)
+        self.proc.join(timeout)
+        if self.proc.is_alive():                 # pragma: no cover - did not listen
+            self.proc.terminate()
+        atexit.unregister(self.stop)
+
+    def run(self, stop, callback=None) -> None:
+        """As Receiver.run: until stopped or the source ends."""
+        self.start()
+        shown = None
+        while self.running and not stop.is_set():
+            if callback and self.state is not shown:
+                shown = self.state
+                callback(shown)
+            time.sleep(0.05)
+        self.stop()
+        self.wait()
+        if callback:
+            callback(dict(self.state or {}, finished=True, error=self.error))
 
 
 # ---------------------------------------------------------------------------
@@ -747,6 +884,7 @@ class Flight:
     snr_db: float = 20.0                 # pulse power over the noise power
     tc: int = 11
     nac_p: int = 9
+    lost_s: Optional[float] = None       # from then on it reports that it has no position
 
     def at(self, t: float) -> Tuple[float, float, float]:
         d = self.gs_kt * KT * t
@@ -782,6 +920,8 @@ def schedule(flights: Sequence[Flight], duration: float, seed: int = 1
             while t < duration - 2e-4:
                 if kind == "pos":
                     me = me_position(*f.at(t), k % 2, f.tc)
+                    if f.lost_s is not None and t >= f.lost_s:
+                        me[:] = 0
                 elif kind == "vel":
                     me = me_velocity(f.gs_kt, f.track, f.vert_rate)
                 else:

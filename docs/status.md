@@ -148,5 +148,5 @@ recordings work too.
   Live, replay of the capture checked, not yet with the HackRFs); `--sync` with a
   real clock cable (only synthetic so far).
 * **Own reception of aircraft (stage 20):** built and checked with synthetic
-  signals; open: the first reception with a HackRF, then the hand-over to the
-  guard next to the online aircraft data.
+  signals, also the hand-over to the guard during a live run; open: the first
+  reception with a HackRF and a live run with GNSS and aircraft together.

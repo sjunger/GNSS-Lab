@@ -2079,6 +2079,32 @@ def _second_receiver(args, lp, cache):
     return live.second_receiver(src, lpb, message=lambda t: print("  " + t))
 
 
+def _own_aircraft(args):
+    """Stage 20: own reception of aircraft during a live run (modes.Reception), or None."""
+    if not (args.aircraft or args.aircraft_file):
+        return None
+    from . import hackrf, live, modes
+    if args.aircraft_file:
+        _check_file(args.aircraft_file)
+        src = live.FileSource(args.aircraft_file, 4e6, "int8", speed=1.0)
+        print(f"Aircraft (own reception): replay of {args.aircraft_file}")
+    else:
+        try:
+            found = hackrf.serials()
+            serial = hackrf.resolve_serial(args.aircraft, found)
+            if not args.file and not args.serial and len(found) > 1:
+                sys.exit("--aircraft: name the HackRF for GNSS too (--serial)")
+            for name, other in (("--serial", args.serial), ("--second-serial", args.second_serial)):
+                if other and hackrf.resolve_serial(other, found) == serial:
+                    sys.exit(f"--aircraft and {name} name the same HackRF")
+            src = live.HackRFSource(modes.record_params(args.aircraft_lna, args.aircraft_vga, serial,
+                                                        args.aircraft_power))
+        except (FileNotFoundError, ValueError) as e:
+            sys.exit(f"--aircraft: {e}")
+        print("Aircraft (own reception, receive only): " + " ".join(src.command))
+    return modes.Reception(src)
+
+
 def cmd_live(args):
     import threading
     from . import hackrf, live
@@ -2189,6 +2215,10 @@ def cmd_live(args):
               + (" (common clock, --sync)" if args.sync else
                  " (each with its own clock, tied by the signals)"))
     stop = threading.Event()
+    own = _own_aircraft(args)
+    if own is not None:
+        rx.own_aircraft = lambda: own.data
+        own.start()
     try:
         z = rx.run(stop, lambda z: None if z.get("finished") else print(_live_line(z)),
                    interval=args.status_every, duration=args.duration)
@@ -2196,6 +2226,15 @@ def cmd_live(args):
         stop.set()
         print("\nCancelled.")
         z = rx.state()
+    finally:
+        if own is not None:
+            own.stop()
+            own.wait()
+    if own is not None:
+        q = own.state or {}
+        print(f"\nAircraft (own reception): {q.get('messages', 0)} messages, {len(q.get('aircraft', []))} "
+              f"aircraft at the end, load {q.get('load', 0):.0f} % of a core, lost {q.get('dropped_s', 0):.1f} s"
+              + (f"; ended: {own.error}" if own.error else ""))
     if z.get("error"):
         print(f"\nSource error: {z['error']}")
     if rx.satstatus_path:
@@ -3405,6 +3444,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--adsb", action="store_true",
                    help="stage 11: online ADS-B data of the aircraft in the region as a guard "
                         "source (HackRF only; sends a point rounded to 0.5°; internet)")
+    p.add_argument("--aircraft", metavar="SERIAL", help="stage 20: receive aircraft with this further "
+                   "HackRF (last digits of its serial number) for the guard, no internet")
+    p.add_argument("--aircraft-file", metavar="FILE", help="a recording at 1090 MHz (4 MS/s) instead")
+    p.add_argument("--aircraft-lna", type=int, default=24, help="its LNA gain (default 24)")
+    p.add_argument("--aircraft-vga", type=int, default=30, help="its VGA gain (default 30)")
+    p.add_argument("--aircraft-power", action="store_true", help="3.3 V through its antenna cable, at "
+                   "most 50 mA (default off)")
     p.add_argument("--adsb-source", choices=("adsb.lol", "adsb.fi"), default="adsb.lol",
                    help="source of the aircraft data (default adsb.lol)")
     p.add_argument("--adsb-radius", type=float, default=150.0, help="radius [NM] (default 150)")

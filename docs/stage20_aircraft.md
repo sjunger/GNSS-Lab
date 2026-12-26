@@ -13,7 +13,7 @@ first reception with an antenna is still to come.**
 | 2 | Command line, recording and live with a reading process of its own | done (stand-in for the HackRF) |
 | 3 | User interface: tab *7 · Aircraft* with map and table | done (synthetic) |
 | 4 | First reception with a HackRF | open |
-| 5 | Hand-over to the guard of stage 6 during a GNSS live run | open |
+| 5 | Hand-over to the guard of stage 6 during a GNSS live run | done (synthetic), live run open |
 
 Receive only. Synthetic signals are only ever written to files, never transmitted.
 
@@ -21,6 +21,7 @@ Receive only. Synthetic signals are only ever written to files, never transmitte
 gnsslab aircraft                                  # live with the HackRF
 gnsslab aircraft --serial 1234abcd --place LAT,LON  # one of several HackRFs, with distances
 gnsslab aircraft FILE                             # recording: 4 MS/s at 1090 MHz
+gnsslab live --serial 5678ef01 --aircraft 1234abcd  # GNSS with one HackRF, aircraft with another
 gnsslab aircraft --synth FILE --duration 30       # synthetic aircraft as a file
 ```
 
@@ -71,7 +72,29 @@ microsecond. Only the power counts. At 4 MS/s a pulse has two samples.
 NIC and NACp say how good the GNSS position of the aircraft is. The list goes in the
 format of the online networks to the same assessment as in
 [stage 11](stage11_adsb.md): share of aircraft with degraded GNSS, at least five
-aircraft needed. The result is shown; it does not reach the guard yet.
+aircraft needed.
+
+Under strong jamming many aircraft send no position at all. An aircraft that had
+one and has said for 5 s that it has none any more counts as "lost" for ten
+minutes, like in the online data.
+
+## Aircraft for the guard
+
+While GNSS is received with one HackRF, another one can receive the aircraft:
+`gnsslab live --aircraft SERIAL`, or tab 7 running next to tab 6 (HackRF as the
+source in both). Tab 6 and tab 1 then take a HackRF that tab 7 does not use.
+
+* The guard gets the assessment every 10 s in its two checks *Aircraft GNSS* and
+  *Aircraft positions*. As with the online data, the aircraft alone raise the
+  overall light to "suspicious" at most.
+* It works without a position of our own, which is just what is missing under
+  jamming. (The online query needs one, for the place to ask about.)
+* With the online data switched on too, the more serious of the two counts.
+* When the reception ends, its last assessment does not stay.
+* The reception runs in a process of its own with its own reading process, so it
+  takes nothing from the tracking. If it fails, the GNSS run goes on.
+* A jammer near our own antenna usually does not reach the aircraft: a quiet
+  "normal" there says nothing about the own place.
 
 ## Results with synthetic signals
 

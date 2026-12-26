@@ -1396,6 +1396,11 @@ class LiveReceiver:
         self._adsb_new: list = []          # results of the query thread (assessment or error)
         self._adsb_state: Optional[dict] = None
         self._adsb_center: Optional[Tuple[float, float]] = None
+        # stage 20: own reception of aircraft; returns the newest list (modes.Reception.data) or None
+        self.own_aircraft: Optional[Callable[[], Optional[dict]]] = None
+        self._own_watch = None
+        self._own_next = 0
+        self._own_running = False
         self.satstatus = satstatus.SignalStatus()          # stage 12
         self._sat_operator: dict = {}
         self._sat_notes: List[str] = []
@@ -1558,6 +1563,7 @@ class LiveReceiver:
             self._navigation()
             self._position()
             self._sat_status()
+            self._own_reception()
             self._release_unhealthy()
             dt = time.time() - t
             self.compute_time += dt
@@ -3705,6 +3711,36 @@ class LiveReceiver:
                 self.report(f"aircraft (ADS-B): {z.summary()}")
             if self.guard is not None:
                 self.guard.aircraft(s / self.fs, z)
+
+    OWN_AIRCRAFT_S = 10.0
+
+    def _own_reception(self) -> None:
+        """Stage 20: hands the aircraft received here to the guard – also without a position of our
+        own, which is just what is missing under jamming."""
+        if self.own_aircraft is None or self.ring.end < self._own_next:
+            return
+        self._own_next = self.ring.end + int(self.OWN_AIRCRAFT_S * self.fs)
+        from . import adsb
+        t = self.ring.end / self.fs
+        if self._own_watch is None:
+            self._own_watch = adsb.Watch(source="own reception", radius_nm=adsb.MAX_RADIUS_NM)
+        data = self.own_aircraft()
+        if data is None:
+            if self._own_running:
+                self._own_running = False
+                self.report("aircraft (own reception): ended")
+                if self.guard is not None:
+                    self.guard.aircraft_ended(t, self._own_watch.source)
+            return
+        z = self._own_watch.assess(data)
+        if not self._own_running or z.jam_level or z.spoof_level:
+            self.report(f"aircraft (own reception): {z.summary()}")
+        self._own_running = True
+        if self._adsb_center is None:                   # else the online data are shown
+            c = self.solutions[-1].lla[:2] if self.solutions else (None, None)
+            self._adsb_state = z.as_dict(*c)
+        if self.guard is not None:
+            self.guard.aircraft(t, z)
 
     def _adsb_loop(self) -> None:
         from . import adsb

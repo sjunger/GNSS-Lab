@@ -11,7 +11,7 @@ gpsjam.org are built the same way.
 GNSS-Lab does not receive 1090 MHz itself in this stage. It queries
 community networks of ADS-B receivers over the internet and gives the result
 to the guard (stage 6A) as two additional checks. Receiving ADS-B with the
-HackRF is on the wish list (see the README).
+HackRF is [stage 20](stage20_aircraft.md).
 
 ## Quality values in ADS-B
 

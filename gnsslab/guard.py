@@ -34,7 +34,7 @@ Spoofing – someone transmits counterfeit GPS signals:
                  L2C or L5 on the other) disagrees in range or range rate
                  (stage 16) – a spoofer of one band has to match the other
 
-Regional, from aircraft (stage 11, online ADS-B data, adsb.py):
+Regional, from aircraft (online ADS-B data, stage 11, adsb.py; own reception, stage 20, modes.py):
   * aircraft     share of aircraft in the region reporting degraded GNSS
                  (NIC/NACp, GNSS lost) – jamming
   * aircraft_pos aircraft positions that cannot be genuine – spoofing
@@ -332,6 +332,7 @@ class Guard:
         self._moving = 0
         self._motion_hold = -1e30                   # motion not judged until then (data gap)
         self.second_name = ""
+        self._regional: Dict[str, object] = {}       # source → newest adsb.Assessment
         self._second_t: List[float] = []            # GPS time of week, ascending
         self._second_x: List[np.ndarray] = []
         self._cross_deviating = 0
@@ -365,9 +366,22 @@ class Guard:
 
     # ---- aircraft (stage 11) ---------------------------------------------------
     def aircraft(self, t: float, z) -> None:
-        """Assessment of the online ADS-B data (adsb.Assessment)."""
-        self._set(t, "aircraft", z.jam_level, z.jam_text)
-        self._set(t, "aircraft_pos", z.spoof_level, z.spoof_text)
+        """Assessment of aircraft data (adsb.Assessment), online or of the own reception
+        (stage 20). With both, the more serious one counts."""
+        self._regional[z.source] = z
+        self._aircraft_levels(t)
+
+    def aircraft_ended(self, t: float, source: str) -> None:
+        """No more data from this source: its last assessment does not stay."""
+        if self._regional.pop(source, None) is not None:
+            self._aircraft_levels(t)
+
+    def _aircraft_levels(self, t: float) -> None:
+        for key, kind in (("aircraft", "jam"), ("aircraft_pos", "spoof")):
+            all_ = [(getattr(z, kind + "_level"), z.n_adsb, getattr(z, kind + "_text"), z.source)
+                    for z in self._regional.values()]
+            level, _, text, source = max(all_, default=(0, 0, "reception ended", ""))
+            self._set(t, key, level, text + (f" [{source}]" if len(all_) > 1 else ""))
 
     def operator(self, t: float, findings: List[dict]) -> None:
         """Comparison of the satellite status in the signal with the operators'

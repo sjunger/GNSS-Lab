@@ -1,14 +1,16 @@
 """Tab "Aircraft" (stage 20) with a synthetic file."""
 import os
+import sys
 import time
 
+import numpy as np
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 from PySide6 import QtCore, QtWidgets      # noqa: E402
 
-from gnsslab import gui, gui_aircraft, hackrf, modes      # noqa: E402
+from gnsslab import gui, gui_aircraft, hackrf, live, modes      # noqa: E402
 
 
 @pytest.fixture()
@@ -82,3 +84,75 @@ def test_symbols():
     a = gui_aircraft.arrow(90).boundingRect()
     assert abs(a.right() - 0.6) < 1e-6                   # points to the east
     assert gui_aircraft.altitude_color(None).name() == "#8a8f94"
+
+
+def test_hackrf_of_the_other_tabs(window, monkeypatch):
+    """While tab 7 receives with one HackRF, tabs 1 and 6 take another one, and its aircraft go to the
+    guard."""
+    from types import SimpleNamespace
+    w = window[1]
+    t = w.aircraft_tab
+    monkeypatch.setattr(hackrf, "serials", lambda program=None: ["00aa11111111", "00bb22222222"])
+    assert w.other_hackrf() is None and w.record_tab.record_params().serial is None and t.own_data() is None
+    t.worker, t.live = SimpleNamespace(rx=SimpleNamespace(serial="00aa11111111", data={"aircraft": []})), True
+    assert w.record_tab.record_params().serial == "00bb22222222" and t.own_data() == {"aircraft": []}
+    monkeypatch.setattr(hackrf, "serials", lambda program=None: ["00aa11111111"])
+    with pytest.raises(ValueError, match="only connected"):
+        w.other_hackrf()
+    t.live = False                                       # a replay needs no HackRF
+    assert w.other_hackrf() is None and t.own_data() is None
+    t.worker = None
+
+
+STAND_IN = """#!{python}
+# Stand-in for hackrf_transfer: plays a file in real time, another one at 1090 MHz. Transmits nothing.
+import sys, time
+assert "-t" not in sys.argv
+opt = lambda k: sys.argv[sys.argv.index(k) + 1]
+air = opt("-f") == "1090000000"
+assert opt("-d") == ("00aa11111111" if air else "00bb22222222")
+rate = 2 * int(opt("-s"))
+t0 = time.perf_counter()
+with open({air!r} if air else {gnss!r}, "rb") as f:
+    n = 0
+    while block := f.read(rate // 50):
+        time.sleep(max(0, t0 + n * 0.02 - time.perf_counter()))
+        sys.stdout.buffer.write(block)
+        sys.stdout.buffer.flush()
+        n += 1
+"""
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="stand-in script needs a Unix shebang")
+def test_both_tabs_at_once(window, tmp_path, monkeypatch):
+    """Aircraft in tab 7 and GNSS in tab 6, each with a HackRF of its own (stand-ins): the guard
+    gets the aircraft."""
+    app, w = window
+    flights = modes.example_flights(50.0, 10.0, n=7)
+    air, gnss = str(tmp_path / "air.bin"), str(tmp_path / "gnss.bin")
+    modes.synth_file(air, flights, 25.0)
+    np.random.default_rng(1).integers(-20, 20, int(2 * 4e6 * 14), dtype=np.int8).tofile(gnss)
+    prog = tmp_path / "hackrf_transfer"
+    prog.write_text(STAND_IN.format(python=sys.executable, air=air, gnss=gnss))
+    prog.chmod(0o755)
+    monkeypatch.setattr(hackrf, "find_program", lambda *a: str(prog))
+    monkeypatch.setattr(hackrf, "serials", lambda program=None: ["00aa11111111", "00bb22222222"])
+    monkeypatch.setattr(live.satstatus, "default_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(live, "default_cache_path", lambda: None)
+    w.fs.setValue(4.0)
+    t, lt = w.aircraft_tab, w.live_tab
+    t.source.setCurrentIndex(0)
+    t.serial.setText("11111111")
+    t.button.click()
+    assert t.worker is not None
+    lt.source.setCurrentIndex(0)
+    lt.start()
+    assert lt.worker is not None and lt.worker.rx.source.par.serial == "00bb22222222"
+    rx = lt.worker.rx
+    assert _until(app, lambda: rx.guard.p["aircraft"].active, 30.0)
+    assert _until(app, lambda: "handed to the guard" in t.text.text(), 10.0)
+    assert _until(app, lambda: lt.last_state and lt.last_state.get("aircraft"), 5.0)
+    lt.stop()
+    t.stop()
+    assert _until(app, lambda: lt.worker is None and t.worker is None, 20.0)
+    assert t.last["dropped_s"] == 0 and len(t.last["aircraft"]) == 7 and not t.last["error"]

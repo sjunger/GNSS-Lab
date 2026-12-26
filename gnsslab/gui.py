@@ -911,7 +911,8 @@ class RecordTab(QtWidgets.QWidget):
             duration=self.r_duration.value(), fs=self.main.fs.value() * 1e6,
             fc=self.main.fc.value() * 1e6, lna=int(self.r_lna.currentText()),
             vga=int(self.r_vga.currentText()), amp=self.r_amp.isChecked(),
-            antenna_power=self.r_bias.isChecked(), bandwidth=self._band_filter())
+            antenna_power=self.r_bias.isChecked(), bandwidth=self._band_filter(),
+            serial=self.main.other_hackrf())
 
     def record_button(self):
         if self.proc is not None:
@@ -921,7 +922,11 @@ class RecordTab(QtWidgets.QWidget):
         if prog is None:
             QtWidgets.QMessageBox.warning(self, "hackrf_transfer missing", hackrf.INSTALL_HINT)
             return
-        par = self.record_params()
+        try:
+            par = self.record_params()
+        except ValueError as ex:
+            QtWidgets.QMessageBox.warning(self, "GNSS-Lab", str(ex))
+            return
         path, _ = QtWidgets.QFileDialog.getSaveFileName(
             self, "Save recording as",
             str(self.main.suggest(f"gps_l1_{int(par.duration)}s.bin")), "IQ recordings (*.bin)")
@@ -2927,7 +2932,10 @@ class LiveTab(QtWidgets.QWidget):
         if kind == 0:
             found = hackrf.serials()
             serial = hackrf.resolve_serial(self.second_serial.text().strip(), found)
-            rest = [x for x in found if x != serial]
+            aircraft = self.main.aircraft_tab.busy_serial()
+            if serial == aircraft:
+                raise ValueError(f"HackRF …{serial[-8:]} receives aircraft in tab 7")
+            rest = [x for x in found if x not in (serial, aircraft)]
             if len(rest) != 1:
                 raise ValueError("the second HackRF is …" + serial[-8:] + "; the first one "
                                  "must be the only other connected HackRF (found: "
@@ -3217,6 +3225,8 @@ class LiveTab(QtWidgets.QWidget):
                 return
         self._two = second
         rx = live.LiveReceiver(source, lp)
+        if kind == 0:                            # stage 20: also if tab 7 starts later
+            rx.own_aircraft = m.aircraft_tab.own_data
         if rx_b is not None:
             rx.attach(rx_b, sync=self.sync_on.isChecked())
             m.log("Two HackRFs: one position from both"
@@ -3576,6 +3586,19 @@ class MainWindow(QtWidgets.QMainWindow):
         h.addAction("About GNSS-Lab", self.about)
 
     # ---- helpers for the tabs
+    def other_hackrf(self):
+        """While tab 7 receives aircraft with a HackRF: the serial number of another one for tabs 1
+        and 6. None: no choice needed."""
+        tab = getattr(self, "aircraft_tab", None)
+        busy = tab.busy_serial() if tab is not None else None
+        if busy is None:
+            return None
+        rest = [x for x in hackrf.serials() if x != busy]
+        if not rest:
+            raise ValueError("Tab 7 receives aircraft with the only connected HackRF …" + busy[-8:]
+                             + ": stop it there first.")
+        return rest[0]
+
     def on_screen(self, tab) -> bool:
         """Is this tab the one in front?"""
         return self.tabs.currentWidget() is tab

@@ -1,5 +1,7 @@
 """Tab "Aircraft": own reception of aircraft at 1090 MHz (stage 20, modes.py) – receive only.
 
+The guard of tab 6 takes what is received here with a HackRF into account.
+
 Map around the receiver with the tracks flown and a table of all aircraft heard. It needs a
 HackRF of its own while tab 6 runs, or a recording made at 1090 MHz with 4 MS/s.
 """
@@ -31,7 +33,7 @@ class Worker(QtCore.QThread):
 
     def run(self):
         try:
-            self.rx.run(self.stop, self.state.emit, interval=1.0)
+            self.rx.run(self.stop, self.state.emit)
         except Exception as e:                       # pragma: no cover - display
             self.state.emit({"finished": True, "error": f"{type(e).__name__}: {e}"})
 
@@ -57,6 +59,7 @@ class AircraftTab(QtWidgets.QWidget):
     def __init__(self, main):
         super().__init__()
         self.main, self.worker, self.last = main, None, None
+        self.live = False                    # running with the HackRF, not a replay
         s = main.settings
         lay = QtWidgets.QVBoxLayout(self)
         top = QtWidgets.QHBoxLayout()
@@ -139,7 +142,8 @@ class AircraftTab(QtWidgets.QWidget):
                 fs = m.file_fs(e["file"]) or e["fs"]
                 source = live.FileSource(e["file"], fs, e["format"], speed=1.0)
                 m.log(f"Aircraft from a recording: {os.path.basename(e['file'])} ({fs / 1e6:g} MS/s)")
-            rx = modes.Receiver(source, ref[:2] if ref else None)
+            rx = modes.Reception(source, ref[:2] if ref else None)
+            self.live = self.source.currentIndex() == 0
         except (ValueError, FileNotFoundError) as e:
             QtWidgets.QMessageBox.warning(self, "GNSS-Lab", str(e))
             return
@@ -156,10 +160,22 @@ class AircraftTab(QtWidgets.QWidget):
         text, found = self.serial.text().strip(), hackrf.serials()
         if text:
             return hackrf.resolve_serial(text, found)
+        live_tab = self.main.live_tab
+        if live_tab.worker is not None and live_tab.source.currentIndex() == 0:
+            raise ValueError("Tab 6 is using a HackRF: enter the last digits of the serial number of "
+                             "the one for the aircraft (" + ", ".join("…" + x[-8:] for x in found) + ").")
         if len(found) > 1:
             raise ValueError("Several HackRFs are connected: enter the last digits of the serial number "
                              "(" + ", ".join("…" + x[-8:] for x in found) + ").")
-        return None
+        return found[0] if found else None
+
+    def busy_serial(self):
+        """The HackRF in use here, None if none is."""
+        return self.worker.rx.serial if self.worker is not None and self.live else None
+
+    def own_data(self):
+        """For the guard of tab 6: the aircraft received now with the HackRF, else None."""
+        return self.worker.rx.data if self.worker is not None and self.live else None
 
     def stop(self, wait=False):
         if self.worker is not None:
@@ -171,6 +187,10 @@ class AircraftTab(QtWidgets.QWidget):
         self.worker = None
         self.button.setText("Start")
         self._controls()
+
+    def _guard_runs(self) -> bool:
+        w = self.main.live_tab.worker
+        return w is not None and w.rx.guard is not None and w.rx.own_aircraft is not None
 
     # ---- display
     def show_state(self, z: dict):
@@ -191,7 +211,8 @@ class AircraftTab(QtWidgets.QWidget):
                 f"<span style='font-size:13pt'><b>{len(acs)}</b> aircraft, "
                 f"{sum('en' in a for a in acs)} with position</span> &nbsp; {z['rate']:.0f} messages/s"
                 + (f", farthest {z['range_km']:.0f} km" if z["range_km"] else "")
-                + (f"<br>GNSS of the aircraft: {z['gnss']}" if z["gnss"] else "")
+                + (f"<br>GNSS of the aircraft: {z['gnss']}"
+                   + (" – handed to the guard" if self.live and self._guard_runs() else "") if z["gnss"] else "")
                 + f"<br><span style='color:{grey}'>{'finished after' if z['finished'] else 'running'} "
                 f"{z['t']:.0f} s · {z['messages']} messages · {level} · load {z['load']:.0f} % of a core"
                 + (f" · lost {z['dropped_s']:.1f} s" if z["dropped_s"] else "") + "</span>")

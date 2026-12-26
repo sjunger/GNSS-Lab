@@ -3,6 +3,7 @@ import json
 import stat
 import sys
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -238,3 +239,100 @@ def test_constant_of_the_hackrf(tmp_path):
         rx.run(threading.Event())
         n.append(rx.aircraft.messages)
     assert n[0] > 15 and abs(n[0] - n[1]) <= 2
+
+
+def test_aircraft_that_lost_its_gnss():
+    """Jamming often ends the positions altogether: the aircraft says so and is counted as lost."""
+    flights = ms.example_flights(50.0, 10.0, n=8)
+    for f in flights[:3]:
+        f.lost_s = 10.0
+    a = ms.Aircrafts((50.0, 10.0))
+    level = {}
+    for t, f, bits in ms.schedule(flights, 40.0):
+        a.add(ms.Message(t, bits, 17, f.icao))
+        level[int(t)] = adsb.Watch().assess(a.readsb(t, 1.8e9 + t)) if int(t) not in level else level[int(t)]
+    assert not level[9].lost and not level[13].lost
+    assert {x.hex for x in level[39].lost} == {f"{f.icao:06x}" for f in flights[:3]}
+    assert level[39].jam_level == 2 and level[39].spoof_level == 0
+    # positions again: good again
+    f = flights[0]
+    for k in range(3):
+        x = a.add(ms.Message(40 + k, ms.squitter(f.icao, ms.me_position(*f.at(40 + k), k % 2)), 17, f.icao))
+    assert not a.lost(x, 43.0)
+
+
+def test_guard_with_both_sources():
+    """Online data and own reception: the more serious one counts, a source that ended does not."""
+    from gnsslab.guard import Guard
+    now = 1.8e9
+    g = Guard(4e6)
+    g.par.hold_s = 0.0
+    online = adsb.Watch().assess(adsb.example_answer(now, 50.0, 10.0, n=20, degraded=0))
+    own = adsb.Watch(source="own reception").assess(adsb.example_answer(now, 50.0, 10.0, n=20, degraded=10))
+    g.aircraft(10.0, online)
+    assert g.p["aircraft"].level == 0
+    g.aircraft(20.0, own)
+    g.aircraft(30.0, online)
+    assert g.p["aircraft"].level == 2 and "own reception" in g.p["aircraft"].text
+    assert g.traffic_light()["level"] == 1               # the region alone: suspicious at most
+    g.aircraft_ended(40.0, "own reception")
+    assert g.p["aircraft"].level == 0
+    assert own.as_dict(50.0, 10.0)["credit"] == "own reception"
+
+
+def test_own_process_and_live_receiver(tmp_path):
+    """Reception in a process of its own; the live receiver hands it to the guard without a position."""
+    flights = ms.example_flights(50.0, 10.0, n=8)
+    for f in flights[:4]:
+        f.tc, f.nac_p = 18, 0
+    path = str(tmp_path / "air.bin")
+    ms.synth_file(path, flights, 12.0)
+    quiet = str(tmp_path / "quiet.bin")
+    g = np.random.default_rng(1)
+    g.integers(-20, 20, int(2 * 2e6 * 16), dtype=np.int8).tofile(quiet)
+    own = ms.Reception(live.FileSource(path, ms.FS, speed=1.0), (50.0, 10.0))
+    lines = []
+    rx = live.LiveReceiver(live.FileSource(quiet, 2e6, speed=1.0),
+                           live.LiveParams(fs=2e6, spaceweather=False, cache=None, systems=("gps",)),
+                           message=lines.append)
+    rx.OWN_AIRCRAFT_S = 1.0
+    rx.own_aircraft = lambda: own.data
+    own.start()
+    try:
+        z = rx.run()
+    finally:
+        own.stop()
+        own.wait()
+    assert not own.running and not own.proc.is_alive() and own.error is None
+    assert not rx.solutions and z["aircraft"]["n_adsb"] == 8 and z["aircraft"]["jam_level"] == 2
+    check = {c["key"]: c for c in z["guard"]["checks"]}["aircraft"]
+    assert check["active"] and rx.guard.p["aircraft"].max_level == 2
+    assert any("own reception): 8 aircraft" in x for x in lines), lines
+    assert any("own reception): ended" in x for x in lines)
+
+
+def test_process_stopped_or_killed(tmp_path):
+    path = str(tmp_path / "air.bin")
+    ms.synth_file(path, [], 60.0)
+    for kill in (False, True):
+        own = ms.Reception(live.FileSource(path, ms.FS, speed=1.0))
+        own.start()
+        t = time.time()
+        while own.data is None and time.time() - t < 20:
+            time.sleep(0.05)
+        assert own.running and own.state["t"] > 0
+        own.proc.kill() if kill else own.stop()
+        own.wait()
+        assert not own.running and own.data is None and bool(own.error) == kill
+
+
+def test_live_command_with_aircraft(tmp_path, capsys):
+    from gnsslab import cli
+    path, quiet = str(tmp_path / "air.bin"), str(tmp_path / "quiet.bin")
+    ms.synth_file(path, ms.example_flights(50.0, 10.0, n=6), 14.0)
+    np.random.default_rng(1).integers(-20, 20, int(2 * 2e6 * 13), dtype=np.int8).tofile(quiet)
+    cli.main(["live", "--file", quiet, "--fs", "2M", "--speed", "1", "--aircraft-file", path,
+              "--no-spaceweather"])
+    text = capsys.readouterr().out
+    assert "aircraft (own reception): 6 aircraft" in text
+    assert "Aircraft GNSS (ADS-B): normal" in text and "6 aircraft at the end" in text

@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Collection, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -214,19 +214,8 @@ class FnavChannel:
 def soft_symbols(track) -> Tuple[np.ndarray, np.ndarray]:
     """20-ms soft symbols (sum of the prompt I over a symbol, CS20 already
     wiped) from the PLL part of a track, and the code period of each."""
-    from .tracking import MODE_PLL
-    d = track.data
-    ip = np.asarray(d["ip"], dtype=np.float64)
-    mode = np.asarray(d["mode"])
-    if track.bit_boundary is None:
-        return np.zeros(0), np.zeros(0, dtype=np.int64)
-    n = SYMBOL_MS
-    first = np.arange(track.bit_boundary, len(ip) - n + 1, n)
-    ok = np.array([bool((mode[i:i + n] == MODE_PLL).all()) for i in first], dtype=bool)
-    first = first[ok] if len(first) else first
-    sym = np.array([ip[i:i + n].sum() for i in first])
-    good = np.isfinite(sym)
-    return sym[good], first[good]
+    from .tracking import symbol_sums
+    return symbol_sums(track, SYMBOL_MS)
 
 
 def find_pages(soft: np.ndarray) -> List[Tuple[int, bool]]:
@@ -247,7 +236,17 @@ def find_pages(soft: np.ndarray) -> List[Tuple[int, bool]]:
     return out
 
 
-def decode_track(track) -> FnavChannel:
+def decode_track(track, known: Collection[int] = ()) -> FnavChannel:
+    """known: code periods (with k0) of pages decoded before; only new ones are looked for."""
+    if known:
+        from .tracking import next_block
+        part = next_block(track, known, PAGE_SYMBOLS * SYMBOL_MS, SYMBOL_MS, SYNC.size * SYMBOL_MS)
+        if part == []:
+            return FnavChannel(prn=track.prn)
+        if part is not None:
+            ch = decode_track(part)
+            if any(p.crc_ok for p in ch.pages):
+                return ch
     soft, first = soft_symbols(track)
     ch = FnavChannel(prn=track.prn, symbols=len(soft))
     if len(soft) < PAGE_SYMBOLS + SYNC.size:

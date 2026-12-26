@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence
+from typing import Collection, Dict, List, Optional, Sequence
 
 import numpy as np
 
@@ -194,19 +194,8 @@ class Bcnav2Channel:
 def soft_symbols(track):
     """5-ms soft symbols (sum of the prompt I, secondary code wiped) from the
     PLL part of a track, and the code period of each."""
-    from .tracking import MODE_PLL
-    d = track.data
-    ip = np.asarray(d["ip"], dtype=np.float64)
-    mode = np.asarray(d["mode"])
-    if track.bit_boundary is None:
-        return np.zeros(0), np.zeros(0, dtype=np.int64)
-    n = SYMBOL_MS
-    first = np.arange(track.bit_boundary, len(ip) - n + 1, n)
-    ok = np.array([bool((mode[i:i + n] == MODE_PLL).all()) for i in first], dtype=bool)
-    first = first[ok] if len(first) else first
-    sym = np.array([ip[i:i + n].sum() for i in first])
-    good = np.isfinite(sym)
-    return sym[good], first[good]
+    from .tracking import symbol_sums
+    return symbol_sums(track, SYMBOL_MS)
 
 
 def decode_frames(soft: np.ndarray):
@@ -233,7 +222,17 @@ def decode_frames(soft: np.ndarray):
     return out, failed
 
 
-def decode_track(track) -> Bcnav2Channel:
+def decode_track(track, known: Collection[int] = ()) -> Bcnav2Channel:
+    """known: code periods (with k0) of frames decoded before; only new ones are looked for."""
+    if known:
+        from .tracking import next_block
+        part = next_block(track, known, FRAME_SYMBOLS * SYMBOL_MS, SYMBOL_MS, 0)
+        if part == []:
+            return Bcnav2Channel(prn=track.prn)
+        if part is not None:
+            ch = decode_track(part)
+            if ch.frames:
+                return ch
     soft, first = soft_symbols(track)
     ch = Bcnav2Channel(prn=track.prn, symbols=len(soft))
     if len(soft) < FRAME_SYMBOLS:

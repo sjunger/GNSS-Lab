@@ -2860,7 +2860,7 @@ class LiveReceiver:
         if system in ("l5", "l2c"):
             items = cnav.decode_track(tr, known=lc.l5msgs).messages
         elif system == "e5a":
-            items = [p for p in fnav.decode_track(tr).pages if p.crc_ok]
+            items = [p for p in fnav.decode_track(tr, known=lc.l5msgs).pages if p.crc_ok]
         elif system == "b2b":
             # one frame per second: after the first ones only the newest signal –
             # a gap of whole ms then shows at once (_mark_check)
@@ -2868,7 +2868,7 @@ class LiveReceiver:
                 tr = _tail(tr, int((self.par.nav_every_s + 3.0) * 1000), 1)
             items = bcnav3.decode_track(tr, known=lc.l5msgs).frames
         else:
-            items = bcnav2.decode_track(tr).frames
+            items = bcnav2.decode_track(tr, known=lc.l5msgs).frames
         for m in items:
             lc.l5msgs.setdefault(m.period, m)
         for key in sorted(lc.l5msgs)[:-self.L5_KEEP[system]]:

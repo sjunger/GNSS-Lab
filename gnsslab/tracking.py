@@ -41,7 +41,7 @@ import os
 import time
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Dict, List, Optional, Sequence
 
 import numpy as np
@@ -331,6 +331,38 @@ def _best_row(wiped: np.ndarray, coh: int, nco: Optional[np.ndarray], around) ->
     df = float(grid[np.argmax(np.abs(np.exp(-2j * np.pi * np.outer(grid, t)) @ wiped[best[1]]))])
     last = raw[best[1]][-coh:].sum()
     return best[1], 1.0 if last.real >= 0 else -1.0, df
+
+
+def symbol_sums(track, n: int) -> tuple:
+    """Soft symbols of n code periods each (sum of the prompt I) from the PLL part of a
+    track, and the index of the first period of each."""
+    ip = np.asarray(track.data["ip"], dtype=np.float64)
+    mode = np.asarray(track.data["mode"])
+    if track.bit_boundary is None:
+        return np.zeros(0), np.zeros(0, dtype=np.int64)
+    a = track.bit_boundary
+    m = max(0, (len(ip) - a) // n)
+    first = a + n * np.arange(m)
+    sym = ip[a:a + m * n].reshape(m, n).sum(axis=1)
+    good = (mode[a:a + m * n].reshape(m, n) == MODE_PLL).all(axis=1) & np.isfinite(sym)
+    return sym[good], first[good]
+
+
+def next_block(track, known, length: int, n: int, lead: int = 0):
+    """Live: blocks (pages, frames) of `length` code periods follow each other without a break, so the
+    newest known one (known: their first periods, with k0) says where the next begins. The part of
+    the track with the newest complete one, `lead` periods before it included; [] while
+    none is complete; None when it cannot be cut out (then the whole track is searched)."""
+    last, k0 = max(known), getattr(track, "k0", 0)
+    count = (len(track.data["ip"]) + k0 - last) // length - 1
+    if count < 1:
+        return []
+    begin = last + count * length - k0
+    a = begin - lead
+    if a < 0 or track.bit_boundary is None or (begin - track.bit_boundary) % n:
+        return None
+    return replace(track, bit_boundary=0, k0=k0 + a, data={
+        k: track.data[k][a:begin + length] for k in ("ip", "mode", "sample")})
 
 
 def _against_constant(buf: List[tuple]) -> tuple:

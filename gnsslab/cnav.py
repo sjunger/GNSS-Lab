@@ -189,19 +189,8 @@ class CnavChannel:
 def soft_symbols(track) -> Tuple[np.ndarray, np.ndarray]:
     """Soft symbols (L5: 10 ms, NH already wiped; L2C: 20 ms; sum of the prompt I)
     from the PLL part of a track, and the code period index of each."""
-    from .tracking import MODE_PLL
-    d = track.data
-    ip = np.asarray(d["ip"], dtype=np.float64)
-    mode = np.asarray(d["mode"])
-    if track.bit_boundary is None:
-        return np.zeros(0), np.zeros(0, dtype=np.int64)
-    n = SYMBOL_PERIODS.get(track.system, 10)
-    a = track.bit_boundary
-    m = max(0, (len(ip) - a) // n)
-    first = a + n * np.arange(m)
-    sym = ip[a:a + m * n].reshape(m, n).sum(axis=1)
-    good = (mode[a:a + m * n].reshape(m, n) == MODE_PLL).all(axis=1) & np.isfinite(sym)
-    return sym[good], first[good]
+    from .tracking import symbol_sums
+    return symbol_sums(track, SYMBOL_PERIODS.get(track.system, 10))
 
 
 def find_messages(bits: np.ndarray) -> List[Tuple[int, bool]]:

@@ -1,11 +1,9 @@
 """Stage 10: GPS L5 (IS-GPS-705J) – codes, CNAV, tracking, position."""
 
-from types import SimpleNamespace
-
 import numpy as np
 import pytest
 
-from gnsslab import cnav, l5, navigation as nav, position as po, tracking
+from gnsslab import bcnav2, cnav, fnav, l5, navigation as nav, position as po, tracking
 
 # first 13 XB chips from table 3-Ia/3-Ib (I5, Q5)
 TABLE = {1: ("0101011100100", "1001011001100"), 10: ("0111111011110", "0010010000110"),
@@ -31,14 +29,23 @@ def test_nh_codes():
     assert "".join(map(str, l5.NH20)) == "00000100110101001110"
 
 
-@pytest.mark.parametrize("system", ["l5", "l2c"])
+@pytest.mark.parametrize("system", ["l5", "l2c", "e5a", "b2a"])
 @pytest.mark.parametrize("noise, cut", [(0.3, 0), (0.75, 0), (0.3, 7)])
 def test_next_message_alone_gives_the_same(system, noise, cut):
     """Live every 2 s: once a message is known, the next one is decoded alone. The same messages
     as from the whole track, at most one look later – also when weak, when the sign turns over
     and when some symbols are missing."""
-    n = cnav.SYMBOL_PERIODS[system]
-    sym, _ = cnav.encode_symbols(5, 2448, 345603.0, 120000 // n, system=system)
+    mod = {"e5a": fnav, "b2a": bcnav2}.get(system, cnav)
+    n = {"e5a": 20, "b2a": 5}.get(system) or cnav.SYMBOL_PERIODS[system]
+    prn = 25 if system == "b2a" else 5
+    sym, _ = mod.encode_symbols(prn, 2448, 345603.0, 120000 // n,
+                                **({"system": system} if mod is cnav else {}))
+
+    def found(ch):
+        if mod is cnav:
+            return [(m, m.bits.tobytes()) for m in ch.messages]
+        return [(m, repr(m.fields)) for m in (ch.pages if mod is fnav else ch.frames)
+                if mod is bcnav2 or m.crc_ok]
     sym = sym.astype(float)
     sym[len(sym) // 2:] *= -1
     sym = np.delete(sym, np.arange(cut) + len(sym) * 2 // 3)
@@ -47,17 +54,17 @@ def test_next_message_alone_gives_the_same(system, noise, cut):
     whole, single = {}, {}
     for k in range(4000, len(ip), 2000):
         k0 = max(0, k - 45000)
-        tr = SimpleNamespace(prn=5, system=system, k0=k0, bit_boundary=(3 * n - k0) % n, data={
+        tr = tracking.Track(prn=prn, fs=4e6, system=system, k0=k0, bit_boundary=(3 * n - k0) % n, data={
             "ip": ip[k0:k], "mode": np.full(k - k0, tracking.MODE_PLL),
             "sample": np.arange(k0, k) * 4000.0})
-        for m in cnav.decode_track(tr).messages:
-            whole.setdefault(m.period, (k, m))
-        for m in cnav.decode_track(tr, known={p: m for p, (_, m) in single.items()}).messages:
-            single.setdefault(m.period, (k, m))
+        for m, content in found(mod.decode_track(tr)):
+            whole.setdefault(m.period, (k, m, content))
+        for m, content in found(mod.decode_track(tr, known={p: v[1] for p, v in single.items()})):
+            single.setdefault(m.period, (k, m, content))
     assert len(whole) >= (5 if noise > 0.5 else 7) and set(whole) <= set(single)
-    for p, (k, m) in whole.items():
-        assert single[p][0] <= k + 2000
-        assert (single[p][1].bits == m.bits).all() and single[p][1].sample == m.sample == p * 4000.0
+    for p, (k, m, content) in whole.items():
+        assert single[p][0] <= k + 2000 and single[p][2] == content
+        assert single[p][1].sample == m.sample == p * 4000.0
 
 
 def test_cnav_round_trip_and_orbit():

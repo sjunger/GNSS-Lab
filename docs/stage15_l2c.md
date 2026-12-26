@@ -72,7 +72,7 @@ The CNAV of GPS L5 (types 10, 11 and 30 and the same orbit), but at half the
 speed: a message lasts 12 s instead of 6. The ephemeris needs three messages
 (36 to 60 s). Clock: −T_GD + ISC_L2C. The L2 health bit decides about the use.
 
-**Live, only the next message is decoded** (26 December 2026; GPS L5 too). Until then the whole
+**Live, only the next message is decoded** (26 December 2026; GPS L5, E5a and B2a too). Until then the whole
 stored window went through the Viterbi decoder every 2 s, in four variants, about a quarter of the
 computing of the first process in a run with two HackRFs. The messages follow each other without a
 break: once one is known, the receiver waits until the next is complete and decodes it alone. If it is
@@ -80,6 +80,9 @@ not where it should be (weak signal, a gap), the whole window is searched as bef
 
 150 s of the real recording of 21 December, 4 satellites: the same 48 messages at the same time, 0.2 instead of 7.6 s
 of computing. GPS L5, 45 s of the recording of 17 December, 3 satellites: the same 12 messages, 0.4 instead of 1.6 s.
+
+Galileo E5a (pages of 10 s) and BeiDou B2a (frames of 3 s) work the same way. Same recording: E5a, 45 s, the same 12
+pages, 0.03 instead of 0.18 s; B2a, 30 s, the same 32 frames, 0.01 instead of 0.15 s. That was little computing already.
 
 ## Live
 

@@ -865,6 +865,22 @@ window; the first run with two HackRFs in which the code replicas are used again
 * **Satellite status:** both processes wrote the same file; the second HackRF now has its own,
   `satstatus_b.json`.
 
+## Live run under load with the cheaper decoding (26 December 2026, 17:04)
+
+Same setup as at 14:24, ten minutes; L2C messages decoded one at a time ([stage 15](stage15_l2c.md)). Six
+computing threads of our own took six cores from 180 to 420 s.
+
+| Main process, share of a core | 14:24 | 17:04 |
+|---|---|---|
+| Quiet minutes | 32–35 % | 25–26 % |
+| Other programs at 5 to 7 cores | 90–100 % | 28 % in the mean, at most 42 % |
+
+* The load was not the same: three emulators at 14:24, plain computing at 17:04. A held five L2C satellites then,
+  four now.
+* Nothing lost on either HackRF. First position after 59.8 s, then 540 without a break; horizontal error 4.9 m in the
+  median, 15.3 m for 95 %. The height was 7.9 m too low in the median, cause open.
+* The weak G18 L2C (25 to 28 dB-Hz) was lost twice.
+
 ## Why is the height too low?
 
 In 14 live runs with two HackRFs from 21 to 24 December 2026 the height was 3.7 m too low on

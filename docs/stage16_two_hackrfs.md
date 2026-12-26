@@ -953,6 +953,30 @@ PDOP above 6 are left out.
   No variant is better everywhere, so the weighting stays as it is. The recording of
   11 December is far off with every method (6 satellites) and says little about it.
 
+### All bands compared (26 December 2026)
+
+14 stored live runs from 17 to 26 December (PDOP up to 5.5, horizontal median within 6 m), with
+one HackRF on L1, L5 or E5b and with two. For every run the range errors at the assumed place of the
+antenna were computed from residuals and position, then one zenith delay per run was fitted.
+
+| Runs | Median height error, mean of the runs | Fitted zenith delay | Range errors before → after the fit (RMS) |
+|---|---|---|---|
+| L1 (4) | −5.2 m | −2.3 m | 1.9 → 1.6 m |
+| L5 band (4) | −7.2 m | −2.7 m | 1.4 → 0.8 m |
+| E5b band (2) | −2.0 m | −1.1 m | 0.6 → 0.5 m |
+| Two HackRFs (4) | −5.0 m | −1.1 m | 3.5 → 3.3 m |
+
+* The fitted delay has the same sign in 13 of 14 runs and is of similar size on all bands. The
+  ionosphere would be 1.8 times larger on L5 than on L1, so it can explain only a part.
+* One metre of zenith delay moves the height by about 2 m at this window.
+* **Not to be told apart:** a common delay and a wrong reference height fit about equally well
+  (range errors differ by 0.1 m at most).
+* The troposphere is applied once: synthetic signals, made with one troposphere, give the right
+  position. That test uses the same formula, but its zenith value is right to a few decimetres.
+* **Most likely** the reference height (map and an estimated height above ground) is a few
+  metres too high, or signals from high up arrive late through the building. Neither is proven, and
+  nothing was changed. The next step is to measure the height of the antenna above ground.
+
 ## Does the ionosphere explain the position error?
 
 No. For three live runs of 22 December 2026 (from 11:02, 13:00 and 15:50 UTC, L2C and

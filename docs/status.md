@@ -130,9 +130,10 @@ recordings work too.
   pilot and holds satellites down to about 26 dB-Hz (recording); live four
   satellites of 29–36 dB-Hz were held for 9 minutes. Open:
   the B2b loop loses the weakest ones.
-* **Other bands** (live from the start like the L5 band: reading process, gap
-  detection by common code shift): Galileo E6, BeiDou B2I, GLONASS G2 –
-  band plans only, processing is a future stage.
+* **Other bands:** BeiDou B2I and GLONASS G2 – band plans only, processing is a
+  future stage (live from the start with a reading process of its own).
+* **Height:** 2 to 7 m too low on average on all bands; most likely the reference
+  height or the building, not the ionosphere alone (stage 16, "All bands compared").
 * **Second HackRF (stage 16):** two bands at the same time, one position; the
   second stream is tied to the first by the signals (21 December 2026: recordings
   1.2 m instead of 14 m; two live runs of 10 min, the second captured: PDOP

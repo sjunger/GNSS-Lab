@@ -74,9 +74,7 @@ Planned and possible extensions:
 | Item | Content | Status |
 |---|---|---|
 | – | GLONASS position from real signals: the first recording (through a window) decoded three satellites without bit errors; a position needs a fourth – recording outdoors. | open |
-| – | Other bands: BeiDou B2I, GLONASS G2 (L5 band: stage 10, E5b band: stage 14, GPS L2C: stage 15, Galileo E6: stage 17, BeiDou B3I: stage 19). Recording plans exist (`gnsslab bands`, `record --band`); the L5, E5b and L2 bands are processed, the others not yet. The HackRF tunes to them, but only one band at a time, and the antenna used here covers only 1561–1602 MHz (GLONASS channels +1 … +6 lie just above) – a multi-band antenna would be needed. Benefit: dual-frequency, ionosphere-free positions. | open, needs hardware |
-| – | Second HackRF: two bands at the same time (e.g. L1 + B1I wideband and GLONASS, or L1 and L5 with a multi-band antenna and a splitter). The clocks would be coupled (CLKOUT → CLKIN, 10 MHz) and the start triggered in hardware, so that both streams share one time base. | hardware on hand, not yet used |
-| – | Multi-band antenna, e.g. SparkFun SPK6618H (survey antenna, 1150–1300 and 1520–1610 MHz: GPS L1/L2/L5, GLONASS G1/G2, Galileo E1/E5a/E5b/E6, BeiDou B1/B2/B3; LNA 38 dB, noise figure ≤ 1.8 dB, 3–5.5 V ≤ 48 mA – within the HackRF bias tee, but only just; TNC connector, 5/8" thread). It would cover all GLONASS G1 channels and the other bands; Gains that fit at a window: LNA 32 dB on L1 and GLONASS, 24 dB on the L5 band. Dual-frequency positions also need the second HackRF. | on hand since 17 December 2026; L1, the L5 band and GLONASS recorded |
+| – | Other bands: GLONASS G2 and BeiDou B2I (sent by older BeiDou satellites only). Recording plans exist (`gnsslab bands`, `record --band`), processing does not. All other bands are processed: L5 (stage 10), E5b (14), L2C (15), E6 (17), B3I (19). | open |
 
 > **Renamed.** Until December 2026 the project was called *GPS-Lab*. The
 > command `gpslab` still works as an alias of `gnsslab`; settings, the
@@ -92,6 +90,7 @@ Setup used for development and for the recordings in the docs:
 |---|---|---|
 | SDR | HackRF One with PortaPack H2 (in HackRF mode) | **A HackRF One with TCXO is required** (e.g. PortaPack H2 or a TCXO module). The free-running crystal (±20 ppm) drifts with temperature; tracking and the search ranges are tuned for a TCXO (±0.5…2 ppm). |
 | Antenna | Maswell active GNSS antenna | 1561–1602 MHz (GPS L1, Galileo E1, GLONASS G1, BeiDou B1), RHCP, 5 dBic at zenith; LNA 28 ± 2 dB, noise figure ≤ 1.5 dB, 3–5 V, < 20 mA; 55 × 55 × 26.5 mm, IP67 |
+| Multi-band antenna (since 17 December 2026) | SparkFun SPK6618H | 1150–1300 and 1520–1610 MHz, for all other bands; LNA 38 dB, 3–5.5 V, ≤ 48 mA – only just within the HackRF's bias tee; TNC connector. Gains that fit at a window: LNA 32 dB on L1 and GLONASS, 24 dB on the L5 band |
 | Cable | 3 m RG174 (fixed to the antenna), SMA male | about 3 dB loss at L1, made up for by the antenna's LNA |
 | Antenna power | bias tee of the HackRF, 3.3 V | on by default (`--no-antenna-power` switches it off) |
 | Computer | MacBook Air M5 | |

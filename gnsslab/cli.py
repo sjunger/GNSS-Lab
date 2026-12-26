@@ -440,7 +440,7 @@ def cmd_acq(args):
                     max_sat_doppler=args.max_sat_doppler,
                     max_ppm=args.max_ppm, code_doppler=not args.no_code_doppler,
                     prns=args.prn or (list(BDS_PRNS) if bds or b1i_ or glo_ or
-                                      args.system in FAST_CODES else
+                                      args.system in FAST_CODES + G2_BAND else
                                       list(range(1, 37 if gal else 33))),
                     system=args.system)
     if args.system == "l2c":                     # blocks of 20 ms: own step and thresholds

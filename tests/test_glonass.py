@@ -42,6 +42,43 @@ def test_hamming_corrects_single_bits():
         assert not gnav.hamming_check(c)[0]       # two errors: erased
 
 
+def test_weak_signal_makes_no_false_string():
+    """The relative code turns a wrong symbol into two wrong bits: the Hamming code "corrects"
+    a third one or notices nothing. Such strings must not pass."""
+    eph = gnav.example_for(9, 2448, 494460.0)
+    sym, _lead = gnav.encode_symbols(eph, 2448, 494460.0, 1000)
+    sym = np.asarray(sym, dtype=np.float64)
+    per = 10 * np.arange(len(sym))
+    good = {s.symbol: s.fields for s in gnav.find_strings(sym, per, per)}
+    assert len(good) >= 4
+    rng = np.random.default_rng(5)
+
+    def count(sigma, tries):
+        false = right = 0
+        for _ in range(tries):
+            z = sym + sigma * rng.normal(size=len(sym))
+            for s in gnav.find_strings(z, per, per):
+                same = good.get(s.symbol) == s.fields
+                right, false = right + same, false + (not same)
+        return right / (tries * len(good)), false / (tries * len(good))
+
+    assert count(np.sqrt(2) / 2.2, 400)[1] < 0.005           # 6 % without the check of the bits
+    assert count(np.sqrt(2) / 6.0, 50)[0] > 0.95             # about 30 dB-Hz: nearly all pass
+    # a wrong first data bit alone is still corrected
+    z = sym.copy()
+    first = min(good)
+    z[first:first + 2] *= -1
+    got = {s.symbol: s for s in gnav.find_strings(z, per, per)}
+    assert got[first].corrected == gnav.FIRST_BIT and got[first].fields == good[first]
+
+
+def test_orbit_check():
+    eph = gnav.example_for(9, 2448, 494460.0)
+    assert gnav.orbit_plausible(eph)
+    assert not gnav.orbit_plausible(dict(eph, x=eph["x"] + 16e6))
+    assert not gnav.orbit_plausible(dict(eph, vz=eph["vz"] + 500.0))
+
+
 def test_words_sign_magnitude():
     b = np.zeros(86, dtype=np.int8)
     gnav.write_word(b, -3.0, 35, 9, True, 1.0)

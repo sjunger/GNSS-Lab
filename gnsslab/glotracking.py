@@ -30,14 +30,23 @@ def meander_boundary(hist: np.ndarray, min_count: float = 40.0) -> Optional[int]
     """Bit start (code period mod 20) from the counted sign changes, or None.
 
     The mid-bit position m (meander: every bit) must stand out from the
-    positions that are not 10 ms away from it; the bit start is m − 10."""
+    positions that are not 10 ms away from it; the bit start is m − 10.
+
+    Weak signals (about 30 dB-Hz): noise turns the sign of many 1-ms prompts, so
+    every position counts changes and m is only about three times as high as the
+    others (G2 recording of 26 Dec 2026). There m counts if it stands out
+    clearly beyond the statistical scatter of the counts instead."""
     if hist.sum() < min_count:
         return None
     m = int(np.argmax(hist))
     others = np.delete(hist, [m, (m + 10) % 20])
-    if hist[m] < 4.0 * max(others.max(), 1.0):
+    start = hist[(m + 10) % 20]
+    if hist[m] < 4.0 * max(others.max(), 1.0) and not (
+            hist[m] >= 1.5 * others.max()
+            and hist[m] - others.mean() >= 6.0 * np.sqrt(hist[m] + others.mean())
+            and hist[m] - start >= 2.5 * np.sqrt(hist[m] + start)):
         return None
-    if hist[(m + 10) % 20] > hist[m]:
+    if start > hist[m]:
         return None
     return (m + 10) % 20
 

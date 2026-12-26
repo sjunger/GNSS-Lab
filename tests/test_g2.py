@@ -117,3 +117,35 @@ def test_live_gap(tmp_path):
     text = "\n".join(str(m) for m in r.messages)
     assert r.jumps == 1 and abs(r.data_gaps[0]["t"] - 9.0) < 1.5, text
     assert text.count("back after the jump") == 4, text
+
+
+def test_bit_start_of_a_weak_signal():
+    """30 dB-Hz: every position counts sign changes, the middle of the bits three times as
+    many (real recording of 26 Dec 2026). Noise alone gives no bit start."""
+    from gnsslab.glotracking import meander_boundary
+    rng = np.random.default_rng(3)
+    k = np.arange(3001)
+    noise = rng.normal(size=(200, 3001)) + 1j * rng.normal(size=(200, 3001))
+    found = []
+    for i, z in enumerate(noise):
+        bits = rng.integers(0, 2, 160) * 2 - 1
+        for amp in (0.0, np.sqrt(2.0)):              # C/N0 30 dB-Hz: 0 dB in 1 ms
+            s = z + amp * bits[(k + i) // 20 % 160] * np.where((k + i) % 20 < 10, 1, -1)
+            flips = np.real(s[1:] * np.conj(s[:-1])) < 0
+            m = meander_boundary(np.bincount(k[1:] % 20, weights=flips, minlength=20))
+            if amp == 0.0:
+                assert m is None
+            elif m is not None:
+                assert (m + i) % 20 == 0
+                found.append(m)
+    assert len(found) > 150
+
+
+def test_search_command_takes_the_14_channels(tmp_path, capsys):
+    from gnsslab import cli
+    path = str(tmp_path / "s.bin")
+    sg.generate_file(path, sg.Scenario(fs=FS, seed=2, fc=g2.F_CENTER, sats=[
+        sg.SatSignal(prn=11, system="g2", doppler=900.0, cn0=48, code_phase=50.0)]), 0.2)
+    cli.main(["acq", path, "--system", "g2", "--refine", "0"])
+    out = capsys.readouterr().out
+    assert "PRN 1–14" in out and "R+03 G2" in out

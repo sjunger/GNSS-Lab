@@ -241,6 +241,13 @@ def symbols_from_track(tr) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     return np.where(ok, ip * meander, 0.0), per, d["sample"][per].astype(np.float64)
 
 
+FIRST_BIT = STRING_BITS - 1       # first data bit after the idle chip
+# Two wrong symbols often cancel each other in the Hamming check. The second weakest bit of
+# a string must therefore have this share of the median amplitude: false strings drop from
+# up to 9.5 % to below 0.1 % (simulation). Real strings at 30 dB-Hz: 0.37 and more.
+MIN_BIT = 0.3
+
+
 def find_strings(sym: np.ndarray, periods: np.ndarray, samples: np.ndarray) -> List[GloString]:
     """Time marks by correlation, then the 85 bits before each one."""
     tm = (1.0 - 2.0 * glo.TIME_MARK).astype(np.float64)
@@ -264,6 +271,14 @@ def find_strings(sym: np.ndarray, periods: np.ndarray, samples: np.ndarray) -> L
         for t in range(1, STRING_BITS):
             b[STRING_BITS - t] = d[t] ^ d[t - 1]
         ok, fixed = hamming_check(b)
+        if fixed not in (0, FIRST_BIT):
+            # The relative code turns every wrong symbol into two wrong neighbouring bits. A
+            # single wrong bit exists only at the first one (or after a half-cycle slip);
+            # elsewhere more are wrong and the "correction" makes a false string (a G2 orbit
+            # of 36 782 km radius in the recording of 26 Dec 2026).
+            continue
+        if ok and np.partition(np.abs(d_soft), 1)[1] < MIN_BIT * np.median(np.abs(d_soft)):
+            continue                                        # two doubtful bits: see MIN_BIT
         f = string_fields(b) if ok else {}
         m = int(f.get("m", 0))
         if not ok or not 1 <= m <= FRAME_STRINGS:
@@ -318,6 +333,14 @@ class GloChannel:
                 "ephemeris": self.ephemeris, "note": self.note}
 
 
+def orbit_plausible(e: dict) -> bool:
+    """All GLONASS satellites fly on near-circular orbits of 25 510 km radius: radius
+    and inertial speed of the state vector must fit."""
+    r = np.array([e["x"], e["y"], e["z"]])
+    v = np.array([e["vx"] - OMEGA_E * e["y"], e["vy"] + OMEGA_E * e["x"], e["vz"]])
+    return bool(abs(np.linalg.norm(r) - 25.51e6) < 400e3 and abs(np.linalg.norm(v) - 3953.0) < 100.0)
+
+
 def assemble(ch: GloChannel) -> None:
     """Ephemeris from strings 1–4 (+5) of one frame and the time of the strings."""
     by_sym = {s.symbol: s for s in ch.strings}
@@ -350,6 +373,8 @@ def assemble(ch: GloChannel) -> None:
                  slot=int(f["n"]), channel=glo.channel_of(ch.prn), en=int(f["en"]),
                  ft=int(f["ft"]), health=int(f["bn"]) >> 2 | int(f["ln"]),
                  iode=int(tb_tod // 900), system=ch.system, prn=ch.prn, tgd=0.0)
+        if not orbit_plausible(e):                           # wrong bits despite the check
+            continue
         ch.ephemeris = e
         ch.week = week
     if tod0 is not None and n4 is not None and nt is not None:

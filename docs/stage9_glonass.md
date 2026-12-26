@@ -267,6 +267,11 @@ sign changes of the meander (every 10 ms, the bit edges every 20 ms) give
 the whole ms. In the filled copy all three satellites track over the full
 120 s; the filled copy searched again shows no gap.
 
+**Weak signals (26 December 2026).** The first G2 recording led to three corrections that
+apply to G1 as well: the bit start is found down to about 30 dB-Hz, falsely "corrected"
+strings are dropped, and every orbit is checked ([stage 21](stage21_g2.md)). The two G1
+recordings still give three satellites; a fourth is not visible in them.
+
 | Check | Result |
 |---|---|
 | synthetic, 10 MS/s, four channels at 40–44 dB-Hz, 5.83 ms missing | found within 1 ms, size exact to 4 samples, 5 whole ms from the meander |

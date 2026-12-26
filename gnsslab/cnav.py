@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -138,6 +139,7 @@ class Message:
     mt: int
     tow: int                        # TOW count (time of the next message / 6 s)
     duration: float = MSG_S
+    invert_g2: bool = True          # variant of the convolutional code that gave it
 
     @property
     def t_start(self) -> float:
@@ -194,11 +196,11 @@ def soft_symbols(track) -> Tuple[np.ndarray, np.ndarray]:
     if track.bit_boundary is None:
         return np.zeros(0), np.zeros(0, dtype=np.int64)
     n = SYMBOL_PERIODS.get(track.system, 10)
-    first = np.arange(track.bit_boundary, len(ip) - n + 1, n)
-    ok = np.array([bool((mode[i:i + n] == MODE_PLL).all()) for i in first], dtype=bool)
-    first = first[ok] if len(first) else first
-    sym = np.array([ip[i:i + n].sum() for i in first])
-    good = np.isfinite(sym)
+    a = track.bit_boundary
+    m = max(0, (len(ip) - a) // n)
+    first = a + n * np.arange(m)
+    sym = ip[a:a + m * n].reshape(m, n).sum(axis=1)
+    good = (mode[a:a + m * n].reshape(m, n) == MODE_PLL).all(axis=1) & np.isfinite(sym)
     return sym[good], first[good]
 
 
@@ -208,16 +210,69 @@ def find_messages(bits: np.ndarray) -> List[Tuple[int, bool]]:
     out = []
     for inv in (False, True):
         b = bits ^ np.uint8(inv)
-        for i in range(0, len(b) - MSG_BITS + 1):
-            if np.array_equal(b[i:i + 8], pre) and \
-                    crc24q(b[i:i + 276]) == _uint(b, i + 277, 24):
-                out.append((i, inv))
+        n = len(b) - MSG_BITS + 1
+        if n < 1:
+            break
+        hits = (np.lib.stride_tricks.sliding_window_view(b[:n + 7], 8) == pre).all(axis=1)
+        for i in np.flatnonzero(hits):
+            if crc24q(b[i:i + 276]) == _uint(b, i + 277, 24):
+                out.append((int(i), inv))
     return out
 
 
-def decode_track(track) -> CnavChannel:
-    soft, first = soft_symbols(track)
+LEAD_SYMBOLS = 80        # before a message: the Viterbi decoder forgets its unknown start state
+TAIL_SYMBOLS = 80        # after it: its last bits are certain
+
+
+def _next_message(track, known: Dict[int, Message]) -> Optional[List[Message]]:
+    """Live: the messages follow each other without a break, so the newest known one says where
+    the next begins. Decodes that one alone. [] = nothing new yet; None = it is not there (weak
+    signal, a gap): the caller searches the whole track."""
+    n = SYMBOL_PERIODS[track.system]
+    last, k0 = known[max(known)], getattr(track, "k0", 0)
+    length = 2 * MSG_BITS * n
+    end = len(track.data["ip"])
+    count = (end + k0 - last.period) // length - 1          # complete ones after the known one
+    if count < 1:
+        return []
+    begin = last.period + count * length - k0
+    if track.bit_boundary is None or (begin - track.bit_boundary) % n:
+        return None
+    lead = min(LEAD_SYMBOLS, begin // n) // 2 * 2
+    a = begin - lead * n
+    part = SimpleNamespace(data={k: track.data[k][a:begin + length + TAIL_SYMBOLS * n]
+                                 for k in ("ip", "mode")}, bit_boundary=0, system=track.system)
+    soft, first = soft_symbols(part)
+    if len(soft) >= lead + 2 * MSG_BITS and first[-1] == (len(soft) - 1) * n:
+        bits, _ = viterbi_stream(soft, last.invert_g2)
+        for i, inv in find_messages(bits):
+            if i == lead // 2 and (m := _message(track, bits[i:i + MSG_BITS] ^ np.uint8(inv), begin,
+                                                 (begin - track.bit_boundary) // n, last.invert_g2)):
+                return [m]
+    # its last bits may still be uncertain
+    return None if end >= begin + length + TAIL_SYMBOLS * n else []
+
+
+def _message(track, bits: np.ndarray, index: int, symbol: int, invert_g2: bool) -> Optional[Message]:
+    """index: code period of its first symbol in the track"""
+    if _uint(bits, 9, 6) != track.prn % 64:
+        return None
+    return Message(symbol=symbol, period=index + getattr(track, "k0", 0),
+                   sample=float(track.data["sample"][index]), bits=bits,
+                   mt=_uint(bits, 15, 6), tow=_uint(bits, 21, 17),
+                   duration=MESSAGE_S["l2c" if track.system == "l2c" else "l5"],
+                   invert_g2=invert_g2)
+
+
+def decode_track(track, known: Optional[Dict[int, Message]] = None) -> CnavChannel:
+    """known: messages decoded before, by code period (with k0). With them only new
+    ones are looked for and returned."""
     system = "l2c" if track.system == "l2c" else "l5"
+    if known:
+        new = _next_message(track, known)
+        if new is not None:
+            return CnavChannel(prn=track.prn, messages=new, system=system)
+    soft, first = soft_symbols(track)
     ch = CnavChannel(prn=track.prn, symbols=len(soft), system=system)
     if len(soft) < 2 * MSG_BITS + 20:
         ch.note = f"too few symbols (a message takes {MESSAGE_S[system]:.0f} s)"
@@ -233,20 +288,14 @@ def decode_track(track) -> CnavChannel:
             bits, q = viterbi_stream(soft[shift:], inv_g2)
             starts = find_messages(bits)
             if best is None or len(starts) > len(best[0]):
-                best = (starts, bits, shift, q)
-    starts, bits, shift, q = best
+                best = (starts, bits, shift, q, inv_g2)
+    starts, bits, shift, q, inv_g2 = best
     ch.quality = q
-    k0 = getattr(track, "k0", 0)
-    samples = np.asarray(track.data["sample"], dtype=np.float64)
     for i, inv in starts:
-        mb = bits[i:i + MSG_BITS] ^ np.uint8(inv)
-        if _uint(mb, 9, 6) != track.prn % 64:
-            continue
         sym = shift + 2 * i
-        ch.messages.append(Message(symbol=sym, period=int(first[sym]) + k0,
-                                   sample=float(samples[first[sym]]), bits=mb,
-                                   mt=_uint(mb, 15, 6), tow=_uint(mb, 21, 17),
-                                   duration=MESSAGE_S[system]))
+        m = _message(track, bits[i:i + MSG_BITS] ^ np.uint8(inv), int(first[sym]), sym, inv_g2)
+        if m is not None:
+            ch.messages.append(m)
     assemble(ch)
     if not ch.messages:
         ch.note = "no message with a valid CRC"

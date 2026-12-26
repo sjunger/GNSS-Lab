@@ -2858,7 +2858,7 @@ class LiveReceiver:
         system = lc.system
         name = po.sat_label(lc.prn)
         if system in ("l5", "l2c"):
-            items = cnav.decode_track(tr).messages
+            items = cnav.decode_track(tr, known=lc.l5msgs).messages
         elif system == "e5a":
             items = [p for p in fnav.decode_track(tr).pages if p.crc_ok]
         elif system == "b2b":

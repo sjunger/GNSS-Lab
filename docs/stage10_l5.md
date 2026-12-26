@@ -610,6 +610,20 @@ the reading thread. The exact step that held the thread up is not identified.
 Recordings at 20 MS/s had gaps without any live processing (stage 7), so a
 second cause remains.
 
+**Live run with the cheaper tracking** (26 December 2026, 15:28, 10 min, HackRF A, antenna indoors at
+the window; code replicas used again, [stage 2](stage2_tracking.md)): no data gap. First
+position after 62.8 s, then 537 without a break, 9 satellites at the end (6 E5a, 3 B2a), PDOP 2.7.
+All satellites in use were held, the weakest (E26 E5a, C37 B2a) at 30 to 32 dB-Hz; only C37 was lost once
+after 6 s at the start and found again.
+
+* **Position:** 1.6 m (median) and 2.9 m (95 %) from the mean position of control run H; that is
+  a comparison of two runs, not with a surveyed point. The height was 7.8 m too low in the median
+  against the antenna height from a topographic map; the cause of this is open.
+* **Computing load:** 58 % in the mean with 9.2 channels, 6.3 % of a core per channel for everything
+  the receiver does; control run H took 64 % with 6.3 channels, 10.1 % each. Other programs took 2 cores in
+  the mean and up to 8 this time; for run H that was not noted.
+* The flagged satellites (G18, G26, G28 L5, E09 and E14 E5a) were not used and released.
+
 ### One time mark is enough after a gap
 
 After a gap each satellite had to decode its own next time mark: B2a within

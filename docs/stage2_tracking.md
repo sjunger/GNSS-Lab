@@ -121,7 +121,8 @@ B2b and B3I (no pilot) lose up to 0.13 dB with the wider limit.
 
 Real L2C signals: in 100 s of the recording of 21 December (4 satellites) the tracking took 28 and 24 % less computing in two
 comparisons, with 47 and 48 positions instead of 47. A live run with L2C on 26 December held the strong satellites for ten minutes
-([stage 16](stage16_two_hackrfs.md)). The other bands have been checked with synthetic signals only.
+([stage 16](stage16_two_hackrfs.md)). L5, E5a and B2a followed live on the same day
+([stage 10](stage10_l5.md)). E5b, B2b, B3I and E6 have been checked with synthetic signals only.
 
 Replay of 120 s of a real recording (GPS and Galileo, 7 satellites found): computing 38 → 24 % of a core,
 the same 85 positions; they differ by 1.4 m in the mean, with a scatter of 12 m to the east. With

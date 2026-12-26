@@ -24,5 +24,8 @@ ergebnisse/
 !gnsslab/resources/*.png
 !docs/images/*.png
 
+# paths of received aircraft
+*.kml
+
 # output of live runs: contains the exact position of the antenna
 logs/

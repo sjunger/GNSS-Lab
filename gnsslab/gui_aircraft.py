@@ -107,6 +107,12 @@ class AircraftTab(QtWidgets.QWidget):
         self.capture = QtWidgets.QCheckBox("Capture")
         self.capture.setToolTip("Also save the samples next to the recording chosen at the top "
                                 "(aircraft_DATE_TIME.bin, 480 MB per minute). Not remembered.")
+        self.save = QtWidgets.QPushButton("Save paths …")
+        self.save.setToolTip("The paths of all aircraft of this run as a KML file, for Google Earth "
+                             "and similar programs")
+        self.save.setEnabled(False)
+        self.save.clicked.connect(self._save)
+        self.tracks = modes.Tracks()
         self.compare = QtWidgets.QCheckBox("Compare online")
         self.compare.setChecked(s.value("aircraft/compare", "false") in ("true", True))
         self.compare.setToolTip(
@@ -125,6 +131,7 @@ class AircraftTab(QtWidgets.QWidget):
                 top.addWidget(QtWidgets.QLabel(name))
             top.addWidget(w)
         top.addStretch(1)
+        top.addWidget(self.save)
         top.addWidget(self.button)
         lay.addLayout(top)
         self.text = QtWidgets.QLabel(HINT)
@@ -189,6 +196,8 @@ class AircraftTab(QtWidgets.QWidget):
             QtWidgets.QMessageBox.warning(self, "GNSS-Lab", str(e))
             return
         self.chosen = self.last = None
+        self.tracks = modes.Tracks()
+        self.save.setEnabled(False)
         self.worker = Worker(rx, self)
         self.worker.state.connect(self.show_state)
         self.worker.finished.connect(self._finished)
@@ -264,6 +273,20 @@ class AircraftTab(QtWidgets.QWidget):
         w = self.main.live_tab.worker
         return w is not None and w.rx.guard is not None and w.rx.own_aircraft is not None
 
+    def _save(self):
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save the paths", str(self.main.suggest(time.strftime("aircraft_%Y%m%d_%H%M%S.kml"))),
+            "KML (*.kml)")
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(self.tracks.kml())
+        except OSError as e:
+            QtWidgets.QMessageBox.warning(self, "GNSS-Lab", str(e))
+            return
+        self.main.log(f"Paths of {len(self.tracks)} aircraft saved: {path}")
+
     # ---- display
     def show_state(self, z: dict):
         if z.get("error"):
@@ -272,6 +295,9 @@ class AircraftTab(QtWidgets.QWidget):
         if "aircraft" not in z:
             return
         self.last = z
+        if self.worker is not None:
+            self.tracks.add(self.worker.rx.data)
+            self.save.setEnabled(len(self.tracks) > 0)
         acs = z["aircraft"]
         grey = g._color("grey")
         n = z["good"] + z["unreadable"]

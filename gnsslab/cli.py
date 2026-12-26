@@ -2695,6 +2695,10 @@ def cmd_aircraft(args):
         with open(args.json, "w", encoding="utf-8") as fh:
             _json.dump(rx.aircraft.readsb(rx.now, rx.clock), fh, indent=1)
         print(f"Saved: {args.json}")
+    if args.kml:
+        with open(args.kml, "w", encoding="utf-8") as fh:
+            fh.write(rx.tracks.kml())
+        print(f"Paths of {len(rx.tracks)} aircraft saved: {args.kml}")
     return 0
 
 
@@ -3339,6 +3343,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--antenna-power", action="store_true", help="3.3 V through the antenna cable, at "
                    "most 50 mA (default off)")
     p.add_argument("--capture", metavar="FILE", help="also save the samples")
+    p.add_argument("--kml", metavar="FILE", help="save the paths of the aircraft for Google Earth and "
+                                                 "similar programs")
     p.add_argument("--json", metavar="FILE", help="save the aircraft at the end (readsb format)")
     p.add_argument("--synth", metavar="FILE", help="write synthetic aircraft to a file instead")
     p.add_argument("--count", type=int, default=8, help="--synth: number of aircraft (default 8)")

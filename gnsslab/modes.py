@@ -593,6 +593,7 @@ class Receiver:
         from .adsb import Watch
         self.source, self.fs = source, source.fs
         self.demod, self.aircraft = Demodulator(source.fs), Aircrafts(ref)
+        self.tracks, self._track_due = Tracks(), 0.0
         self.end = 0
         self.busy = 0.0                                  # computing time [s]
         self.log: deque = deque(maxlen=500)              # the last messages
@@ -625,6 +626,9 @@ class Receiver:
                 self.aircraft.add(msg)
                 self.log.append(msg)
             self.end = start + iq.size
+            if self.now >= self._track_due:
+                self._track_due = self.now + 1.0
+                self.tracks.add(self.aircraft.readsb(self.now, self.clock))
         self.busy += time.thread_time() - t
         t0, n0 = self._count
         if self.now - t0 >= 5.0:
@@ -697,6 +701,66 @@ class Receiver:
         from .adsb import NACP_OK, NIC_OK
         return a.adsb and ((a.nic is not None and a.nic < NIC_OK) or
                            (a.nac_p is not None and a.nac_p < NACP_OK))
+
+
+class Tracks:
+    """The paths of all aircraft of a run, from the readsb format, for a file with places and
+    heights. Kept apart from Aircrafts, which forgets aircraft no longer heard."""
+    STEP_S, GAP_S, MAX_POINTS = 4.0, 60.0, 5000
+
+    def __init__(self):
+        self.all: Dict[str, dict] = {}
+
+    def add(self, data: Optional[dict]) -> None:
+        for a in (data or {}).get("aircraft", ()):
+            if "lat" not in a or "gpsOkBefore" in a:
+                continue
+            t = data["now"] - a["seen_pos"]
+            z = self.all.setdefault(a["hex"], {"flight": "", "points": []})
+            z["flight"] = a.get("flight") or z["flight"]
+            p = z["points"]
+            if (p and t - p[-1][0] < self.STEP_S) or len(p) >= self.MAX_POINTS:
+                continue
+            alt = a.get("alt_baro", a.get("alt_geom"))
+            p.append((t, a["lat"], a["lon"], 0.0 if alt == "ground" else None if alt is None
+                      else alt * FT))
+
+    def __len__(self) -> int:
+        return sum(len(z["points"]) > 1 for z in self.all.values())
+
+    def kml(self) -> str:
+        """For Google Earth and similar programs; a path is split where nothing was heard for
+        GAP_S. Height: barometric (standard pressure), shown as height above sea level."""
+        from xml.sax.saxutils import escape
+        utc = lambda t: time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(t))      # noqa: E731
+        out = ['<?xml version="1.0" encoding="UTF-8"?>',
+               '<kml xmlns="http://www.opengis.net/kml/2.2"><Document>',
+               "<name>Aircraft received with GNSS-Lab</name>"]
+        for address, z in sorted(self.all.items()):
+            p = z["points"]
+            if len(p) < 2:
+                continue
+            parts = [[p[0]]]
+            for q in p[1:]:
+                if q[0] - parts[-1][-1][0] > self.GAP_S:
+                    parts.append([])
+                parts[-1].append(q)
+            colour = "ff%02x%02x%02x" % tuple(80 + int(address[i:i + 2], 16) * 175 // 255
+                                              for i in (4, 2, 0))
+            out.append(f"<Placemark><name>{escape(z['flight'] or address)}</name><description>"
+                       f"{address}, {utc(p[0][0])} to {utc(p[-1][0])}</description><Style><LineStyle>"
+                       f"<color>{colour}</color><width>2</width></LineStyle></Style><MultiGeometry>")
+            for q in parts:
+                if len(q) > 1:
+                    h = next((x[3] for x in q if x[3] is not None), 0.0)
+                    c = []
+                    for _, lat, lon, alt in q:
+                        h = h if alt is None else alt
+                        c.append(f"{lon:.5f},{lat:.5f},{h:.0f}")
+                    out.append("<LineString><altitudeMode>absolute</altitudeMode><coordinates>"
+                               + " ".join(c) + "</coordinates></LineString>")
+            out.append("</MultiGeometry></Placemark>")
+        return "\n".join(out + ["</Document></kml>", ""])
 
 
 def _moved(a: dict, seconds: float) -> Tuple[float, float]:

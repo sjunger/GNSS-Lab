@@ -768,3 +768,35 @@ def test_summary_names_every_check():
     d = next(c for c in g.state()["checks"] if c["key"] == "band_pair")
     assert d["evaluated"] == 3 and d["first_t"] == 5.0
     json.dumps(g.state(), default=float)
+
+
+def test_antenna_removed_is_no_jammer():
+    """C/N0 falls together with the level: a jammer adds power, so the signal path is named and it
+    stays "suspicious"; lines of the receiver itself, now above the noise, are not new."""
+    fs, n = 2e6, 4096 * 32
+    values = {3: 44.0, 8: 41.0, 14: 43.0, 22: 39.0, 27: 42.0}
+    rng = np.random.default_rng(4)
+    own = 0.05 * np.exp(2j * np.pi * 300e3 * np.arange(n) / fs)          # of the receiver
+
+    def run(sigma, line=0.0):
+        g = gd.Guard(fs)
+        for t in range(55):
+            on = t >= 45
+            x = _noise(rng, n, sigma if on else 10.0) + own.astype(np.complex64)
+            if on and line:
+                x = x + (line * np.exp(2j * np.pi * 100e3 * np.arange(n) / fs)).astype(np.complex64)
+            g.spectrum(float(t), x)
+            g.channels(float(t), {p: c - (12.0 if on else 0.0) for p, c in values.items()})
+        for prn in (3, 8, 14):
+            g.loss(55.0, prn)
+        return g
+    g = run(1.0)                                         # -20 dB
+    assert g.p["cn0_drop"].max_level == 1 and "antenna, cable" in g.p["cn0_drop"].text
+    assert g.p["losses"].level == 1 and "antenna, cable" in g.p["losses"].text
+    assert g.p["spectrum"].max_level == 0 and g.p["level"].max_level == 0
+    z = g.traffic_light()
+    assert z["level"] == 1 and z["text"].startswith("Signal weaker") and "amming" not in z["text"]
+    g = run(10.0)                                        # level unchanged: as before
+    assert g.p["cn0_drop"].level == 2 and "amming" in g.traffic_light()["text"]
+    g = run(1.0, line=8.0)                               # less noise, but a strong new line
+    assert g.p["spectrum"].level == 2 and g.traffic_light()["level"] == 2

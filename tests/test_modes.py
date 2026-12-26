@@ -389,3 +389,33 @@ def test_comparison_with_the_online_network():
     assert (c["heard"], c["n"]) == (4, 6) and len(c["offsets_km"]) == 4 and max(c["offsets_km"]) < 0.15
     for m, f in zip(c["missing"], flights[4:]):
         assert m["flight"] == f.flight and ms.distance_km(m["lat"], m["lon"], *f.at(20.0)[:2]) < 0.15
+
+
+def test_paths_as_kml(tmp_path, capsys):
+    from xml.etree import ElementTree
+    from gnsslab import cli
+    path, out = str(tmp_path / "a.bin"), tmp_path / "a.kml"
+    assert not cli.main(["aircraft", "--synth", path, "--duration", "12", "--place", "50,10", "--count", "5"])
+    assert not cli.main(["aircraft", path, "--speed", "0", "--place", "50,10", "--kml", str(out)])
+    assert "Paths of 5 aircraft saved" in capsys.readouterr().out
+    ns = "{http://www.opengis.net/kml/2.2}"
+    lines = list(ElementTree.parse(out).iter(ns + "LineString"))
+    flights = ms.example_flights(50.0, 10.0, n=5)
+    assert len(lines) == 5
+    for e, f in zip(lines, flights):
+        p = [[float(v) for v in x.split(",")] for x in e.find(ns + "coordinates").text.split()]
+        assert len(p) >= 2
+        for lon, lat, h in p:
+            assert min(ms.distance_km(lat, lon, *f.at(t)[:2]) for t in np.arange(0, 12.1, 0.2)) < 0.1
+            assert abs(h - f.at(6.0)[2] * ms.FT) < 60
+
+
+def test_paths_split_where_nothing_was_heard():
+    k = ms.Tracks()
+    for t in (0, 1, 5, 10, 200, 205):
+        k.add({"now": 1.8e9 + t, "aircraft": [{"hex": "abcdef", "flight": "A<B", "lat": 50 + t / 1000,
+                                               "lon": 10.0, "alt_baro": 1000, "seen_pos": 0.0},
+                                              {"hex": "000001", "seen": 1.0}]})
+    s = k.kml()
+    assert len(k) == 1 and len(k.all["abcdef"]["points"]) == 5        # one every 4 s at most
+    assert s.count("<LineString>") == 2 and "A&lt;B" in s and "305" in s

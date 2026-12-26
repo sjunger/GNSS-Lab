@@ -57,6 +57,11 @@ gnsslab aircraft --synth FILE --duration 30       # synthetic aircraft as a file
   moved along the course to the same time. Only a place rounded to 0.5° is sent. Data ©
   adsb.lol contributors, ODbL 1.0. Checked with invented answers only so far.
 
+* **Save paths** (tab 7, or `--kml FILE`): the paths of all aircraft of the run as a KML file for
+  Google Earth and similar programs, a point every 4 s, split where nothing was heard for a minute.
+  Heights are barometric (standard pressure) and shown as heights above sea level. The file lets
+  one guess where the receiver stands; `*.kml` is kept out of the repository.
+
 ## Signal (`modes.py`)
 
 Mode S: pulses at 1090 MHz, 1 Mbit/s. A preamble of four pulses of 0.5 µs, then 56

@@ -132,6 +132,7 @@ class GuardParams:
     level_db: Sequence[float] = (3.0, 6.0)        # rise: suspicious, alarm
     line_db: Sequence[float] = (10.0, 20.0)       # new line above the reference
     line_absolute_db: float = 25.0                # line above the median (even without reference)
+    level_fall_db: float = 3.0                    # fall: less signal arrives, no jammer adds any
     cn0_drop_db: Sequence[float] = (4.0, 8.0)
     losses: int = 3                 # this many losses …
     losses_s: float = 15.0          # … within this time
@@ -302,6 +303,7 @@ class Guard:
         self._psd_startup: List[np.ndarray] = []
         self._level_startup: List[float] = []
         self.psd_ref: Optional[np.ndarray] = None
+        self.fall_db = 0.0                               # level below the reference [dB]
         self.level_ref: Optional[float] = None
         self.psd: Optional[np.ndarray] = None
         self.freq = np.fft.fftshift(np.fft.fftfreq(self.par.fft, 1 / fs))
@@ -744,9 +746,15 @@ class Guard:
             g = np.convolve(v, np.ones(3) / 3, mode="same")     # smooth over 3 bins
             k_new = int(np.argmax(g))
             line_new = 10 * math.log10(g[k_new] / np.median(v))
+            if self.level_ref is not None and level - self.level_ref <= -self.par.level_fall_db:
+                # the noise fell (antenna or its supply gone): lines of the receiver itself now
+                # stand out; new is only what is stronger than before
+                line_new = min(line_new, max(0.0, 10 * math.log10(g[k_new])))
+                line_abs = min(line_abs, line_new)
         self.history["t"].append(t)
         self.history["level"].append(level)
         self.history["line"].append(line_new)
+        self.fall_db = 0.0 if self.level_ref is None else max(0.0, self.level_ref - level)
         # level
         if self.level_ref is not None:
             d = level - self.level_ref
@@ -764,6 +772,12 @@ class Guard:
             text = f"strong line at {self.freq[k_abs] / 1e3:+.1f} kHz, {line_abs:.0f} dB"
         if self.psd_ref is not None or st:
             self._set(t, "spectrum", st, text)
+
+    @property
+    def _fallen(self) -> str:
+        """Text if the level fell clearly, else empty."""
+        return (f"level fell by {self.fall_db:.0f} dB – antenna, cable or supply of the "
+                "preamplifier?") if self.fall_db >= self.par.level_fall_db else ""
 
     # ---- C/N0 and losses ---------------------------------------------------
     def channels(self, t: float, cn0: Dict[int, float]) -> None:
@@ -798,7 +812,10 @@ class Guard:
         elif len(drop) >= 3:
             d = float(np.median(drop))
             st = _level(d, self.par.cn0_drop_db)
-            if st and self.p["level"].level:
+            if st and self._fallen:
+                # a jammer adds power: with less of it the signal path is the likely cause
+                st, text = 1, f"C/N0 dropped by {d:.1f} dB on average, {self._fallen}"
+            elif st and self.p["level"].level:
                 text = f"C/N0 dropped by {d:.1f} dB on average, level rose – jammer"
             elif st and self.space is not None and self.space.flare:
                 text = f"C/N0 dropped by {d:.1f} dB on average ({len(drop)} satellites), " \
@@ -839,7 +856,7 @@ class Guard:
         n = sum(1 for x, _ in self._losses if t - x <= self.par.losses_s)
         if n >= self.par.losses:
             space = self._space_cause()
-            cause = "level rose – jammer" if self.p["level"].level else \
+            cause = self._fallen if self._fallen else "level rose – jammer" if self.p["level"].level else \
                 (f"level unchanged – {space} or shadowing" if space else
                  "level unchanged – more likely shadowing")
             self._set(t, "losses", 1, f"{n} satellites lost within {self.par.losses_s:.0f} s "
@@ -1063,7 +1080,11 @@ class Guard:
             text = "normal"
         else:
             parts = []
-            if jam:
+            if jam == 1 and self._fallen and not any(
+                    p.level for k, p in self.p.items() if p.kind == JAMMING
+                    and k not in ("cn0_drop", "losses")):
+                parts.append("signal weaker (antenna, cable or supply?)")
+            elif jam:
                 parts.append("jamming")
             if spoof:
                 parts.append("spoofing")

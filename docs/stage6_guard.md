@@ -134,6 +134,16 @@ pattern only become suspicious after a detected jamming has started, they
 count as a **consequence of the jamming** and not as spoofing. The traffic
 light then shows “Jamming … – measurements corrupted by it”.
 
+### Less signal is no jammer
+
+A jammer adds power. If the C/N0 of all satellites drops while the level falls by 3 dB or more
+(`level_fall_db`), the signal path is the likely cause: antenna or cable disconnected, supply of the
+preamplifier gone. The checks “Common C/N0” and “Satellite losses” then name it and stay at
+“suspicious”, and the light shows “Signal weaker (antenna, cable or supply?)” instead of a jamming
+alarm. Lines of the receiver itself that now stand out of the lower noise do not count as new; a line
+stronger than before still does. Checked with synthetic signals only, not yet with a real antenna
+unplugged.
+
 ### Data gaps are a note, not a finding
 
 The HackRF occasionally loses a few milliseconds of samples on the USB link

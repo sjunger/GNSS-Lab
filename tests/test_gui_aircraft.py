@@ -162,3 +162,51 @@ def test_both_tabs_at_once(window, tmp_path, monkeypatch):
     assert len(cap) == 1 and cap[0].stat().st_size > 8e6 * 5 and not t.capture.isChecked()
     with open(air, "rb") as a, open(cap[0], "rb") as b:
         assert a.read(10 ** 6) == b.read(10 ** 6)
+
+
+def test_online_comparison(window, monkeypatch):
+    """Switched on, it asks with the rounded place only; the missing aircraft are shown."""
+    from types import SimpleNamespace
+    from gnsslab import adsb
+    app, w = window
+    t = w.aircraft_tab
+    asked = []
+
+    def fetch(lat, lon, radius_nm=adsb.DEFAULT_RADIUS_NM, source="adsb.lol", timeout=20.0,
+              step=adsb.ROUND_DEG):
+        asked.append(adsb.query_url(lat, lon, radius_nm, source, step))
+        return adsb.example_answer(time.time(), 50.0, 10.0, n=12)
+    monkeypatch.setattr(adsb, "fetch", fetch)
+    assert not t.compare.isChecked()                     # off unless wanted
+    a = modes.Aircrafts((50.12, 10.17))
+    t.worker, t.live, t.ref = SimpleNamespace(rx=SimpleNamespace(
+        serial="1", data=a.readsb(0.0))), True, None
+    t.compare.setChecked(True)
+    assert t.online is None                              # without a place nothing is asked
+    t.compare.setChecked(False)
+    t.ref = (50.12, 10.17)
+    t.compare.setChecked(True)
+    assert _until(app, lambda: t.online.data is not None, 5.0)
+    assert "/50/10/" in asked[0] and len(asked) == 1
+    c, text = t._compared()
+    assert c["heard"] == 0 and c["n"] == len(c["missing"]) > 5 and "0 of" in text and "ODbL" in text
+    thread = t.online
+    t.worker = None
+    t._compare()                                         # reception ended: no more queries
+    thread.join(5.0)
+    assert t.online is None and not thread.is_alive()
+
+
+def test_ring_labels_of_a_small_radar(window):
+    app, w = window
+    hp = gui._radar_plot("x")
+    hp.show()
+    for size, n in ((600, 4), (150, None), (60, 1)):
+        hp.resize(size, size)
+        app.processEvents()
+        gui._radar(hp, np.array([[3.0, 4.0, 0.0]]), np.zeros(1))
+        shown = [lab for lab in hp.ring_labels if lab.isVisible()]
+        assert hp.ring_labels[-1] in shown and (n is None or len(shown) == n)
+    hp.resize(600, 600)                                  # larger again: all of them
+    app.processEvents()
+    assert all(lab.isVisible() for lab in hp.ring_labels)

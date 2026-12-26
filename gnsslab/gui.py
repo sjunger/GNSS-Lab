@@ -650,6 +650,7 @@ def _radar_plot(title: str):
     hp.setBackground("k")
     hp.setMouseEnabled(False, False)
     hp.hideButtons()
+    hp.getViewBox().sigResized.connect(lambda *_: _ring_labels(hp))
     return hp
 
 
@@ -679,12 +680,14 @@ def _radar(hp, enu=None, ages=None, tau: float = 4.0, note: str = "", sigmas=Non
     im.setRect(QtCore.QRectF(-rad, -rad, 2 * rad, 2 * rad))
     hp.addItem(im)
     w = np.linspace(0, 2 * np.pi, 181)
+    labels = []
     for k, r in enumerate((rad / 4, rad / 2, 3 * rad / 4, rad)):
         hp.plot(r * np.sin(w), r * np.cos(w),
                 pen=pg.mkPen("#ddd" if k == 3 else "#666", width=2 if k == 3 else 1))
         lab = pg.TextItem(f"{r:g} m", color="#999", anchor=(0, 1))
         lab.setPos(0.02 * rad, r)
         hp.addItem(lab)
+        labels.append(lab)
     for a in range(0, 360, 45):
         s, c = np.sin(np.radians(a)), np.cos(np.radians(a))
         hp.plot([0, rad * s], [0, rad * c], pen=pg.mkPen("#777"))
@@ -695,11 +698,25 @@ def _radar(hp, enu=None, ages=None, tau: float = 4.0, note: str = "", sigmas=Non
             symbolBrush="#e01b1b", symbolPen=None)
     hp.setRange(xRange=(-1.18 * rad, 1.18 * rad), yRange=(-1.18 * rad, 1.18 * rad),
                 padding=0)
+    hp.ring_labels = labels
+    _ring_labels(hp)
     if sigmas is not None and len(sigmas):               # estimated ±1 σ of the newest fix
         s = float(sigmas[-1])
         hp.plot(enu[-1, 0] + s * np.sin(w), enu[-1, 1] + s * np.cos(w),
                 pen=pg.mkPen("#e01b1b", width=1, style=QtCore.Qt.DashLine))
     return radar.summary(enu, sigmas)
+
+
+def _ring_labels(hp) -> None:
+    """In a small plot only every second ring gets its label, or only the outermost."""
+    labels = getattr(hp, "ring_labels", None)
+    if not labels:
+        return
+    step = min(hp.getViewBox().width(), hp.getViewBox().height()) / 2 / 1.18 / 4     # pixels
+    need = labels[0].boundingRect().height()
+    every = 1 if step >= need else 2 if 2 * step >= need else 4
+    for k, lab in enumerate(labels, 1):
+        lab.setVisible(k % every == 0)
 
 
 def _radar_text(z) -> str:

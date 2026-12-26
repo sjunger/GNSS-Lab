@@ -166,3 +166,27 @@ def test_carrier_from_two_tables():
         k = np.arange(n)
         assert np.allclose(carrier(0.3, -1234.5 / FS, n),
                            np.exp(-2j * np.pi * (0.3 - 1234.5 / FS * k)), atol=2e-6)
+
+
+@pytest.mark.parametrize("system,fs", [("gps", 4e6), ("galileo", 4e6), ("l5", 10e6)])
+def test_missing_samples_without_a_warning(tmp_path, system, fs):
+    """Samples missing in a live run are zeros: no division 0/0, and no signal is reported."""
+    import warnings
+    from gnsslab.signalgen import carrier_of, chip_rate_of
+    from gnsslab.tracking import ChannelStart, TrackParams, track_channel
+    path = str(tmp_path / "x.bin")
+    sz = Scenario(fs=fs, ppm=0., fc=carrier_of(system, 20), seed=5, sats=[SatSignal(
+        prn=20, system=system, doppler=1500., code_phase=300., cn0=46.)])
+    generate_file(path, sz, 3.0, meta=False)
+    x = np.memmap(path, dtype=np.int8, mode="r+")
+    x[int(2 * fs * 1.5):int(2 * fs * 2.2)] = 0
+    x.flush()
+    start = ChannelStart(prn=20, doppler=1503., code_start_sample=300.1 * fs / chip_rate_of(system),
+                         system=system)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        t = track_channel(path, start, TrackParams(fs=fs))
+    # the C/N0 decides in the gap; the lock value may hold rounding residues of the sums there
+    m = (t.t > 1.75) & (t.t < 1.9)
+    assert m.any() and not (np.nan_to_num(t.data["cn0"][m]) > 20).any()
+    assert np.nanmedian(t.data["lock"][(t.t > 1.0) & (t.t < 1.4)]) > 0.8

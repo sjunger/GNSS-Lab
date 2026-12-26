@@ -699,6 +699,43 @@ class Receiver:
                            (a.nac_p is not None and a.nac_p < NACP_OK))
 
 
+def _moved(a: dict, seconds: float) -> Tuple[float, float]:
+    """Position of an aircraft (readsb record) after some seconds on its course."""
+    d = (a.get("gs") or 0.0) * KT * seconds / 6_371_000.0
+    w = math.radians(a.get("track") or 0.0)
+    return (a["lat"] + math.degrees(d * math.cos(w)),
+            a["lon"] + math.degrees(d * math.sin(w) / math.cos(math.radians(a["lat"]))))
+
+
+def compare(own: dict, online: dict, ref: Tuple[float, float], now: float) -> dict:
+    """The aircraft received here against those an online network knows (both readsb format; now:
+    computer time). Counted are only aircraft above our horizon: from 10 m above ground, by their
+    height. Returns heard and all of them, those missing here and the offsets of the positions."""
+    t_own, t_net = own["now"], online["now"] / 1000.0 if online["now"] > 1e11 else online["now"]
+    here = {a["hex"]: a for a in own.get("aircraft", []) if "lat" in a}
+    heard, missing, offsets = 0, [], []
+    for a in online.get("ac", online.get("aircraft")) or []:
+        alt = a.get("alt_geom", a.get("alt_baro"))
+        if a.get("type") != "adsb_icao" or a.get("lat") is None or a.get("lon") is None \
+                or not isinstance(alt, (int, float)) or a.get("seen_pos", 99) > 30:
+            continue
+        t = t_net - a["seen_pos"]
+        lat, lon = _moved(a, now - t)
+        d = distance_km(lat, lon, *ref)
+        if d > 4.12 * (math.sqrt(max(alt * FT, 0.0)) + math.sqrt(10.0)):
+            continue
+        k = here.get(str(a["hex"]).lower())
+        if k is None:
+            missing.append({"hex": a["hex"], "flight": str(a.get("flight", "")).strip(), "lat": lat,
+                            "lon": lon, "track": a.get("track"), "alt_ft": alt, "distance": d})
+            continue
+        heard += 1
+        t_k = t_own - k["seen_pos"]
+        if abs(t_k - t) < 60.0:
+            offsets.append(distance_km(*_moved(a, t_k - t), k["lat"], k["lon"]))
+    return {"heard": heard, "n": heard + len(missing), "missing": missing, "offsets_km": offsets}
+
+
 # ---------------------------------------------------------------------------
 # In a process of its own
 # ---------------------------------------------------------------------------

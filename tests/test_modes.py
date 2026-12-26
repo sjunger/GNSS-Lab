@@ -368,3 +368,24 @@ def test_unreadable_messages_are_counted(overlap):
         assert d.good >= 20 and d.unreadable >= 5 and n <= d.good + d.unreadable <= n + 20
     else:
         assert (d.good, d.unreadable) == (n, 0)
+
+
+def test_comparison_with_the_online_network():
+    ref = (50.0, 10.0)
+    flights = ms.example_flights(*ref, n=6)
+    a, t0 = ms.Aircrafts(ref), 1.8e9
+    for t, f, bits in ms.schedule(flights[:4], 20.0):
+        a.add(ms.Message(t, bits, 17, f.icao))
+
+    def net(f, t, age, **kw):                            # as the network saw it `age` s before t
+        lat, lon, alt = f.at(t - age)
+        return {"hex": f"{f.icao:06x}", "type": "adsb_icao", "flight": f.flight, "lat": lat, "lon": lon,
+                "alt_geom": alt, "gs": f.gs_kt, "track": f.track, "seen_pos": age, **kw}
+    online = {"now": (t0 + 12.0) * 1000, "ac": [net(f, 12.0, 3.0) for f in flights] + [
+        net(flights[0], 12.0, 3.0, hex="aaaaaa", type="mlat"),              # not its own position
+        net(flights[0], 12.0, 3.0, hex="bbbbbb", lat=54.0, alt_geom=3000),  # below the horizon
+        net(flights[0], 12.0, 50.0, hex="cccccc")]}                         # old
+    c = ms.compare(a.readsb(20.0, t0 + 20.0), online, ref, t0 + 20.0)
+    assert (c["heard"], c["n"]) == (4, 6) and len(c["offsets_km"]) == 4 and max(c["offsets_km"]) < 0.15
+    for m, f in zip(c["missing"], flights[4:]):
+        assert m["flight"] == f.flight and ms.distance_km(m["lat"], m["lon"], *f.at(20.0)[:2]) < 0.15

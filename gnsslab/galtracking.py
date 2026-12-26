@@ -292,7 +292,8 @@ class GalileoTracker(ChannelTracker):
                 seg_i = out["ip"][i + 1 - lw:i + 1].reshape(-1, coh).sum(axis=1)
                 seg_q = out["qp"][i + 1 - lw:i + 1].reshape(-1, coh).sum(axis=1)
                 a, b = np.abs(seg_i).sum(), np.abs(seg_q).sum()
-                out["lock"][i + 1 - lw:i + 1] = (a * a - b * b) / (a * a + b * b)
+                q = a * a + b * b                      # 0 while samples are missing: no value
+                out["lock"][i + 1 - lw:i + 1] = (a * a - b * b) / q if q else np.nan
             cw = max(25, par.cn0_window_ms // 2)          # 100 periods = 400 ms at 200 ms
             if (k + 1) % cw == 0 and i + 1 >= cw:
                 seg = out["ip"][i + 1 - cw:i + 1] + 1j * out["qp"][i + 1 - cw:i + 1]

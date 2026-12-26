@@ -17,7 +17,7 @@ import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import gui as g
-from . import hackrf, live, modes, radar
+from . import adsb, hackrf, live, modes, radar
 
 COLUMNS = ("Aircraft", "Address", "Height", "Speed", "Course", "Climb", "Distance", "Direction",
            "Squawk", "NIC/NACp", "Level", "Messages", "Last")
@@ -37,6 +37,28 @@ class Worker(QtCore.QThread):
             self.rx.run(self.stop, self.state.emit)
         except Exception as e:                       # pragma: no cover - display
             self.state.emit({"finished": True, "error": f"{type(e).__name__}: {e}"})
+
+
+class Online(threading.Thread):
+    """Asks the online network once a minute while the comparison is switched on."""
+    PERIOD_S = 60.0
+
+    def __init__(self, ref):
+        super().__init__(daemon=True)
+        self.ref, self.stop = ref, threading.Event()
+        self.data, self.error = None, ""
+
+    def run(self):
+        wait = 0.0
+        while not self.stop.wait(wait):
+            wait = self.PERIOD_S
+            try:
+                self.data, self.error = adsb.fetch(*self.ref), ""      # rounds the place to 0.5°
+            except adsb.FetchError as e:
+                self.error = str(e)
+                wait = max(wait, e.retry_after or 0.0)
+            except Exception as e:                       # noqa: BLE001 - keep running
+                self.error = f"{type(e).__name__}: {e}"
 
 
 def altitude_color(alt_ft, dark: bool = False) -> QtGui.QColor:
@@ -85,10 +107,20 @@ class AircraftTab(QtWidgets.QWidget):
         self.capture = QtWidgets.QCheckBox("Capture")
         self.capture.setToolTip("Also save the samples next to the recording chosen at the top "
                                 "(aircraft_DATE_TIME.bin, 480 MB per minute). Not remembered.")
+        self.compare = QtWidgets.QCheckBox("Compare online")
+        self.compare.setChecked(s.value("aircraft/compare", "false") in ("true", True))
+        self.compare.setToolTip(
+            "Also shows the aircraft that the network adsb.lol knows but that are not received here "
+            "(hollow), and how far our positions are from theirs. Live only, needs the place of "
+            "the receiver and internet: once a minute a point rounded to 0.5° (about 55 km) is sent, "
+            "nothing else. " + adsb.SOURCES["adsb.lol"]["credit"] + ".")
+        self.compare.toggled.connect(self._compare)
+        self.online = None
+        self.ref = None
         self.button = QtWidgets.QPushButton("Start")
         self.button.clicked.connect(self.button_pressed)
         for name, w in (("Source", self.source), ("HackRF", self.serial), ("LNA", self.lna),
-                        ("VGA", self.vga), ("", self.power), ("", self.capture), ("Place", self.place)):
+                        ("VGA", self.vga), ("", self.power), ("", self.capture), ("", self.compare), ("Place", self.place)):
             if name:
                 top.addWidget(QtWidgets.QLabel(name))
             top.addWidget(w)
@@ -150,7 +182,8 @@ class AircraftTab(QtWidgets.QWidget):
                 fs = m.file_fs(e["file"]) or e["fs"]
                 source = live.FileSource(e["file"], fs, e["format"], speed=1.0)
                 m.log(f"Aircraft from a recording: {os.path.basename(e['file'])} ({fs / 1e6:g} MS/s)")
-            rx = modes.Reception(source, ref[:2] if ref else None)
+            self.ref = ref[:2] if ref else None
+            rx = modes.Reception(source, self.ref)
             self.live = self.source.currentIndex() == 0
         except (ValueError, FileNotFoundError) as e:
             QtWidgets.QMessageBox.warning(self, "GNSS-Lab", str(e))
@@ -159,10 +192,39 @@ class AircraftTab(QtWidgets.QWidget):
         self.worker = Worker(rx, self)
         self.worker.state.connect(self.show_state)
         self.worker.finished.connect(self._finished)
+        self._compare()
         self.button.setText("Stop")
         self.text.setText("Running – waiting for aircraft …")
         self._controls()
         self.worker.start()
+
+    def _compare(self, *_):
+        """Starts or ends the online queries."""
+        on = self.compare.isChecked()
+        self.main.settings.setValue("aircraft/compare", on)
+        if on and self.worker is not None and self.live and self.ref is None:
+            self.main.log("Compare online: needs the place of the receiver (field “Place” or tab 5)")
+        on = on and self.worker is not None and self.live and self.ref is not None
+        if on and self.online is None:
+            self.online = Online(self.ref)
+            self.online.start()
+        elif not on and self.online is not None:
+            self.online.stop.set()
+            self.online = None
+
+    def _compared(self):
+        """(comparison or None, line of text) for the newest data."""
+        if self.online is None:
+            return None, ""
+        own = self.own_data()
+        if self.online.data is None or own is None:
+            return None, "<br>Online: " + (self.online.error or "waiting for the answer …")
+        c = modes.compare(own, self.online.data, self.ref, time.time())
+        text = f"<br>Online: {c['heard']} of {c['n']} aircraft above the horizon are received here"
+        if c["offsets_km"]:
+            text += f", positions differ by {np.median(c['offsets_km']):.1f} km (median)"
+        return c, text + (f" · {self.online.error}" if self.online.error else "") + \
+            f" <span style='color:{g._color('grey')}'>({adsb.SOURCES['adsb.lol']['credit']})</span>"
 
     def _serial(self):
         text, found = self.serial.text().strip(), hackrf.serials()
@@ -193,6 +255,7 @@ class AircraftTab(QtWidgets.QWidget):
 
     def _finished(self):
         self.worker = None
+        self._compare()
         self.capture.setChecked(False)
         self.button.setText("Start")
         self._controls()
@@ -212,6 +275,7 @@ class AircraftTab(QtWidgets.QWidget):
         acs = z["aircraft"]
         grey = g._color("grey")
         n = z["good"] + z["unreadable"]
+        z["compared"], online = self._compared()
         level = f"level {z['noise']:.0f} dBFS"
         if z["clipped"] > 0.001:
             level += (f", <span style='color:{g._color('red')}'>{100 * z['clipped']:.1f} % at full scale – "
@@ -222,7 +286,7 @@ class AircraftTab(QtWidgets.QWidget):
                 f"{sum('en' in a for a in acs)} with position</span> &nbsp; {z['rate']:.0f} messages/s"
                 + (f", farthest {z['range_km']:.0f} km" if z["range_km"] else "")
                 + (f"<br>GNSS of the aircraft: {z['gnss']}"
-                   + (" – handed to the guard" if self.live and self._guard_runs() else "") if z["gnss"] else "")
+                   + (" – handed to the guard" if self.live and self._guard_runs() else "") if z["gnss"] else "") + online
                 + f"<br><span style='color:{grey}'>{'finished after' if z['finished'] else 'running'} "
                 f"{z['t']:.0f} s · {z['messages']} messages"
                 + (f" ({100 * z['unreadable'] / n:.0f} % of the clear ones unreadable)" if n >= 50 else "")
@@ -285,6 +349,10 @@ class AircraftTab(QtWidgets.QWidget):
             p.plot([0], [0], pen=None, symbol="+", symbolSize=14, symbolPen=pg.mkPen(grey, width=2))
         p.setTitle("Colour: height, orange low to violet high" + (
             " · blue line: reach so far" if z["own_place"] else " – place of the receiver unknown, centre: first aircraft"), size="10pt")
+        for a in (z.get("compared") or {}).get("missing", ()):        # known online only
+            e, n = adsb.east_north_km(a["lat"], a["lon"], *self.ref)
+            p.plot([e], [n], pen=None, symbol=arrow(a["track"]), symbolSize=13, symbolBrush=None,
+                   symbolPen=pg.mkPen(grey, width=1))
         for a in z["aircraft"]:
             if "en" not in a:
                 continue

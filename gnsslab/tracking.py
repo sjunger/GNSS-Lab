@@ -848,7 +848,8 @@ class ChannelTracker:
                     b = np.array([c for c, _ in q_blocks[-(lw // cq):]])
                     a, b = float(b.real.sum()), float(np.abs(b.imag).sum())
                     if a * a + b * b > 0.0:         # zeros: signal dropped behind real time
-                        out["lock"][i + 1 - lw:i + 1] = (a * abs(a) - b * b) / (a * a + b * b)
+                        q = a * a + b * b
+                        out["lock"][i + 1 - lw:i + 1] = (a * abs(a) - b * b) / q if q else np.nan
             elif (k + 1) % lw == 0 and mode == MODE_PLL and i + 1 >= lw \
                     and out["mode"][i + 1 - lw] == MODE_PLL:
                 kk = coh if (coh > 1) else 1
@@ -856,7 +857,8 @@ class ChannelTracker:
                 seg_q = out["qp"][i + 1 - lw:i + 1].reshape(-1, kk).sum(axis=1)
                 a = np.abs(seg_i).sum()
                 b = np.abs(seg_q).sum()
-                out["lock"][i + 1 - lw:i + 1] = (a * a - b * b) / (a * a + b * b)
+                q = a * a + b * b                      # 0 while samples are missing: no value
+                out["lock"][i + 1 - lw:i + 1] = (a * a - b * b) / q if q else np.nan
             cw = par.cn0_window_ms
             if (k + 1) % cw == 0 and i + 1 >= cw:
                 seg = out["ip"][i + 1 - cw:i + 1] + 1j * out["qp"][i + 1 - cw:i + 1]

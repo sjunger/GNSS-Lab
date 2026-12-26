@@ -50,6 +50,13 @@ gnsslab aircraft --synth FILE --duration 30       # synthetic aircraft as a file
   above its surroundings) that could not be read. Mostly these are two at the same time. Messages
   whose first five bits are damaged too are not recognised as ADS-B and are missing in this count.
 
+* **Compare online** (tab 7, off by default, live only): asks adsb.lol once a minute and shows the
+  aircraft known there but not received here as hollow arrows. The status line gives how many of
+  those above the horizon are received (horizon from the height of the aircraft, own antenna taken
+  as 10 m above ground, no terrain) and the median offset of the positions; both positions are
+  moved along the course to the same time. Only a place rounded to 0.5° is sent. Data ©
+  adsb.lol contributors, ODbL 1.0. Checked with invented answers only so far.
+
 ## Signal (`modes.py`)
 
 Mode S: pulses at 1090 MHz, 1 Mbit/s. A preamble of four pulses of 0.5 µs, then 56

@@ -83,9 +83,12 @@ Making the replicas took most of the computing of a channel: code (early, prompt
 
 * **Code:** the code phase moves by about 1/1000 chip per period. The replicas are kept until
   they are 1/128 chip off (2.3 m for GPS), at most 16 periods. The offset is known and is added to the
-  output of the code discriminator. Used for signals with one component (GPS L1, B1I, B2b, B3I,
-  GLONASS, SBAS) and for Galileo E1 and BeiDou B1C; the bands with a pilot of their own (L5, E5a, B2a, E5b, E6, L2C)
-  still make the code replicas anew.
+  output of the code discriminator. Used for all signals.
+* **Fast codes** (5.115 and 10.23 Mchip/s: L5, E5a, B2a, E5b, B2b, B3I, E6) move up to ten times as
+  many chips per period. Their replicas are kept until they are 1/32 chip off (0.9 m, E6 1.8 m). With 1/128 chip
+  those of 10.23 Mchip/s would serve only once at 3 kHz Doppler. Data and pilot component share the same sample positions.
+* **L2C** has another piece of the code in every period. Only the assignment of the samples to the
+  chips is used again.
 * **Carrier:** the product of a coarse and a fine table instead of a look-up for every sample; all bands.
 
 Synthetic signals at 4 MS/s, the last 9 of 14 s, old and new version on the same file; the
@@ -105,6 +108,18 @@ error is that of the code phase (standard deviation):
 The mean code phase differs by at most 0.1 m, the signal strength by at most 0.09 dB. B1C gains
 little at high Doppler: within its period of 10 ms the code moves too far for a second use.
 
+The bands with a pilot, the last 8 of 12 s, at 300, 1500 and −3000 Hz (44, 40 and 35 dB-Hz):
+
+| Signal | Computing (share of a core) | Signal lost | Error at 40 dB-Hz |
+|---|---|---|---|
+| L5, E5a, B2a, E5b (10 MS/s) | 10.4…10.9 → 6.2…7.9 % | ≤ 0.12 dB | 0.14…0.16 → 0.14…0.16 m |
+| E6 (12 MS/s) | 12.5…12.7 → 7.0…7.4 % | ≤ 0.12 dB | 0.23 → 0.21 m |
+| L2C (4 MS/s) | 5.2…5.3 → 4.1…4.3 % | ≤ 0.02 dB | 1.11 → 1.14 m |
+
+The mean code phase differs by less than 0.1 m here too, and the pilot is found after the same time.
+B2b and B3I (no pilot) lose up to 0.13 dB with the wider limit. These bands have been checked with synthetic
+signals only; a live run with the new version is still open.
+
 Replay of 120 s of a real recording (GPS and Galileo, 7 satellites found): computing 38 → 24 % of a core,
 the same 85 positions; they differ by 1.4 m in the mean, with a scatter of 12 m to the east. With
 a HackRF in the wideband mode a channel took 5.2 instead of 8.2 % of a core under full load
@@ -120,6 +135,8 @@ Doppler rate 0.8 Hz/s, start error +60 Hz / +0.2 chips):
 - error-free navigation bits,
 - C/N0 (±1.5 dB) and Doppler rate,
 - loss detection without a signal,
-- parallel channels and saving and loading.
+- parallel channels and saving and loading,
+- replicas used again: the known offset, and for L5, E6 and L2C the same code phase and signal as with
+  new replicas in every period.
 
 Limit: below about 29 dB-Hz the PLL no longer locks reliably.

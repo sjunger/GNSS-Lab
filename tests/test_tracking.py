@@ -125,6 +125,41 @@ def test_code_replica_used_again(doppler):
     assert len(made) < 2000 * (0.08 if abs(doppler) < 1000 else 0.3)
 
 
+@pytest.mark.parametrize("system,fs", [("l5", 10e6), ("e6", 12e6), ("l2c", 4e6)])
+def test_replicas_of_the_pilot_used_again(tmp_path, monkeypatch, system, fs):
+    """Bands with a pilot: far fewer replicas than periods, the same code phase and signal as
+    with new replicas in every period."""
+    from gnsslab.signalgen import carrier_of, chip_rate_of
+    from gnsslab.tracking import ChannelStart, CodeReplica, TrackParams, track_channel
+    rate, sec = chip_rate_of(system), 3.0
+    sz = Scenario(fs=fs, ppm=0., fc=carrier_of(system, 20), seed=5, sats=[SatSignal(
+        prn=20, system=system, doppler=1500., code_phase=300., cn0=44.)])
+    path = str(tmp_path / "x.bin")
+    generate_file(path, sz, sec, meta=False)
+    start = ChannelStart(prn=20, doppler=1503., code_start_sample=300.1 * fs / rate, system=system)
+    made, get = [0], CodeReplica.get
+
+    def counted(self, rem, step, n):
+        rows, off = get(self, rem, step, n)
+        made[0] += self.age == 1
+        return rows, off
+    monkeypatch.setattr(CodeReplica, "get", counted)
+    res = []
+    for age in (CodeReplica.MAX_AGE, 1):
+        monkeypatch.setattr(CodeReplica, "MAX_AGE", age)
+        made[0] = 0
+        t = track_channel(path, start, TrackParams(fs=fs))
+        assert t.status == "tracking" and t.pilot_from_s is not None
+        m, per = t.t > 1.0, rate / 1000
+        err = Generator(sz, int(sec * fs)).expected_chips(0, t.data["sample"][m])
+        err = (err + per / 2) % per - per / 2
+        res.append((made[0] / len(t), err.mean(), np.abs(t.prompt()[m]).mean()))
+    (few, e1, p1), (every, e0, p0) = res
+    assert every > 0.99 and few < 0.4
+    assert abs(e1 - e0) < 0.01 and abs(e1) < 0.03          # chips
+    assert 20 * np.log10(p0 / p1) < 0.2
+
+
 def test_carrier_from_two_tables():
     from gnsslab.tracking import carrier
     for n in (3999, 4001, 16003):

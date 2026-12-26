@@ -74,16 +74,17 @@ class CodeReplica:
 
     From one period to the next the code phase moves by |Doppler|/f_carrier·period, some 1/1000
     of a chip. Making the replicas is half of the computing of a channel, so they are kept
-    while they are at most LIMIT chips off. The offset is known: `get` returns it, and the
+    while they are at most `limit` chips off. The offset is known: `get` returns it, and the
     loop adds it to the output of the code discriminator. New ones are made ahead of the
     motion, so that the offset goes from one side to the other."""
 
     LIMIT = 1 / 128            # chips (2.3 m at 1.023 Mchip/s)
+    LIMIT_FAST = 1 / 32        # codes of 5 and 10 Mchip/s (0.9 m at 10.23 Mchip/s)
     MAX_AGE = 16               # periods
 
-    def __init__(self, length: float, make):
+    def __init__(self, length: float, make, limit: float = LIMIT):
         """length: chips per period; make(phase in chips at every sample) → list of replicas"""
-        self.length, self.make = length, make
+        self.length, self.make, self.limit = length, make, limit
         self.rows: list = []
         self.n = self.age = 0
         self.rem = self.step = 0.0
@@ -93,9 +94,9 @@ class CodeReplica:
         are ahead of it in the middle of the period [chips]."""
         half = n / 2
         off = self.rem - rem + (self.step - step) * half
-        if n > self.n or abs(off) > self.LIMIT * 1.001 or self.age >= self.MAX_AGE:
+        if n > self.n or abs(off) > self.limit * 1.001 or self.age >= self.MAX_AGE:
             drift = round(self.length / step) * step - self.length      # per period
-            uses = min(self.MAX_AGE, int(2 * self.LIMIT / max(abs(drift), 1e-9)) + 1)
+            uses = min(self.MAX_AGE, int(2 * self.limit / max(abs(drift), 1e-9)) + 1)
             off = drift * (uses - 1) / 2             # in the middle of its time: no offset
             self.rem, self.step, self.n, self.age = rem + off, step, n + 1, 0
             self.rows = self.make(self.rem + step * np.arange(self.n, dtype=np.float64))
@@ -489,17 +490,30 @@ class ChannelTracker:
         CODE_LEN, F_CHIP, F_L1 = self.CODE_LENGTH, self.CHIP_RATE, self.CARRIER
         sec = self.SECONDARY
         rows = self._segments(start.prn)              # L2C: another piece of the code every ms
-        code_ext = self._code(start.prn)[np.arange(-margin, CODE_LEN + margin) % CODE_LEN] \
-            if rows is None else rows[0]
         half = par.correlator_spacing / 2
         out = self.data
 
-        # one component, the same code in every period: its replicas are used again
-        replica = None
-        if rows is None and (not par.pilot or self._pilot(start.prn) is None):
-            code_c = code_ext.astype(np.complex64)
-            replica = CodeReplica(CODE_LEN, lambda ph: [
-                code_c[(ph + margin + o).astype(np.int64)] for o in (half, 0.0, -half)])
+        # Replicas early, prompt, late of the data and of the pilot component, used again while
+        # the code phase hardly moves. L2C has another piece of the code in every period: there
+        # only the slot of every sample is kept.
+        shifts = (margin + half, margin, margin - half)
+        if rows is None:
+            comps = [self._code(start.prn)]
+            if par.pilot and self._pilot(start.prn) is not None:
+                comps.append(self._pilot(start.prn)[0])
+            around_code = np.arange(-margin, CODE_LEN + margin) % CODE_LEN
+            comps = [c[around_code].astype(np.complex64) for c in comps]
+
+            def make(ph):
+                ix = [(ph + o).astype(np.int64) for o in shifts]
+                return [c[j] for c in comps for j in ix]
+        else:
+            rows = rows.astype(np.complex64)
+
+            def make(ph):
+                return [(ph + o).astype(np.int64) for o in shifts]
+        replica = CodeReplica(CODE_LEN, make,
+                              CodeReplica.LIMIT_FAST if F_CHIP > 3e6 else CodeReplica.LIMIT)
         code_off, acc_off = 0.0, 0.0                  # replica ahead of the code NCO [chips]
 
         # NCO state
@@ -510,7 +524,6 @@ class ChannelTracker:
         rem_code = (pos - start.code_start_sample) * f_code / fs   # chips since chip 0
         rem_carrier = 0.0                             # carrier phase [cycles, mod 1]
         carrier_acc = 0.0                             # accumulated whole cycles
-        idx_cache = np.arange(int(fs / 1000 * 1.1) + 10, dtype=np.float64)
         a2 = np.sqrt(2.0)
         w0p = par.bn_pll / 0.53
 
@@ -529,7 +542,6 @@ class ChannelTracker:
             # every possible position of the pilot: rows[k mod 20] of [20, positions, slots]
             q_all = q_rows.reshape(-1, sym, q_rows.shape[1]).swapaxes(0, 1)
         elif pilot is not None:
-            q_ext = pilot[0][np.arange(-margin, CODE_LEN + margin) % CODE_LEN]
             q_sec = np.asarray(pilot[1], dtype=np.float64)
         qp = 0j
 
@@ -566,20 +578,16 @@ class ChannelTracker:
             # wipe off the carrier
             bb = x * carrier(rem_carrier, f_carrier / fs, blk)
             # correlators early / prompt / late
-            if replica is not None:
-                (c_e, c_p, c_l), code_off = replica.get(rem_code, step, blk)
-                e = complex(np.dot(bb, c_e[:blk]))
-                p = complex(np.dot(bb, c_p[:blk]))
-                l_ = complex(np.dot(bb, c_l[:blk]))
+            reps, code_off = replica.get(rem_code, step, blk)
+            if rows is None:
+                c_e, c_p, c_l = reps[:3]
             else:
-                ph = rem_code + step * idx_cache[:blk] + margin
-                ix_e, ix_p, ix_l = ((ph + half).astype(np.int64), ph.astype(np.int64),
-                                    (ph - half).astype(np.int64))
-                if rows is not None:
-                    code_ext = rows[k % len(rows)]
-                e = complex(bb @ code_ext[ix_e])
-                p = complex(bb @ code_ext[ix_p])
-                l_ = complex(bb @ code_ext[ix_l])
+                ix_e, ix_p, ix_l = (j[:blk] for j in reps)
+                code_ext = rows[k % len(rows)]
+                c_e, c_p, c_l = code_ext[ix_e], code_ext[ix_p], code_ext[ix_l]
+            e = complex(np.dot(bb, c_e[:blk]))
+            p = complex(np.dot(bb, c_p[:blk]))
+            l_ = complex(np.dot(bb, c_l[:blk]))
             if pilot is not None:                             # turned by −90° onto the data
                 if q_start is None and q_rows is not None:
                     slots = np.bincount(ix_p, bb.real, q_rows.shape[1]) \
@@ -587,15 +595,15 @@ class ChannelTracker:
                     # all positions; after each symbol they have moved on by one
                     qp = self.PILOT_TURN * np.roll(q_all[k % sym] @ slots, -(k // sym))
                 elif q_start is None:
-                    qp = self.PILOT_TURN * complex(bb @ q_ext[ix_p])
+                    qp = self.PILOT_TURN * complex(np.dot(bb, reps[4][:blk]))
                 else:
                     turn = self.PILOT_TURN * q_sign
                     if q_rows is None:
                         turn *= q_sec[(k - q_start) % q_sec.size]
                     else:
-                        q_ext = q_rows[(k - q_start) % len(q_rows)]
-                    qe, qp, ql = (turn * complex(bb @ q_ext[ix_e]), turn * complex(bb @ q_ext[ix_p]),
-                                  turn * complex(bb @ q_ext[ix_l]))
+                        q_ext = q_rows[(k - q_start) % len(q_rows)].astype(np.complex64)
+                        reps = [None] * 3 + [q_ext[ix_e], q_ext[ix_p], q_ext[ix_l]]
+                    qe, qp, ql = (turn * complex(np.dot(bb, c[:blk])) for c in reps[3:])
             if sec is not None and bit_boundary is not None:
                 sg = sec[(k - bit_boundary) % self.SYNC_PERIOD]   # wipe the secondary code
                 e, p, l_ = e * sg, p * sg, l_ * sg
@@ -677,6 +685,7 @@ class ChannelTracker:
                 if (k - bit_boundary) % cq == 0:
                     acc_e = acc_p = acc_l = 0j
                     n_acc, symbols, q_pow = 0, [], 0.0
+                    acc_off = 0.0
                     s_e = s_p = s_l = 0j
                 if (k - bit_boundary) % PILOT_STEP_MS == 0:
                     q_step = 0j
@@ -687,6 +696,7 @@ class ChannelTracker:
                     q_prev = q_step
                 acc_e, acc_p, acc_l = acc_e + qe, acc_p + qp, acc_l + ql
                 q_pow += abs(qp) ** 2
+                acc_off += code_off
                 n_acc += 1
                 if n_acc and (k - bit_boundary) % sym == 0:
                     s_e = s_p = s_l = 0j
@@ -706,6 +716,7 @@ class ChannelTracker:
                     acc_prev = acc_p
                     ae, al = abs(acc_e), abs(acc_l)
                     e_dll = (ae - al) / (ae + al) * (2 - par.correlator_spacing) / 2 if ae + al else 0.0
+                    e_dll += acc_off / cq
                     vel += T * (w0p * w0p * e_pll + (par.bn_fll / 0.25) * e_fll)
                     f_carrier = vel + a2 * w0p * e_pll
                     bn_dll = par.bn_dll_start if t_run < par.settle_time else par.bn_dll

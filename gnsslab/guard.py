@@ -30,8 +30,8 @@ Spoofing – someone transmits counterfeit GPS signals:
                  drifts at walking speed (stage 13)
   * cross_band   the position differs from the one of a second band of the
                  same antenna, e.g. L5/E5a against L1/E1 (stage 13)
-  * band_pair    the same GPS satellite on two bands (two HackRFs: L1 on one,
-                 L2C or L5 on the other) disagrees in range or range rate
+  * band_pair    the same satellite on two bands (two HackRFs: L1/E1/B1 on one,
+                 a lower band on the other; GPS, Galileo, BeiDou) disagrees in range or range rate
                  (stage 16) – a spoofer of one band has to match the other
 
 Regional, from aircraft (online ADS-B data, stage 11, adsb.py; own reception, stage 20, modes.py):
@@ -433,13 +433,12 @@ class Guard:
 
     # ---- same satellite on two bands (stage 16) ------------------------------
     def band_pair_values(self, sol, channels) -> Dict[int, dict]:
-        """Per GPS satellite on L1 and L2C/L5: {L1 id: {"code_m", "rate_mps", "other"}}."""
-        from . import ionofree
+        """Per satellite on two bands (same_satellite): {upper id: {"code_m", "rate_mps", "other"}}."""
         from . import position as po
         res = getattr(sol, "residuals", None) or {}
         by = {k.prn: k for k in channels}
         out: Dict[int, dict] = {}
-        for a, b in ionofree.pairs(set(by) | set(res)):
+        for a, b in same_satellite(set(by) | set(res)):
             v: dict = {"other": b}
             if a in res and b in res:
                 v["code_m"] = float(res[a] - res[b])
@@ -452,7 +451,8 @@ class Guard:
                 s = min(sol.sample, min(ka.sample[-1], kb.sample[-1]) - 0.55 * self.fs)
                 ia = int(np.searchsorted(ka.sample, s))
                 ib = int(np.searchsorted(kb.sample, s))
-                steady = all(100 <= i < len(k.sample) - 100 and
+                # 0.1 s of tracking on both sides (1 ms per value for GPS, 4 for E1, 10 for B1C)
+                steady = all(0.1 <= i * k.period_s and 0.1 < (len(k.sample) - i) * k.period_s and
                              po._carrier_wander(k, i) <= self.par.pair_wander_hz
                              for k, i in ((ka, ia), (kb, ib)))
                 fa = ka.doppler(s, self.fs, 0.5) if steady else None
@@ -488,7 +488,7 @@ class Guard:
                 parts.append(f"range {v['code_m']:+.0f} m")
             if "rate_mps" in v:
                 parts.append(f"range rate {v['rate_mps']:+.1f} m/s")
-            return f"{po.sat_label(a)} L1 against {po.sat_label(v['other'])}: " + ", ".join(parts)
+            return f"{_upper_label(a)} against {po.sat_label(v['other'])}: " + ", ".join(parts)
         n = len(vals)
         if score(w) >= 1.0:
             self._pair_deviating += 1
@@ -1129,6 +1129,31 @@ class Guard:
         z["gaps"] = [{"t": g["t"], "sats": len(g["sats"]), "back": len(g["back"]),
                       "clock_ms": g["clock_ms"], "open": g is self._gap} for g in self.gaps]
         return z
+
+
+def same_satellite(ids) -> List[tuple]:
+    """(id near 1.57 GHz, id on a lower band) of every satellite present on both: GPS L1 with
+    L2C or L5, Galileo E1 with E5a or E5b, BeiDou B1C (else B1I) with B2a, B2b or B3I."""
+    from . import position as po
+    have = set(ids)
+    out = []
+    for uppers, lowers in (((0,), (po.L2C_ID, po.L5_ID)),
+                           ((po.GAL_ID,), (po.E5A_ID, po.E5B_ID)),
+                           ((po.BDS_ID, po.B1I_ID), (po.B2A_ID, po.B2B_ID, po.B3I_ID))):
+        for n in range(1, 64):
+            a = next((u + n for u in uppers if u + n in have), None)
+            b = next((w + n for w in lowers if w + n in have), None)
+            if a is not None and b is not None:
+                out.append((a, b))
+    return out
+
+
+def _upper_label(i: int) -> str:
+    from . import position as po
+    if po.is_b1i(i):
+        return f"C{i - po.B1I_ID:02d} B1I"
+    band = "E1" if po.is_galileo(i) else "B1C" if po.is_beidou(i) else "L1"
+    return f"{po.sat_label(i)} {band}"
 
 
 # ---------------------------------------------------------------------------

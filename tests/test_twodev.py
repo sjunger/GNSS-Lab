@@ -476,3 +476,60 @@ def test_live_tie_single_values_off_and_a_gap_without_a_jump(monkeypatch):
     assert tie.restarts == 0 and abs(tie.tie.delta0_s - 1e-5) * C < 0.1
     # one value off the line is ignored, two in a row or a gap are waited out
     assert [t for t in used if t > 5 and not used[t]] == [31, 40]
+
+
+def _other_channel(kind, prn, rx, fs=4e6, duration=60.0, delay_m=0.0):
+    """Galileo or BeiDou channel with carrier; its pseudorange follows the orbit of the message."""
+    from gnsslab import bcnav1, bcnav2, fnav, inav
+    toe = nv.toe_for(T_START)
+    mod, base, period = {"e1": (inav, po.GAL_ID, 0.004), "e5a": (fnav, po.E5A_ID, 0.001),
+                         "b1c": (bcnav1, po.BDS_ID, 0.01), "b2a": (bcnav2, po.B2A_ID, 0.001)}[kind]
+    eph = dict(mod.example_ephemeris(prn, toe, WEEK),
+               system={"e1": "galileo", "b1c": "beidou"}.get(kind, kind))
+    k = _channel(1, rx, 0.0, 0.0, fs)                          # only the time grid
+    t = T_START + np.arange(0.0, duration, 0.5)
+    tsv = np.array([po.signal_time(eph, rx, x, atmosphere=False)[0] for x in t])
+    m = np.arange(np.ceil(tsv[0] / period), np.floor(tsv[-1] / period)) * period
+    tau = np.interp(m, tsv, t) - T_START + delay_m / C
+    i = base + prn
+    f = -np.gradient((np.interp(m, tsv, t) - m)) / period * po.carrier_hz(i)
+    return po.replace(k, prn=i, eph=eph, sample=tau * fs, valid=np.ones(len(m), bool),
+                      k_mark=0, tow_mark=float(m[0]), period_s=period, f_carrier=f,
+                      carrier_phase=np.cumsum(f) * period)
+
+
+def test_pairs_of_all_systems():
+    from gnsslab import guard as gd
+    ids = [5, po.L5_ID + 5, 7, po.GAL_ID + 3, po.E5B_ID + 3, po.GAL_ID + 4, po.BDS_ID + 30,
+           po.B1I_ID + 30, po.B2A_ID + 30, po.B1I_ID + 8, po.B3I_ID + 8, po.E5A_ID + 9]
+    assert gd.same_satellite(ids) == [
+        (5, po.L5_ID + 5), (po.GAL_ID + 3, po.E5B_ID + 3),
+        (po.B1I_ID + 8, po.B3I_ID + 8), (po.BDS_ID + 30, po.B2A_ID + 30)]
+    assert [gd._upper_label(i) for i in (5, po.GAL_ID + 3, po.B1I_ID + 8, po.BDS_ID + 30)] == \
+        ["G05 L1", "E03 E1", "C08 B1I", "C30 B1C"]
+
+
+@pytest.mark.parametrize("upper,lower,text", [("e1", "e5a", "E%02d E1 against E%02d E5a"),
+                                              ("b1c", "b2a", "C%02d B1C against C%02d B2a")])
+def test_galileo_and_beidou_on_two_bands(scene, upper, lower, text):
+    """The range rates agree although the tracking values are 4 and 10 ms apart on one band and
+    1 ms on the other; a range that is off is named with both bands."""
+    from types import SimpleNamespace
+    from gnsslab import guard as gd
+    rx, _ = scene
+    prns = (21, 24, 27, 30)
+    ch = [_other_channel(k, p, rx) for p in prns for k in (upper, lower)]
+    ids = [k.prn for k in ch]
+    res = {i: 0.0 for i in ids}
+    g = gd.Guard(4e6)
+    sol = SimpleNamespace(sample=59.7 * 4e6, residuals=res)
+    v = g.band_pair_values(sol, ch)
+    assert set(v) == set(ids[::2])
+    assert all(abs(x["rate_mps"]) < 0.2 for x in v.values()), v
+    g._band_pairs(1.0, sol, ch)
+    assert g.p["band_pair"].level == 0 and "4 satellite(s) on both bands agree" in g.p["band_pair"].text
+    res[ids[2]] = 120.0
+    for t in (2.0, 3.0, 4.0):
+        g._band_pairs(t, sol, ch)
+    assert g.p["band_pair"].level == 2
+    assert text % (24, 24) in g.p["band_pair"].text

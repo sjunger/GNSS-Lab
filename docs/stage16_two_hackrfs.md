@@ -266,7 +266,7 @@ antenna with a clear view, or later with carrier phases.
 
 ## Guard: the same satellite on two bands (`band_pair`)
 
-With two HackRFs on two bands, a GPS satellite is often received twice: on L1 by
+With two HackRFs on two bands, a satellite is often received twice, e.g. GPS on L1 by
 one device and on L2C (or L5) by the other. Both signals come from the same
 satellite over the same path, so they must agree – up to the ionosphere, which
 differs between the bands by a few metres. A spoofer that sends only L1 (the
@@ -294,6 +294,19 @@ bands):**
 |---|---|---|
 | range L1 − L2C | 3.7–4.4 m | 17 m |
 | range rate L1 − L2C | 0.1 m/s (G26 rising: 0.9 m/s) | 4.9 m/s (G26) |
+
+**All stored runs with L1 and L2C (evaluated 26 December 2026):** 21 result files of 21 to
+26 December, 29 800 comparisons of one satellite on both bands (some runs are contained twice,
+live and replayed). 95 % are within 14 m, the largest is 53 m, 2 single epochs exceed the
+40 m for "suspicious". As three epochs in a row are needed, that is no false alarm of the range in
+these runs.
+
+**Galileo and BeiDou (since 26 December 2026):** the check also takes Galileo E1 with E5a or E5b and
+BeiDou B1C (else B1I) with B2a, B2b or B3I, so a spoofer of the L1 band has to match the lower band
+of three systems. The range rate needed a change for it: the tracking values come every 4 ms on E1 and
+every 10 ms on B1C, not every ms. Checked with synthetic channels only: all stored runs with two HackRFs used
+L2C, where neither system has a signal. A run with L1 and L5/E5a/B2a is still to come; constant
+differences between the bands of a few metres (hardware) are expected and within the limits.
 
 **Synthetic L1 spoofer** (a place next to the true one, L2C genuine, five
 satellites on both bands): 100 m away → suspicious (77 m), 300 m → alarm (231 m),

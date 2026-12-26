@@ -99,3 +99,35 @@ def test_several_channels_parallel_and_save(tmp_path):
     assert [tr.prn for tr in loaded] == [3, 19]
     np.testing.assert_array_equal(loaded[1].data["ip"], tracks[1].data["ip"])
     assert loaded[1].bit_boundary == 9
+
+
+@pytest.mark.parametrize("doppler", [0.0, 900.0, -4500.0])
+def test_code_replica_used_again(doppler):
+    """Replicas serve several periods; the returned offset is the true one, it stays within the
+    limit and averages out."""
+    from gnsslab.tracking import CodeReplica
+    made = []
+
+    def make(ph):
+        made.append(ph)
+        return [ph]
+    c = CodeReplica(1023, make)
+    step = 1.023e6 * (1 + doppler / 1575.42e6) / FS
+    rem, offs = 0.1, []
+    for _ in range(2000):
+        n = int(np.ceil((1023 - rem) / step))
+        (row,), off = c.get(rem, step, n)
+        assert row.size >= n
+        assert np.allclose(row[:n] - (rem + step * np.arange(n)), off, atol=1e-6)
+        offs.append(off)
+        rem += n * step - 1023
+    assert max(map(abs, offs)) <= c.LIMIT * 1.01 and abs(np.mean(offs)) < 0.1 * c.LIMIT
+    assert len(made) < 2000 * (0.08 if abs(doppler) < 1000 else 0.3)
+
+
+def test_carrier_from_two_tables():
+    from gnsslab.tracking import carrier
+    for n in (3999, 4001, 16003):
+        k = np.arange(n)
+        assert np.allclose(carrier(0.3, -1234.5 / FS, n),
+                           np.exp(-2j * np.pi * (0.3 - 1234.5 / FS * k)), atol=2e-6)

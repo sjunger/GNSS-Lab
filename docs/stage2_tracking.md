@@ -77,6 +77,38 @@ All four satellites stay locked over the whole recording, including the weak
 PRN 13 (33 dB-Hz). In the 10 ms sums of the channel view the two bit clouds on
 the I axis are clearly separated.
 
+## Replicas used again (26 December 2026)
+
+Making the replicas took most of the computing of a channel: code (early, prompt, late) 50 %, carrier 29 %.
+
+* **Code:** the code phase moves by about 1/1000 chip per period. The replicas are kept until
+  they are 1/128 chip off (2.3 m for GPS), at most 16 periods. The offset is known and is added to the
+  output of the code discriminator. Used for signals with one component (GPS L1, B1I, B2b, B3I,
+  GLONASS, SBAS) and for Galileo E1 and BeiDou B1C; the bands with a pilot of their own (L5, E5a, B2a, E5b, E6, L2C)
+  still make the code replicas anew.
+* **Carrier:** the product of a coarse and a fine table instead of a look-up for every sample; all bands.
+
+Synthetic signals at 4 MS/s, the last 9 of 14 s, old and new version on the same file; the
+error is that of the code phase (standard deviation):
+
+| Signal | Doppler, C/N0 | Computing (share of a core) | Error |
+|---|---|---|---|
+| GPS L1 | 0 Hz, 44 dB-Hz | 3.3 → 2.0 % | 0.82 → 0.82 m |
+| | −3700 Hz, 33 dB-Hz | 3.4 → 2.2 % | 3.29 → 3.36 m |
+| Galileo E1 | 0 Hz, 44 dB-Hz | 3.3 → 1.6 % | 0.30 → 0.30 m |
+| | −3700 Hz, 33 dB-Hz | 3.3 → 2.2 % | 1.42 → 1.34 m |
+| BeiDou B1C | 0 Hz, 44 dB-Hz | 3.0 → 1.5 % | 0.26 → 0.27 m |
+| | −3700 Hz, 33 dB-Hz | 3.1 → 2.7 % | 0.80 → 0.80 m |
+| BeiDou B1I | 0 Hz, 44 dB-Hz | 3.5 → 2.2 % | 0.38 → 0.38 m |
+| | −3700 Hz, 33 dB-Hz | 3.6 → 2.6 % | 1.58 → 1.62 m |
+
+The mean code phase differs by at most 0.1 m, the signal strength by at most 0.09 dB. B1C gains
+little at high Doppler: within its period of 10 ms the code moves too far for a second use.
+
+Replay of 120 s of a real recording (GPS and Galileo, 7 satellites found): computing 38 → 24 % of a core,
+the same 85 positions; they differ by 1.4 m in the mean, with a scatter of 12 m to the east. Not
+yet checked with a HackRF.
+
 ## Tests
 
 `tests/test_tracking.py` checks with synthetic signals (45, 35 and 31 dB-Hz,

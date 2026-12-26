@@ -60,18 +60,47 @@ MODE_PLL = 1         # phase control, coherent integration within a bit
 MODE_TEXT = {MODE_FLL: "FLL", MODE_PLL: "PLL"}
 
 
-# carrier replica from a table: 1024 phase steps (at most 0.18° off, a loss far
-# below 0.01 dB) instead of a complex exponential – four times faster, and the
-# tracking loops run once per code period for every channel in real time
-CARRIER_STEPS = 1024
-_CARRIER_TABLE = np.exp(-2j * np.pi * np.arange(CARRIER_STEPS) / CARRIER_STEPS) \
-    .astype(np.complex64)
+def carrier(phase: float, per_sample: float, n: int) -> np.ndarray:
+    """exp(−2πi·(phase + per_sample·k)) for k = 0 … n−1, in cycles: the product of a coarse
+    and a fine table, much cheaper than an exponential for every sample."""
+    m = 80 if n < 8000 else 160
+    fine = np.exp(-2j * np.pi * per_sample * np.arange(m)).astype(np.complex64)
+    coarse = np.exp(-2j * np.pi * (phase + per_sample * m * np.arange(-(-n // m))))
+    return (coarse.astype(np.complex64)[:, None] * fine).reshape(-1)[:n]
 
 
-def carrier_replica(phase: np.ndarray) -> np.ndarray:
-    """exp(−2πi·phase) for phases in cycles (|phase| < 1000)."""
-    k = ((phase + 1024.0) * CARRIER_STEPS + 0.5).astype(np.int64) & (CARRIER_STEPS - 1)
-    return _CARRIER_TABLE[k]
+class CodeReplica:
+    """Code replicas of a channel, used again as long as the code phase hardly changes.
+
+    From one period to the next the code phase moves by |Doppler|/f_carrier·period, some 1/1000
+    of a chip. Making the replicas is half of the computing of a channel, so they are kept
+    while they are at most LIMIT chips off. The offset is known: `get` returns it, and the
+    loop adds it to the output of the code discriminator. New ones are made ahead of the
+    motion, so that the offset goes from one side to the other."""
+
+    LIMIT = 1 / 128            # chips (2.3 m at 1.023 Mchip/s)
+    MAX_AGE = 16               # periods
+
+    def __init__(self, length: float, make):
+        """length: chips per period; make(phase in chips at every sample) → list of replicas"""
+        self.length, self.make = length, make
+        self.rows: list = []
+        self.n = self.age = 0
+        self.rem = self.step = 0.0
+
+    def get(self, rem: float, step: float, n: int) -> tuple:
+        """Replicas of n samples (or a few more) for the code phase rem + step·k, and how far they
+        are ahead of it in the middle of the period [chips]."""
+        half = n / 2
+        off = self.rem - rem + (self.step - step) * half
+        if n > self.n or abs(off) > self.LIMIT * 1.001 or self.age >= self.MAX_AGE:
+            drift = round(self.length / step) * step - self.length      # per period
+            uses = min(self.MAX_AGE, int(2 * self.LIMIT / max(abs(drift), 1e-9)) + 1)
+            off = drift * (uses - 1) / 2             # in the middle of its time: no offset
+            self.rem, self.step, self.n, self.age = rem + off, step, n + 1, 0
+            self.rows = self.make(self.rem + step * np.arange(self.n, dtype=np.float64))
+        self.age += 1
+        return self.rows, off
 
 
 @dataclass
@@ -465,6 +494,14 @@ class ChannelTracker:
         half = par.correlator_spacing / 2
         out = self.data
 
+        # one component, the same code in every period: its replicas are used again
+        replica = None
+        if rows is None and (not par.pilot or self._pilot(start.prn) is None):
+            code_c = code_ext.astype(np.complex64)
+            replica = CodeReplica(CODE_LEN, lambda ph: [
+                code_c[(ph + margin + o).astype(np.int64)] for o in (half, 0.0, -half)])
+        code_off, acc_off = 0.0, 0.0                  # replica ahead of the code NCO [chips]
+
         # NCO state
         f_carrier = start.doppler                     # carrier NCO [Hz]
         vel = start.doppler                           # integrator of the carrier loop [Hz]
@@ -526,19 +563,23 @@ class ChannelTracker:
             if k - self.k0 >= self.cap:
                 self._make_room()
             i = k - self.k0
-            idx = idx_cache[:blk]
             # wipe off the carrier
-            phase = rem_carrier + (f_carrier / fs) * idx
-            bb = x * carrier_replica(phase)
+            bb = x * carrier(rem_carrier, f_carrier / fs, blk)
             # correlators early / prompt / late
-            ph = rem_code + step * idx + margin
-            ix_e, ix_p, ix_l = ((ph + half).astype(np.int64), ph.astype(np.int64),
-                                (ph - half).astype(np.int64))
-            if rows is not None:
-                code_ext = rows[k % len(rows)]
-            e = complex(bb @ code_ext[ix_e])
-            p = complex(bb @ code_ext[ix_p])
-            l_ = complex(bb @ code_ext[ix_l])
+            if replica is not None:
+                (c_e, c_p, c_l), code_off = replica.get(rem_code, step, blk)
+                e = complex(np.dot(bb, c_e[:blk]))
+                p = complex(np.dot(bb, c_p[:blk]))
+                l_ = complex(np.dot(bb, c_l[:blk]))
+            else:
+                ph = rem_code + step * idx_cache[:blk] + margin
+                ix_e, ix_p, ix_l = ((ph + half).astype(np.int64), ph.astype(np.int64),
+                                    (ph - half).astype(np.int64))
+                if rows is not None:
+                    code_ext = rows[k % len(rows)]
+                e = complex(bb @ code_ext[ix_e])
+                p = complex(bb @ code_ext[ix_p])
+                l_ = complex(bb @ code_ext[ix_l])
             if pilot is not None:                             # turned by −90° onto the data
                 if q_start is None and q_rows is not None:
                     slots = np.bincount(ix_p, bb.real, q_rows.shape[1]) \
@@ -590,6 +631,7 @@ class ChannelTracker:
                 p_prev = p
                 ae, al = abs(e), abs(l_)
                 e_dll = (ae - al) / (ae + al) * (2 - par.correlator_spacing) / 2 if ae + al else 0.0
+                e_dll += code_off
                 bn_fll = par.bn_fll_start if t_run < par.settle_time else par.bn_fll_bitsync
                 vel += T1 * (bn_fll / 0.25) * e_fll           # 1st-order FLL: Bn = w0/4
                 f_carrier = vel
@@ -685,6 +727,7 @@ class ChannelTracker:
                 # ---- PLL: coherent over coh ms, blocks aligned to the bit boundary ----
                 if (k - bit_boundary) % coh == 0:
                     acc_e = acc_p = acc_l = 0j
+                    acc_off = 0.0
                     n_acc = 0
                 elif n_acc > 0:
                     # phase progress from ms to ms within the same bit (no bit change)
@@ -693,6 +736,7 @@ class ChannelTracker:
                 acc_e += e
                 acc_p += p
                 acc_l += l_
+                acc_off += code_off
                 n_acc += 1
                 if (k + 1 - bit_boundary) % coh == 0 and n_acc == coh:
                     T = coh * T1
@@ -708,6 +752,7 @@ class ChannelTracker:
                     acc_prev = acc_p
                     ae, al = abs(acc_e), abs(acc_l)
                     e_dll = (ae - al) / (ae + al) * (2 - par.correlator_spacing) / 2 if ae + al else 0.0
+                    e_dll += acc_off / coh
                     # 2nd-order PLL with FLL assist, 1st-order carrier-aided DLL
                     vel += T * (w0p * w0p * e_pll + (par.bn_fll / 0.25) * e_fll)
                     f_carrier = vel + a2 * w0p * e_pll

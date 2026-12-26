@@ -56,7 +56,7 @@ import numpy as np
 from . import galileo as gal
 from .constants import F_CHIP, F_L1
 from .tracking import (FIELDS, MODE_FLL, MODE_PLL, ChannelTracker, DataLost, _cn0_moments,
-                       carrier_replica)
+                       CodeReplica, carrier)
 
 GAL_FIELDS = FIELDS + ("id", "qd")
 
@@ -144,7 +144,15 @@ class GalileoTracker(ChannelTracker):
         rem_code = (pos - start.code_start_sample) * f_code / fs
         rem_carrier = 0.0
         carrier_acc = 0.0
-        idx_cache = np.arange(int(fs * T1 * 1.1) + 10, dtype=np.float64)
+        rep_c, rep_b = rep_c.astype(np.complex64), rep_b.astype(np.complex64)
+
+        def make(ph):                                # early, prompt, late, data prompt
+            hp = 2 * ph + margin                     # half chips incl. margin
+            ip_ = hp.astype(np.int64)
+            return [rep_c[(hp + 2 * half).astype(np.int64)], rep_c[ip_],
+                    rep_c[(hp - 2 * half).astype(np.int64)], rep_b[ip_]]
+        replica = CodeReplica(L, make)
+        acc_off = 0.0                                # replica ahead of the code NCO [chips]
         a2 = np.sqrt(2.0)
         w0p = par.bn_pll / 0.53
 
@@ -177,21 +185,15 @@ class GalileoTracker(ChannelTracker):
             if k - self.k0 >= self.cap:
                 self._make_room()
             i = k - self.k0
-            idx = idx_cache[:blk]
-            phase = rem_carrier + (f_carrier / fs) * idx
-            bb = x * carrier_replica(phase)
-            ph = rem_code + step * idx                       # chips
-            hp = 2 * ph + margin                             # half chips incl. margin
-            ip_ = hp.astype(np.int64)
-            ie_ = (hp + 2 * half).astype(np.int64)
-            il_ = (hp - 2 * half).astype(np.int64)
+            bb = x * carrier(rem_carrier, f_carrier / fs, blk)
+            (c_e, c_p, c_l, c_d), code_off = replica.get(rem_code, step, blk)
             m = blk // 2
-            p1 = complex(bb[:m] @ rep_c[ip_[:m]])
-            p2 = complex(bb[m:] @ rep_c[ip_[m:]])
+            p1 = complex(np.dot(bb[:m], c_p[:m]))
+            p2 = complex(np.dot(bb[m:], c_p[m:blk]))
             p = p1 + p2
-            e = complex(bb @ rep_c[ie_])
-            l_ = complex(bb @ rep_c[il_])
-            pd = complex(bb @ rep_b[ip_])
+            e = complex(np.dot(bb, c_e[:blk]))
+            l_ = complex(np.dot(bb, c_l[:blk]))
+            pd = complex(np.dot(bb, c_d[:blk]))
             # half-period frequency measurement (same symbol, same secondary chip)
             hf = p2 * p1.conjugate()
 
@@ -231,6 +233,7 @@ class GalileoTracker(ChannelTracker):
                 prev_pc, prev_pd = p, pd
                 ae, al = abs(e), abs(l_)
                 e_dll = (ae - al) / (ae + al) * dll_gain if ae + al else 0.0
+                e_dll += code_off
                 bn_fll = par.bn_fll_start if t_run < par.settle_time else par.bn_fll_bitsync
                 vel += Tb * (bn_fll / 0.25) * e_fll
                 f_carrier = vel
@@ -259,6 +262,7 @@ class GalileoTracker(ChannelTracker):
                 acc_p += sgn * p
                 acc_l += sgn * l_
                 acc_f += hf
+                acc_off += code_off
                 n_acc += 1
                 if n_acc == coh:
                     T = coh * T1
@@ -271,12 +275,14 @@ class GalileoTracker(ChannelTracker):
                     acc_prev = acc_p
                     ae, al = abs(acc_e), abs(acc_l)
                     e_dll = (ae - al) / (ae + al) * dll_gain if ae + al else 0.0
+                    e_dll += acc_off / coh
                     vel += T * (w0p * w0p * e_pll + (par.bn_fll / 0.25) * e_fll)
                     f_carrier = vel + a2 * w0p * e_pll
                     f_code = F_CHIP * (1 + vel / F_L1) + 4 * par.bn_dll * e_dll
                     sl = slice(i + 1 - coh, i + 1)
                     out["e_pll"][sl], out["e_fll"][sl], out["e_dll"][sl] = e_pll, e_fll, e_dll
                     acc_e = acc_p = acc_l = acc_f = 0j
+                    acc_off = 0.0
                     n_acc = 0
 
             # lock indicator over coherent pilot sums, C/N0 from the pilot (+3 dB)

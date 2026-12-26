@@ -40,6 +40,7 @@ CRC_POLY = 0xFFF409              # 24 bits, without the leading one
 PULSES = (0.0, 1.0, 3.5, 4.5)    # µs, preamble
 QUIET = (0.5, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5)
 DATA_US = 8.0
+CLEAR_RATIO = 10.0               # a preamble this clear should give a message
 MIN_RATIO = 2.0                  # weakest preamble pulse over the mean of the quiet places
 PAIR_S = 10.0                    # even and odd position at most this far apart
 FORGET_S = 60.0                  # aircraft not heard for this long are dropped from the list
@@ -118,7 +119,9 @@ class Demodulator:
         self.pos = 0                                     # absolute index of rest[0]
         self.known: Dict[int, float] = {}                # address → time last confirmed by a CRC
         self.preambles = 0
+        self.good = self.unreadable = 0                  # clear DF 17 messages: read, not readable
         self._free = 0                                   # end of the last message
+        self._read_until = 0                             # the same for the count of unreadable ones
 
     def feed(self, iq: np.ndarray, start: Optional[int] = None) -> List[Message]:
         """iq: next samples (full scale 1). start: their absolute index; samples missing in
@@ -172,10 +175,26 @@ class Demodulator:
             else:
                 continue
             self._free = k + int(DATA_US + m.bits.size) * 2 * h
+        self._count_clear(cand, df, low[cand] > CLEAR_RATIO * quiet[cand], out, h)
         for _, _, m in out:
             if m.df in (11, 17, 18) and not m.repaired:
                 self.known[m.icao] = m.t
         return [m for _, _, m in out]
+
+    def _count_clear(self, cand, df, clear, out, h: int) -> None:
+        """How many clear ADS-B messages could not be read (mostly two at the same time)."""
+        begin = np.array([k for k, _, _ in out], dtype=np.int64)
+        self.good += sum(m.df == 17 for _, _, m in out)
+        busy = -1
+        for k in cand[clear & (df == 17)] + self.pos:
+            i = np.searchsorted(begin, k + 2 * h) - 1        # within or at a message that was read?
+            if k < busy or (i >= 0 and k < begin[i] + self.length) or k < self._read_until:
+                continue
+            self.unreadable += 1
+            busy = k + self.length
+        if out:
+            self._read_until = max(k + int(DATA_US + m.bits.size) * 2 * h for k, _, m in out)
+        self._read_until = max(self._read_until, busy)
 
     def _check(self, bits: np.ndarray, df: int, long_crc: int, short_crc: int,
                diff: np.ndarray, t: float) -> Optional[Message]:
@@ -439,6 +458,7 @@ class Aircrafts:
         self.all: Dict[int, Aircraft] = {}
         self.messages = 0
         self.range_km = 0.0
+        self.reach = np.zeros(36)                        # farthest position per 10° of direction [km]
 
     def add(self, m: Message) -> Aircraft:
         a = self.all.get(m.icao)
@@ -509,7 +529,9 @@ class Aircrafts:
         if not a.trail or t - a.trail[-1][0] >= 4.0:
             a.trail.append((t, *pos))
         if self.ref:
-            self.range_km = max(self.range_km, distance_km(*pos, *self.ref))
+            d, az = self.distance_bearing(a)
+            self.range_km = max(self.range_km, d)
+            self.reach[int(az // 10) % 36] = max(self.reach[int(az // 10) % 36], d)
 
     LOST_S, LOST_MAX_S = 5.0, 600.0
 
@@ -663,7 +685,8 @@ class Receiver:
             rows.append(z)
         q = self.assessment
         return {"t": self.now, "aircraft": rows, "messages": self.aircraft.messages, "rate": self.rate,
-                "range_km": self.aircraft.range_km, "own_place": self.aircraft.ref is not None,
+                "range_km": self.aircraft.range_km, "reach": self.aircraft.reach.tolist(),
+                "good": self.demod.good, "unreadable": self.demod.unreadable, "own_place": self.aircraft.ref is not None,
                 "load": 100 * self.busy / max(self.now, 1e-3), "noise": self.noise,
                 "clipped": self.clipped, "dropped_s": self.source.dropped / self.fs,
                 "error": self.source.error, "finished": False,

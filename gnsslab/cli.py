@@ -2667,6 +2667,8 @@ def cmd_aircraft(args):
               f"{z['messages']} in all; level {z['noise']:.0f} dBFS, "
               f"at full scale {100 * z['clipped']:.1f} %, load {z['load']:.0f} % of a core"
               + (f", lost {z['dropped_s']:.1f} s" if z["dropped_s"] else ""))
+        if z["good"] + z["unreadable"] >= 50:
+            print(f"  clear ADS-B messages: {z['good']} read, {z['unreadable']} not (mostly two at once)")
         if z["aircraft"]:
             print("  flight   address  height ft  speed kt  course  distance    NIC NACp  level  messages")
         for a in sorted(z["aircraft"], key=lambda a: (a.get("distance") or (1e9,))[0]):

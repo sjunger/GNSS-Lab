@@ -336,3 +336,35 @@ def test_live_command_with_aircraft(tmp_path, capsys):
     text = capsys.readouterr().out
     assert "aircraft (own reception): 6 aircraft" in text
     assert "Aircraft GNSS (ADS-B): normal" in text and "6 aircraft at the end" in text
+
+
+def test_reach_by_direction():
+    a = ms.Aircrafts(ref=(50.0, 10.0))
+    for i, (lat, lon) in enumerate(((50.9, 10.01), (50.0, 11.0), (50.5, 10.01))):
+        for k in range(3):
+            a.add(ms.Message(k, ms.squitter(i + 1, ms.me_position(lat, lon, 30000, k % 2)), 17, i + 1))
+    assert a.reach[0] == pytest.approx(100, abs=1) and a.reach[8] == pytest.approx(71.5, abs=1)
+    assert (a.reach > 0).sum() == 2 and a.range_km == a.reach.max()
+
+
+@pytest.mark.parametrize("overlap", [False, True])
+def test_unreadable_messages_are_counted(overlap):
+    """Clear messages all read: none unreadable. Two equally strong ones at once: counted."""
+    g = np.random.default_rng(5)
+    n = 40
+    x = 0.003 * (g.standard_normal(n * 4000) + 1j * g.standard_normal(n * 4000))
+    for k in range(n):
+        w = ms.waveform(ms.squitter(0xF00001, ms.me_ident(f"A{k:03d}")), g.uniform())
+        x[k * 4000 + 500:][:w.size] += 0.3 * w
+        if overlap and k % 2:
+            w = ms.waveform(ms.squitter(0xF00002, ms.me_position(50, 10, 30000, k % 2)), g.uniform())
+            x[k * 4000 + 500 + 240:][:w.size] += 0.3 * w * np.exp(1j * g.uniform(0, 6))
+    d = ms.Demodulator()
+    m = [y for a in range(0, x.size, 7000) for y in d.feed(x[a:a + 7000])]
+    print(d.good, d.unreadable)
+    assert d.good == sum(y.df == 17 for y in m)
+    if overlap:
+        # the 20 single ones are read; of each pair the first is read or counted
+        assert d.good >= 20 and d.unreadable >= 5 and n <= d.good + d.unreadable <= n + 20
+    else:
+        assert (d.good, d.unreadable) == (n, 0)

@@ -143,6 +143,8 @@ def test_both_tabs_at_once(window, tmp_path, monkeypatch):
     t, lt = w.aircraft_tab, w.live_tab
     t.source.setCurrentIndex(0)
     t.serial.setText("11111111")
+    w.file.setText(gnss)
+    t.capture.setChecked(True)
     t.button.click()
     assert t.worker is not None
     lt.source.setCurrentIndex(0)
@@ -156,3 +158,7 @@ def test_both_tabs_at_once(window, tmp_path, monkeypatch):
     t.stop()
     assert _until(app, lambda: lt.worker is None and t.worker is None, 20.0)
     assert t.last["dropped_s"] == 0 and len(t.last["aircraft"]) == 7 and not t.last["error"]
+    cap = list(tmp_path.glob("aircraft_*.bin"))              # the samples are kept as well, once
+    assert len(cap) == 1 and cap[0].stat().st_size > 8e6 * 5 and not t.capture.isChecked()
+    with open(air, "rb") as a, open(cap[0], "rb") as b:
+        assert a.read(10 ** 6) == b.read(10 ** 6)

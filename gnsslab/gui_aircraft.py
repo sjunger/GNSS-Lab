@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 
 import numpy as np
 import pyqtgraph as pg
@@ -81,10 +82,13 @@ class AircraftTab(QtWidgets.QWidget):
         self.place.setMinimumWidth(190)
         self.place.setToolTip("Place of the receiver, for distances and the centre of the map. "
                               "Empty: “Exact position” of tab 5. It stays in this computer.")
+        self.capture = QtWidgets.QCheckBox("Capture")
+        self.capture.setToolTip("Also save the samples next to the recording chosen at the top "
+                                "(aircraft_DATE_TIME.bin, 480 MB per minute). Not remembered.")
         self.button = QtWidgets.QPushButton("Start")
         self.button.clicked.connect(self.button_pressed)
         for name, w in (("Source", self.source), ("HackRF", self.serial), ("LNA", self.lna),
-                        ("VGA", self.vga), ("", self.power), ("Place", self.place)):
+                        ("VGA", self.vga), ("", self.power), ("", self.capture), ("Place", self.place)):
             if name:
                 top.addWidget(QtWidgets.QLabel(name))
             top.addWidget(w)
@@ -114,7 +118,7 @@ class AircraftTab(QtWidgets.QWidget):
         running = self.worker is not None
         self.source.setEnabled(not running)
         self.place.setEnabled(not running)
-        for w in (self.serial, self.lna, self.vga, self.power):
+        for w in (self.serial, self.lna, self.vga, self.power, self.capture):
             w.setEnabled(not running and self.source.currentIndex() == 0)
 
     # ---- operation
@@ -133,7 +137,11 @@ class AircraftTab(QtWidgets.QWidget):
                 serial = self._serial()
                 par = modes.record_params(self.lna.value() // 8 * 8, self.vga.value() // 2 * 2,
                                           serial, self.power.isChecked())
-                source = live.HackRFSource(par)
+                cap = str(m.suggest(time.strftime("aircraft_%Y%m%d_%H%M%S.bin"))) \
+                    if self.capture.isChecked() else None
+                source = live.HackRFSource(par, capture=cap)
+                if cap:
+                    m.log(f"  capture: {cap}")
                 m.log("Aircraft with HackRF (receive only): " + " ".join(source.command))
             else:
                 e = m.input()
@@ -185,6 +193,7 @@ class AircraftTab(QtWidgets.QWidget):
 
     def _finished(self):
         self.worker = None
+        self.capture.setChecked(False)
         self.button.setText("Start")
         self._controls()
 
@@ -202,6 +211,7 @@ class AircraftTab(QtWidgets.QWidget):
         self.last = z
         acs = z["aircraft"]
         grey = g._color("grey")
+        n = z["good"] + z["unreadable"]
         level = f"level {z['noise']:.0f} dBFS"
         if z["clipped"] > 0.001:
             level += (f", <span style='color:{g._color('red')}'>{100 * z['clipped']:.1f} % at full scale – "
@@ -214,7 +224,9 @@ class AircraftTab(QtWidgets.QWidget):
                 + (f"<br>GNSS of the aircraft: {z['gnss']}"
                    + (" – handed to the guard" if self.live and self._guard_runs() else "") if z["gnss"] else "")
                 + f"<br><span style='color:{grey}'>{'finished after' if z['finished'] else 'running'} "
-                f"{z['t']:.0f} s · {z['messages']} messages · {level} · load {z['load']:.0f} % of a core"
+                f"{z['t']:.0f} s · {z['messages']} messages"
+                + (f" ({100 * z['unreadable'] / n:.0f} % of the clear ones unreadable)" if n >= 50 else "")
+                + f" · {level} · load {z['load']:.0f} % of a core"
                 + (f" · lost {z['dropped_s']:.1f} s" if z["dropped_s"] else "") + "</span>")
         self._show_table(acs)
         self._show_map(z)
@@ -265,9 +277,14 @@ class AircraftTab(QtWidgets.QWidget):
             t.setPos(0, -r)
             p.addItem(t, ignoreBounds=True)
         if z["own_place"]:
+            # farthest position heard in each direction, as sectors of 10°
+            w = np.radians(np.arange(361))
+            d = np.array(z["reach"])[np.arange(361) // 10 % 36]
+            p.plot(d * np.sin(w), d * np.cos(w), pen=pg.mkPen("#4c9be8", width=1.2),
+                   fillLevel=None)
             p.plot([0], [0], pen=None, symbol="+", symbolSize=14, symbolPen=pg.mkPen(grey, width=2))
         p.setTitle("Colour: height, orange low to violet high" + (
-            "" if z["own_place"] else " – place of the receiver unknown, centre: first aircraft"), size="10pt")
+            " · blue line: reach so far" if z["own_place"] else " – place of the receiver unknown, centre: first aircraft"), size="10pt")
         for a in z["aircraft"]:
             if "en" not in a:
                 continue

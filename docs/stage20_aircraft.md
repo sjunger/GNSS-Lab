@@ -39,6 +39,17 @@ gnsslab aircraft --synth FILE --duration 30       # synthetic aircraft as a file
 * Gain: LNA 24, VGA 30 to begin with. The status line warns when samples reach
   full scale; without a preamplifier LNA 40 and VGA 40 or more are normal.
 
+## The first reception
+
+* **Reach:** the blue line in the map joins the farthest position heard in every 10° of
+  direction. It shows what the window or the roof lets through. It needs the place of the
+  receiver.
+* **Capture** (tab 7, or `--capture FILE`): also saves the samples, 480 MB per minute, so that
+  the same minutes can be evaluated again later.
+* **Unreadable messages:** the status line gives the share of clear ADS-B messages (preamble ten times
+  above its surroundings) that could not be read. Mostly these are two at the same time. Messages
+  whose first five bits are damaged too are not recognised as ADS-B and are missing in this count.
+
 ## Signal (`modes.py`)
 
 Mode S: pulses at 1090 MHz, 1 Mbit/s. A preamble of four pulses of 0.5 µs, then 56

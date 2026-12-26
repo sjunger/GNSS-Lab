@@ -1,11 +1,13 @@
 """Stage 16: the receiver of the second HackRF in a process of its own."""
+import stat
+import sys
 import time
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from gnsslab import live, livedetail, twodev
+from gnsslab import hackrf, live, livedetail, twodev
 from gnsslab import position as po
 from gnsslab import secondprocess as sp
 from gnsslab.signalgen import generate_file
@@ -99,6 +101,46 @@ def test_second_process_dies(recording):
     assert "stopped" in rx.messages[-1]
     rx.expect(1.0)                                       # nobody there: no error
     rx.source.wait(1.0)
+
+
+STAND_IN = r'''#!{python}
+# Stand-in for hackrf_transfer: plays a recording of 2 MS/s in real time. Transmits nothing.
+import sys, time
+assert "-t" not in sys.argv
+t0 = time.perf_counter()
+with open("{file}", "rb") as f:
+    n = 0
+    while block := f.read(40000):
+        time.sleep(max(0, t0 + n * 0.01 - time.perf_counter()))
+        sys.stdout.buffer.write(block)
+        sys.stdout.buffer.flush()
+        n += 1
+'''
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="stand-in script needs a Unix shebang")
+def test_live_run_with_two_hackrfs(recording, tmp_path, monkeypatch):
+    """The whole run as with two real HackRFs, not a replay: 26 Dec 2026 it ended at the start,
+    because the receiver of the second HackRF has no search process of its own here."""
+    prog = tmp_path / "hackrf_transfer"
+    prog.write_text(STAND_IN.replace("{python}", sys.executable).replace("{file}", recording))
+    prog.chmod(prog.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(live.satstatus, "default_dir", lambda: str(tmp_path))
+    a, b = (live.HackRFSource(hackrf.RecordParams(fs=2e6, serial=n), program=str(prog)) for n in "12")
+    rx = live.LiveReceiver(a, live.LiveParams(fs=2e6, systems=("gps",), guard=False))
+    second = live.second_receiver(b, _params(satstatus_file=""))    # not into the data folder
+    assert isinstance(second, sp.RemoteReceiver)
+    rx.attach(second)
+    own = live.LiveReceiver(b, _params())                # as the second process builds it
+    assert rx.satstatus_path.endswith("satstatus.json")
+    assert own.satstatus_path.endswith("satstatus_b.json")
+    seen = [0, 0]
+
+    def look(z):
+        seen[:] = max(seen[0], len(rx.channels)), max(seen[1], len(second.channels))
+    z = rx.run(callback=look, interval=0.2, duration=15.0)
+    assert z["finished"] and rx.source.error is None and second.source.error is None
+    assert min(seen) >= 1                               # both search and track
 
 
 def test_messages_of_the_second_process():

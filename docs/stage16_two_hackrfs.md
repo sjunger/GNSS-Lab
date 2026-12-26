@@ -846,6 +846,25 @@ antennas indoors at the window. Other programs took 2.6 cores in the median and 
   The edges of the spectrum agree within 0.1 dB too, so gains, filter and antenna power
   work the same in both ways.
 
+## Live run with the cheaper tracking (26 December 2026, 14:24)
+
+Ten minutes on the command line, HackRF A on L2C, B on L1/E1, 4 MS/s, antennas indoors at the
+window; the first run with two HackRFs in which the code replicas are used again
+([stage 2](stage2_tracking.md)).
+
+* **The first attempt ended at the start:** since the commit of 25 December, 22:25 (search process
+  started in advance) no live run with two real HackRFs was possible. The tests had only replays.
+  Corrected, with a test that goes through the whole run with two stand-ins for the HackRF.
+* **Nothing lost** on either HackRF. The five L2C satellites were held to the end; of those of B the
+  two weakest (G26, G28, 26 to 30 dB-Hz) were lost.
+* **Position:** first after 62.8 s, then 538 without a break. Horizontal error 5.9 m in the median, 95 % within
+  14.8 m; height error −0.7 m in the median.
+* **Computing load of the main process:** 32 to 35 % of a core in quiet minutes, 90 to 100 % while three
+  emulators took 5 to 7 cores. The Mac lowers the clock then ([stage 7](stage7_beidou.md)). It was
+  just enough; there is no reserve left in this state.
+* **Satellite status:** both processes wrote the same file; the second HackRF now has its own,
+  `satstatus_b.json`.
+
 ## Why is the height too low?
 
 In 14 live runs with two HackRFs from 21 to 24 December 2026 the height was 3.7 m too low on

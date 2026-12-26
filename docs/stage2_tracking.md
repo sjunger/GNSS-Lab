@@ -117,8 +117,11 @@ The bands with a pilot, the last 8 of 12 s, at 300, 1500 and −3000 Hz (44, 40 
 | L2C (4 MS/s) | 5.2…5.3 → 4.1…4.3 % | ≤ 0.02 dB | 1.11 → 1.14 m |
 
 The mean code phase differs by less than 0.1 m here too, and the pilot is found after the same time.
-B2b and B3I (no pilot) lose up to 0.13 dB with the wider limit. These bands have been checked with synthetic
-signals only; a live run with the new version is still open.
+B2b and B3I (no pilot) lose up to 0.13 dB with the wider limit.
+
+Real L2C signals: in 100 s of the recording of 21 December (4 satellites) the tracking took 28 and 24 % less computing in two
+comparisons, with 47 and 48 positions instead of 47. A live run with L2C on 26 December held the strong satellites for ten minutes
+([stage 16](stage16_two_hackrfs.md)). The other bands have been checked with synthetic signals only.
 
 Replay of 120 s of a real recording (GPS and Galileo, 7 satellites found): computing 38 → 24 % of a core,
 the same 85 positions; they differ by 1.4 m in the mean, with a scatter of 12 m to the east. With

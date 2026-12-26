@@ -1233,7 +1233,8 @@ class LiveParams:
     adsb_fetch: Optional[Callable] = None      # tests: replaces the online query
     # stage 12: satellite status. The status in the signal is written every
     # satstatus_every_s to satstatus_file (None: live with the HackRF
-    # satstatus.json in the data folder, on recordings none; "" = off);
+    # satstatus.json in the data folder, second HackRF satstatus_b.json; on recordings
+    # none; "" = off);
     # satstatus_online adds the operators' pages (opt-in).
     satstatus_file: Optional[str] = None
     satstatus_every_s: float = 60.0
@@ -1405,7 +1406,10 @@ class LiveReceiver:
         self._sat_info: Optional[dict] = None
         self.satstatus_path = self.par.satstatus_file
         if self.satstatus_path is None:
-            self.satstatus_path = (os.path.join(satstatus.default_dir(), "satstatus.json")
+            # the second HackRF sees other signals: a file of its own (they would overwrite
+            # each other's)
+            name = "satstatus_b.json" if self.par.label else "satstatus.json"
+            self.satstatus_path = (os.path.join(satstatus.default_dir(), name)
                                    if self._realtime() else "")
         self._iono_seen: set = set()
         self._iono_source = "cache" if self.iono is not None else ""
@@ -3833,7 +3837,8 @@ class LiveReceiver:
         stop = self._stop = stop or threading.Event()
         for rx in (self, self.partner):
             # its process takes a while to start, under full load many seconds
-            if rx is not None and realtime and rx.par.process_for_search:
+            # (a second HackRF in a process of its own does the same there)
+            if isinstance(rx, LiveReceiver) and realtime and rx.par.process_for_search:
                 rx._executor().submit(_search_ready)
         if self.partner is not None:
             self.partner._stop = stop

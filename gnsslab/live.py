@@ -73,9 +73,10 @@ from . import b1i as b1i_mod
 from . import d1nav
 from . import d2nav
 from .b1itracking import B1ITracker
+from . import g2 as g2_mod
 from . import glonass as glo
 from . import gnav
-from .glotracking import GlonassTracker
+from .glotracking import G2Tracker, GlonassTracker
 from . import l5 as l5_mod
 from . import e5a as e5a_mod
 from . import b2a as b2a_mod
@@ -120,10 +121,12 @@ SYSTEM_INFO = {
     "e6": (E6Tracker, 1000, e6_mod.PRNS, "Galileo E6", 20),
     # B3 band at 1268.52 MHz (stage 19): the B1I messages D1 and D2 (GEO)
     "b3i": (B3ITracker, 1000, b3i_mod.PRNS, "BeiDou B3I", 20),
+    # G2 band at 1246 MHz (stage 21): GLONASS L2OF, the message of L1OF
+    "g2": (G2Tracker, 1000, g2_mod.PRNS, "GLONASS G2", 1),
 }
 # L5, E5b and L2 band: code modules of the signals (OWN_BANDS)
 BAND_MODULES = {"l5": l5_mod, "e5a": e5a_mod, "b2a": b2a_mod, "e5b": e5b_mod, "b2b": b2b_mod,
-                "e6": e6_mod, "b3i": b3i_mod,
+                "e6": e6_mod, "b3i": b3i_mod, "g2": g2_mod,
                 "l2c": l2c_mod}
 # what one search resolves [ms] where that is more than a tracking step: the CM code
 SEARCH_PERIOD_MS = {"l2c": l2c_mod.PERIOD_MS}
@@ -131,13 +134,13 @@ SEARCH_PERIOD_MS = {"l2c": l2c_mod.PERIOD_MS}
 CARRIER = {"b1i": b1i_mod.F_CARRIER, "glonass": glo.F_CENTER,
            "l5": l5_mod.F_L5, "e5a": l5_mod.F_L5, "b2a": l5_mod.F_L5,
            "e5b": e5b_mod.F_E5B, "b2b": e5b_mod.F_E5B, "l2c": l2c_mod.F_L2, "e6": e6_mod.F_E6,
-           "b3i": b3i_mod.F_B3I}
+           "b3i": b3i_mod.F_B3I, "g2": g2_mod.F_CENTER}
 # live sample rate of the L5 and E5b band: 10 MS/s keeps the main lobe of the 10.23-Mchip/s
 # codes well enough (synthetic tests) and halves the tracking load of 20 MS/s
 # orbit of a signal: the almanac of the system on L1 (stage 10: L5 band; B1I)
 ORBIT_SYSTEM = {"l5": "gps", "e5a": "galileo", "b2a": "beidou", "b1i": "beidou",
                 "e5b": "galileo", "b2b": "beidou", "l2c": "gps", "e6": "galileo",
-                "b3i": "beidou"}
+                "b3i": "beidou", "g2": "glonass"}
 L5_LIVE_FS = 10e6
 # attempts to find a satellite again after a data gap: (wait since the attempt before [s],
 # integration [ms]). A satellite at 35 dB-Hz was found in 16 of 25 searches of 40 ms and
@@ -1017,7 +1020,7 @@ class EphemerisCache:
         for p, e in self.ephemerides.items():
             if e.get("week") is None:
                 continue
-            limit = gnav.EPH_VALID_S if e.get("system") == "glonass" else EPH_VALID_S
+            limit = gnav.EPH_VALID_S if e.get("system") in ("glonass", "g2") else EPH_VALID_S
             if abs(e["week"] * nv.WEEK_S + e["toe"] - gps_s) <= limit:
                 out[p] = e
         return out
@@ -1302,7 +1305,8 @@ class LiveChannel:
 
     @property
     def glonass(self) -> bool:
-        return self.system == "glonass"
+        """L1OF or L2OF (stage 21): the same message."""
+        return self.system in ("glonass", "g2")
 
     @property
     def l5band(self) -> bool:
@@ -1965,7 +1969,7 @@ class LiveReceiver:
                 return None
             return po.satellite_position(e, t % nv.WEEK_S)
 
-        if system == "glonass":
+        if system in ("glonass", "g2"):
             # almanacs are kept by orbital slot; a channel is shared by two antipodal
             # satellites and lies below the horizon only if all its satellites do
             slots = {k: a for k, a in self.almanac.items.items() if a.get("system") == "glonass"}
@@ -2000,7 +2004,7 @@ class LiveReceiver:
         offset; only where an almanac (14 days) or a cached ephemeris (1 day) and
         place and time are known. GLONASS is left out (channels shared by two)."""
         obs = self._observer()
-        if obs is None or system == "glonass":
+        if obs is None or system in ("glonass", "g2"):
             return {}
         t, ecef, _ = obs
         ecef = np.asarray(ecef, float)
@@ -2155,7 +2159,7 @@ class LiveReceiver:
         for lc in self.channels.values():
             tr = lc.tracker
             n = tr.k - tr.k0
-            if lc.system == "glonass" or n < 3 * lc.periods_per_s:
+            if lc.system in ("glonass", "g2") or n < 3 * lc.periods_per_s:
                 continue                                          # still pulling in
             f = float(np.mean(tr.data["f_carrier"][n - lc.periods_per_s:n]))
             orbit = po.sat_id(ORBIT_SYSTEM.get(lc.system, lc.system), tr.prn)
@@ -2271,7 +2275,7 @@ class LiveReceiver:
         C30, C39 and C40 in 0 of 11 tries, in 200 ms in 30 of 33). Only a few
         Doppler steps of one satellite are tried, so CONFIRM_Z is enough: without
         a signal the significance stayed below 7 in 1848 tries."""
-        if f.get("system", "gps") not in OWN_BANDS:
+        if f.get("system", "gps") not in OWN_BANDS or f["system"] == "g2":
             return self._refresh(f)
         if f["system"] in L2_BAND:
             return self._refresh(f, ms=CONFIRM_MS)
@@ -2306,8 +2310,9 @@ class LiveReceiver:
             par = bds.acq_params(self.fs, doppler_step=25.0, **kw)
         elif system == "b1i":
             par = b1i_mod.acq_params(self.fs, doppler_step=25.0 if narrow else 125.0, **kw)
-        elif system == "glonass":
-            par = glo.acq_params(self.fs, doppler_step=25.0 if narrow else 125.0, **kw)
+        elif system in ("glonass", "g2"):
+            par = BAND_MODULES.get(system, glo).acq_params(
+                self.fs, doppler_step=25.0 if narrow else 125.0, **kw)
         elif system in L2_BAND:
             # few blocks of 20 ms: at least 100 ms; one satellite, few Doppler steps
             kw["ms"] = max(100, search_ms(system, ms))
@@ -2776,7 +2781,7 @@ class LiveReceiver:
                             f"{beta})")
 
     def _navigation_glonass(self, lc: LiveChannel) -> None:
-        """L1OF: decode the stored window (36 s hold a whole 30-s frame); the
+        """L1OF, L2OF: decode the stored window (36 s hold a whole 30-s frame); the
         time of the strings comes from tk (string 1), the day from NT/N4."""
         tr = lc.tracker.track(copy=False)
         ch = gnav.decode_track(tr, self.leap_other if self.leap_other is not None else 18)
@@ -3111,7 +3116,7 @@ class LiveReceiver:
             return
         have, need = [], []
         for lc in self.channels.values():
-            if lc.system in OWN_BANDS and lc.eph is not None and not lc.eph.get("health", 0):
+            if lc.system in OWN_BANDS and not lc.glonass and lc.eph is not None and not lc.eph.get("health", 0):
                 if lc.time_mark is None:
                     need.append(lc)
                 elif lc.time_mark is not lc.shared:
@@ -3458,7 +3463,7 @@ class LiveReceiver:
             n_has = sum(1 for _, p in self._e6_pages.get(lc.prn, ()) if p is not None)
             state = (f"C/NAV: {len(lc.has_seen)} pages, HAS {n_has}" if lc.has_seen
                      else "PLL, waiting for a C/NAV page (1 s)")
-        elif lc.l5band and lc.system not in ("e5b", "b3i"):
+        elif lc.l5band and lc.system not in ("e5b", "b3i", "g2"):
             what = {"l5": "a message (6 s)", "e5a": "a page (10 s)", "b2a": "a frame (3 s)",
                     "b2b": "a frame (1 s)", "l2c": "a message (12 s)"}
             state = (lc.l5note or "ephemeris") if lc.l5msgs else \
@@ -3625,6 +3630,7 @@ class LiveReceiver:
                 "isb_e5b_m": last.isb_e5b_m,
                 "isb_b2b_m": last.isb_b2b_m,
                 "isb_b3i_m": last.isb_b3i_m,
+                "isb_g2_m": last.isb_g2_m,
                 "space_weather": None if self.space is None else self.space.summary(),
                 "integrity": last.integrity,
             }

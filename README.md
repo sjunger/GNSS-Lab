@@ -68,13 +68,14 @@ channels:
 | 18 | BeiDou PPP-B2b (BDS-SIS-ICD-PPP-B2b-1.0): the corrections of the BeiDou-3 GEOs in the E5b band – GEO codes, the B-CNAV3 frame (same LDPC matrix), message types 1–7 (mask, orbit, clock, code biases, URA), the IOD rules, applied in a position for GPS L1 C/A, BeiDou B1C, Galileo E1/E5b. **Synthetic signals only:** from Central Europe just one GEO (C60) rises above the horizon, by 1.7°; a real E5b recording shows none | done (synthetic) | `gnsslab pppb2b`, `pos --pppb2b` → [docs](docs/stage18_pppb2b.md) |
 | 19 | BeiDou B3I (1268.52 MHz, BDS-SIS-ICD-B3I-1.0): Gold codes of 10.23 Mchip/s, D1 (MEO/IGSO) and D2 (GEO, beta) as on B1I, clock without T_GD, position, live with a reading process of its own, gap search, user interface. Real signals at the window (22 December 2026, SPK6618H): 4 satellites, 37–45 dB-Hz, position 11 m from the reference at PDOP 9.4. Live (10 min): nothing dropped, 544 positions, first after 56 s, 24 m (median) at PDOP 14–52. D2 synthetic only | done | `gnsslab record --band b3`, `--system b3i` → [docs](docs/stage19_b3i.md) |
 | 20 | Own reception of aircraft (ADS-B, Mode S, 1090 MHz): demodulator, CRC, positions, velocity, call sign, NIC/NACp – live with a HackRF of its own or from a recording, map and table in the user interface. **Synthetic signals and published messages only**, first reception still to come; handed to the guard during a live run (`live --aircraft`) | in progress | `gnsslab aircraft` → [docs](docs/stage20_aircraft.md) |
+| 21 | GLONASS L2OF (G2, 1246 MHz + k · 437.5 kHz, ICD edition 5.1): the code and the strings of L1OF on other carriers, clock with the L1–L2 delay Δτn of the message, position, live with a reading process of its own, gap search, user interface, pair check G1–G2 of the guard. **Synthetic signals only**, a real recording is still to come | done (synthetic) | `gnsslab record --band g2`, `--system g2` → [docs](docs/stage21_g2.md) |
 
 Planned and possible extensions:
 
 | Item | Content | Status |
 |---|---|---|
 | – | GLONASS position from real signals: the first recording (through a window) decoded three satellites without bit errors; a position needs a fourth – recording outdoors. | open |
-| – | Other bands: GLONASS G2 and BeiDou B2I (sent by older BeiDou satellites only). Recording plans exist (`gnsslab bands`, `record --band`), processing does not. All other bands are processed: L5 (stage 10), E5b (14), L2C (15), E6 (17), B3I (19). | open |
+| – | Another signal: BeiDou B2I (sent by older BeiDou satellites only). A recording plan exists (`gnsslab bands`, `record --band e5b`), processing does not. All other bands are processed: L5 (stage 10), E5b (14), L2C (15), E6 (17), B3I (19), GLONASS G2 (21). | open |
 
 > **Renamed.** Until December 2026 the project was called *GPS-Lab*. The
 > command `gpslab` still works as an alias of `gnsslab`; settings, the
@@ -181,7 +182,7 @@ centre and filter for one of them:
 | `l5` | 1176.45 MHz | 20 MS/s | GPS L5, Galileo E5a, BeiDou B2a (all processed, stage 10) | processed |
 | `e5b` | 1207.14 MHz | 20 MS/s | Galileo E5b, BeiDou B2b (processed, stage 14); BeiDou B2I (record only) | processed |
 | `l2` | 1227.6 MHz | 4 MS/s | GPS L2C (stage 15) | processed |
-| `g2` | 1245.78 MHz | 10 MS/s | GLONASS L2OF | record only |
+| `g2` | 1245.78 MHz | 10 MS/s | GLONASS L2OF (stage 21) | processed |
 | `b3` | 1268.52 MHz | 20 MS/s | BeiDou B3I (stage 19) | processed |
 | `e6` | 1278.75 MHz | 12 MS/s | Galileo E6 (HAS) | `gnsslab has` (stage 17; no position yet) |
 

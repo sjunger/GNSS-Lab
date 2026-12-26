@@ -1133,13 +1133,14 @@ class Guard:
 
 def same_satellite(ids) -> List[tuple]:
     """(id near 1.57 GHz, id on a lower band) of every satellite present on both: GPS L1 with
-    L2C or L5, Galileo E1 with E5a or E5b, BeiDou B1C (else B1I) with B2a, B2b or B3I."""
+    L2C or L5, Galileo E1 with E5a or E5b, BeiDou B1C (else B1I) with B2a, B2b or B3I, GLONASS G1 with G2 (by channel)."""
     from . import position as po
     have = set(ids)
     out = []
     for uppers, lowers in (((0,), (po.L2C_ID, po.L5_ID)),
                            ((po.GAL_ID,), (po.E5A_ID, po.E5B_ID)),
-                           ((po.BDS_ID, po.B1I_ID), (po.B2A_ID, po.B2B_ID, po.B3I_ID))):
+                           ((po.BDS_ID, po.B1I_ID), (po.B2A_ID, po.B2B_ID, po.B3I_ID)),
+                           ((po.GLO_ID,), (po.G2_ID,))):
         for n in range(1, 64):
             a = next((u + n for u in uppers if u + n in have), None)
             b = next((w + n for w in lowers if w + n in have), None)
@@ -1152,7 +1153,7 @@ def _upper_label(i: int) -> str:
     from . import position as po
     if po.is_b1i(i):
         return f"C{i - po.B1I_ID:02d} B1I"
-    band = "E1" if po.is_galileo(i) else "B1C" if po.is_beidou(i) else "L1"
+    band = "E1" if po.is_galileo(i) else "B1C" if po.is_beidou(i) else "G1" if po.is_glonass(i) else "L1"
     return f"{po.sat_label(i)} {band}"
 
 
@@ -1236,7 +1237,7 @@ def second_band_positions(path: str):
                     else {"G": "GPS", "E": "E1", "C": "B1C", "S": "SBAS", "R": "GLONASS"}
                     .get(po.sat_label(i)[0], "?") for i in ids})
     band = "L1 band" if not ids or min(ids) <= po.L5_ID else \
-        "B3 band" if min(ids) > po.B3I_ID else "L2 band" if min(ids) > po.L2C_ID else \
+        "G2 band" if min(ids) > po.G2_ID else "B3 band" if min(ids) > po.B3I_ID else "L2 band" if min(ids) > po.L2C_ID else \
         "E5b band" if min(ids) > po.E5B_ID else "L5 band"
     epochs.sort(key=lambda e: e[0])
     return f"{band} ({', '.join(kinds)})", epochs

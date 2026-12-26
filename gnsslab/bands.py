@@ -71,7 +71,8 @@ L2_BAND = ("l2c",)                        # 1227.60 MHz, stage 15 (1.023 Mchip/s
 B3_BAND = ("b3i",)                        # 1268.52 MHz, stage 19 (BeiDou B3I, D1/D2)
 FAST_CODES = L5_BAND + E5B_BAND + B3_BAND
 E6_BAND = ("e6",)                         # 1278.75 MHz, stage 17 (HAS corrections only)
-OWN_BANDS = FAST_CODES + L2_BAND + E6_BAND  # signals in a band of their own
+G2_BAND = ("g2",)                         # 1246 MHz + k · 437.5 kHz, stage 21 (GLONASS L2OF)
+OWN_BANDS = FAST_CODES + L2_BAND + E6_BAND + G2_BAND  # signals in a band of their own
 
 G2_BASE, G2_STEP = 1246e6, 437.5e3       # GLONASS L2OF: 1246 MHz + k · 437.5 kHz
 
@@ -103,8 +104,9 @@ BANDS: Dict[str, Band] = {b.name: b for b in (
         Signal("GPS L2C", 1227.6e6, 1.023e6, "done", "stage 15: CM + CL chip by chip, CNAV"),
     ), "gnsslab pos FILE --system l2c"),
     Band("g2", "GLONASS L2OF (G2)", G2_BASE - G2_STEP / 2, 10e6, 9e6, (
-        Signal("GLONASS L2OF", G2_BASE, 0.511e6, "planned", "FDMA k = −7 … +6, 437.5 kHz"),
-    )),
+        Signal("GLONASS L2OF", G2_BASE, 0.511e6, "done",
+               "stage 21: FDMA k = −7 … +6, 437.5 kHz, message as on L1"),
+    ), "gnsslab pos FILE --system g2"),
     Band("b3", "BeiDou B3I", 1268.52e6, 20e6, 20e6, (
         Signal("BeiDou B3I", 1268.52e6, 10.23e6, "done",
                "stage 19: B3I tracked, D1 and D2 (beta), clock without T_GD"),
@@ -153,6 +155,8 @@ def band_for_system(system: str) -> Band:
         return get("l2")
     if "b3i" in parts:
         return get("b3")
+    if "g2" in parts:
+        return get("g2")
     if "glonass" in parts:
         return get("glonass")
     return get("l1")

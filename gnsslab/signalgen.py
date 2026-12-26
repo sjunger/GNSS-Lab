@@ -147,6 +147,9 @@ def carrier_of(system: str, prn: int = 0) -> float:
     if system == "glonass":                       # FDMA: prn = channel id k + 8
         from .glonass import carrier
         return carrier(prn)
+    if system == "g2":                            # stage 21
+        from .g2 import carrier
+        return carrier(prn)
     if system == "b1i":
         from .b1i import F_CARRIER
         return F_CARRIER
@@ -163,7 +166,7 @@ def chip_rate_of(system: str) -> float:
     if system in ("l5", "e5a", "b2a", "e5b", "b2b", "b3i"):
         from .l5 import F_CHIP as F_L5_CHIP
         return F_L5_CHIP
-    if system == "glonass":
+    if system in ("glonass", "g2"):
         from .glonass import F_CHIP as F_GLO_CHIP
         return F_GLO_CHIP
     if system == "b1i":
@@ -320,7 +323,7 @@ class Generator:
                 self.bits.append(b)
                 self.frame_lead.append(lead)
                 continue
-            if s.system == "glonass":                     # 10-ms symbols (stage 9)
+            if s.system in ("glonass", "g2"):                     # 10-ms symbols (stage 9)
                 from . import gnav
                 n_sym = int(np.ceil(duration * 100 * 1.01)) + 3
                 if s.nav_bits is not None:
@@ -401,7 +404,7 @@ class Generator:
             elif s.system == "b3i":
                 from .b3i import code as b3i_code
                 self.codes.append(b3i_code(s.prn))
-            elif s.system == "glonass":
+            elif s.system in ("glonass", "g2"):
                 from .glonass import code as glo_code
                 self.codes.append(glo_code())
             elif s.system == "l5":
@@ -430,7 +433,7 @@ class Generator:
             else:
                 raise ValueError(f"unknown system {s.system!r} "
                                  "(gps, galileo, beidou, b1i, glonass, l5, e5a, b2a, e5b, b2b, "
-                                 "l2c, e6, b3i)")
+                                 "l2c, e6, b3i, g2)")
         # jammers: own random generator so that the base noise stays unchanged
         self.rng_jam = np.random.default_rng(None if sz.seed is None else sz.seed + 7919)
 
@@ -563,7 +566,7 @@ class Generator:
                 part = a * env * np.exp(1j * (2 * np.pi * cycles + s.carrier_phase))
                 sig += part * _window(tau, s.start_s, s.end_s)
                 continue
-            if s.system == "glonass":
+            if s.system in ("glonass", "g2"):
                 from . import glonass as gl
                 ms = np.floor_divide(code_idx, gl.CODE_LEN) + self.frame_lead[i]
                 env = code[code_idx % gl.CODE_LEN] * bits[np.floor_divide(ms, 10) % len(bits)]

@@ -56,6 +56,9 @@ def _lam(eph_or_sat) -> float:
         if eph_or_sat.get("system") == "glonass":              # FDMA: per channel
             from .glonass import carrier
             return C / carrier(eph_or_sat["prn"])
+        if eph_or_sat.get("system") == "g2":
+            from .g2 import carrier
+            return C / carrier(eph_or_sat["prn"])
         if eph_or_sat.get("system") == "l2c":
             from .l2c import F_L2
             return C / F_L2
@@ -150,7 +153,7 @@ def clock_drift(eph: dict, t: float) -> float:
     """Rate of the satellite clock correction [s/s] (a_f1 + 2·a_f2·(t − t_oc))."""
     if eph.get("system") == "sbas":
         return min(eph["navs"], key=lambda n: abs(t - n["t0"]))["af1"]
-    if eph.get("system") == "glonass":                # −τn + γn·(t − tb)
+    if eph.get("system") in ("glonass", "g2"):                # −τn + γn·(t − tb)
         return eph["gamma"]
     return eph["af1"] + 2 * eph["af2"] * nav._time_diff(t, eph["toc"])
 
@@ -445,6 +448,8 @@ class Estimator:
         self._isb_b2b_n = 0
         self.isb_b3i: Optional[float] = None      # stage 19: GPS–BeiDou B3I bias [m], likewise
         self._isb_b3i_n = 0
+        self.isb_g2: Optional[float] = None       # stage 21: bias of GLONASS G2 [m], likewise
+        self._isb_g2_n = 0
         # stage 16: what the tie of a second HackRF leaves [m], mean over dev_n epochs
         self.dev: Optional[float] = None
         self._dev_n = 0
@@ -634,6 +639,10 @@ class Estimator:
             self._isb_b3i_n = min(self._isb_b3i_n + 1, 100)
             self.isb_b3i = snapshot.isb_b3i_m if self.isb_b3i is None else \
                 self.isb_b3i + (snapshot.isb_b3i_m - self.isb_b3i) / self._isb_b3i_n
+        if snapshot is not None and snapshot.isb_g2_m is not None:
+            self._isb_g2_n = min(self._isb_g2_n + 1, 100)
+            self.isb_g2 = snapshot.isb_g2_m if self.isb_g2 is None else \
+                self.isb_g2 + (snapshot.isb_g2_m - self.isb_g2) / self._isb_g2_n
         if snapshot is not None:
             # E5b band: the clock reference (the system with more satellites) may change
             # from epoch to epoch – kept as the bias of B2b against E5b in both cases
@@ -646,12 +655,12 @@ class Estimator:
                     self.isb_b2b + (d - self.isb_b2b) / self._isb_b2b_n
         if (self.isb is not None or self.isb_bds is not None or self.isb_b1i is not None
                 or self.isb_b2b is not None or self.isb_if is not None
-                or self.isb_b3i is not None) and corr.isb != "fixed":
+                or self.isb_b3i is not None or self.isb_g2 is not None) and corr.isb != "fixed":
             # the filter has no bias states: it uses the averaged estimates
             corr_f = po.replace(corr, isb="fixed", isb_m=self.isb or 0.0,
                                 isb_bds_m=self.isb_bds or 0.0, isb_b1i_m=self.isb_b1i or 0.0,
                                 isb_b2b_m=self.isb_b2b or 0.0, isb_if_m=self.isb_if or 0.0,
-                                isb_b3i_m=self.isb_b3i or 0.0)
+                                isb_b3i_m=self.isb_b3i or 0.0, isb_g2_m=self.isb_g2 or 0.0)
         else:
             corr_f = corr
         # velocity to start the filter with: only one that a fifth satellite confirms.
@@ -704,6 +713,7 @@ class Estimator:
             sol.isb_bds_m = self.isb_bds
             sol.isb_b1i_m = self.isb_b1i
             sol.isb_b3i_m = self.isb_b3i
+            sol.isb_g2_m = self.isb_g2
             sol.dev_m = self.dev
             sol.isb_if_m = self.isb_if
         if sol is not None and snapshot is not None:

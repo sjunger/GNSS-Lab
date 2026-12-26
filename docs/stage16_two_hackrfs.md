@@ -302,7 +302,7 @@ live and replayed). 95 % are within 14 m, the largest is 53 m, 2 single epochs e
 these runs.
 
 **Galileo and BeiDou (since 26 December 2026):** the check also takes Galileo E1 with E5a or E5b and
-BeiDou B1C (else B1I) with B2a, B2b or B3I, so a spoofer of the L1 band has to match the lower band
+BeiDou B1C (else B1I) with B2a, B2b or B3I, GLONASS G1 with G2, so a spoofer of the L1 band has to match the lower band
 of three systems. The range rate needed a change for it: the tracking values come every 4 ms on E1 and
 every 10 ms on B1C, not every ms. Checked with synthetic channels only: all stored runs with two HackRFs used
 L2C, where neither system has a signal. A run with L1 and L5/E5a/B2a is still to come; constant

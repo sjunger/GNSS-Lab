@@ -169,6 +169,9 @@ class Track:
         if self.system == "glonass":
             from .glonass import label
             return label(self.prn)
+        if self.system == "g2":
+            from .glonass import label
+            return label(self.prn) + " G2"
         if self.system == "l5":
             return f"G{self.prn:02d} L5"
         if self.system == "l2c":
@@ -914,6 +917,9 @@ def track_channel(path: str, start: ChannelStart, par: TrackParams) -> Track:
     elif start.system == "glonass":
         from .glotracking import GlonassTracker
         v = GlonassTracker(reader, start, par, capacity=n_max)
+    elif start.system == "g2":
+        from .glotracking import G2Tracker
+        v = G2Tracker(reader, start, par, capacity=n_max)
     elif start.system == "l5":
         from .l5tracking import L5Tracker
         v = L5Tracker(reader, start, par, capacity=n_max)
@@ -1013,7 +1019,7 @@ def _key(system: str, prn: int) -> str:
         return f"bds{prn}"
     if system == "b1i":
         return f"b1i{prn}"
-    if system in ("l5", "e5a", "b2a", "e5b", "b2b", "l2c", "e6", "b3i", "glonass", "sbas"):
+    if system in ("l5", "e5a", "b2a", "e5b", "b2b", "l2c", "e6", "b3i", "g2", "glonass", "sbas"):
         return f"{system}_{prn}"              # two systems may have the same number
     return f"gal{prn}" if system == "galileo" else f"prn{prn}"
 

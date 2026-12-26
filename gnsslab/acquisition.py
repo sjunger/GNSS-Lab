@@ -125,10 +125,13 @@ class AcqParams:
         if self.system == "b3i":
             from . import b3i
             return b3i
+        if self.system == "g2":
+            from . import g2
+            return g2
         if self.system != "gps":
             raise ValueError(f"unknown system {self.system!r} "
                              "(gps, galileo, beidou, b1i, glonass, l5, e5a, b2a, e5b, b2b, l2c, "
-                             "e6, b3i)")
+                             "e6, b3i, g2)")
         return None
 
     @property
@@ -351,13 +354,14 @@ def correlate_for(iq: np.ndarray, par: "AcqParams", prns: Sequence[int],
     stays free of a phase seam); the results are joined per channel."""
     dopplers = par.dopplers() if dopplers is None else dopplers
     ms = par.ms if ms is None else ms
-    if par.system != "glonass":
+    if par.system not in ("glonass", "g2"):
         return correlate(iq, par.fs, ms, dopplers, prns, par.code_doppler, surface_prns,
                          period_ms=par.period_ms, replicas=par.replicas(), carrier=par.carrier)
-    from .glonass import offset
+    offset = par._module().offset
     parts = [correlate(iq, par.fs, ms, dopplers + offset(p), [p], par.code_doppler,
                        [p] if p in surface_prns else (), period_ms=par.period_ms,
-                       replicas=par.replicas(), carrier_offset=offset(p)) for p in prns]
+                       replicas=par.replicas(), carrier_offset=offset(p),
+                       carrier=par.carrier) for p in prns]
     out = {"n": parts[0]["n"], "k": parts[0]["k"], "surfaces": {}}
     for key in ("profile", "best_row", "best_di", "best_val", "mean"):
         out[key] = np.concatenate([r[key] for r in parts])

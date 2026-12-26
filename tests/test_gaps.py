@@ -158,6 +158,7 @@ def test_band_from_the_centre_frequency():
     assert gaps.band_of(1207.14e6) == "e5b"
     assert gaps.band_of(1227.6e6) == "l2c"
     assert gaps.band_of(1268.52e6) == "b3i"
+    assert gaps.band_of(1245.78125e6) == "g2"
     assert gaps.band_of(1601.71875e6) == "glonass"
     assert gaps.band_of(1575.42e6) == gaps.band_of(None) == "gps"
     with pytest.raises(ValueError):

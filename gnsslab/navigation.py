@@ -479,7 +479,7 @@ def clock_correction(eph: dict, t: float, with_tgd: bool = True) -> float:
         return d1nav.clock_correction(eph, t - d1nav.BDT_GPS_S, with_tgd)
     if eph.get("system") == "gps_if":                 # stage 16: applied per band before
         return 0.0
-    if eph.get("system") == "glonass":                # stage 9: −τn + γn·(t − tb)
+    if eph.get("system") in ("glonass", "g2"):                # stage 9: −τn + γn·(t − tb)
         from . import gnav
         return gnav.clock_correction(eph, t)
     if eph.get("system") in ("l5", "l2c"):            # CNAV: −T_GD + ISC_L5I5 or ISC_L2C

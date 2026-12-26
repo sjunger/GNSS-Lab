@@ -1,4 +1,4 @@
-"""Stage 9: tracking of GLONASS L1OF.
+"""Stages 9 and 21: tracking of GLONASS L1OF and L2OF (G2Tracker: other carriers).
 
 The GLONASS channel is the GPS channel (tracking.ChannelTracker) with the
 511-chip code at 0.511 Mchip/s, seen through the frequency offset of its
@@ -22,7 +22,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import glonass as glo
+from . import g2, glonass as glo
 from .tracking import ChannelTracker
 
 
@@ -49,13 +49,15 @@ class GlonassTracker(ChannelTracker):
     CHIP_RATE = glo.F_CHIP
     CARRIER = glo.F_BASE
     SECONDARY = glo.MEANDER
+    BAND = glo                                           # module with carrier() and offset()
 
     def __init__(self, source, start, par, capacity: int = 0, window_ms=None,
-                 fc: float = glo.F_CENTER):
-        self.CARRIER = glo.carrier(start.prn)            # code Doppler aiding per channel
+                 fc: Optional[float] = None):
+        fc = self.BAND.F_CENTER if fc is None else fc
+        self.CARRIER = self.BAND.carrier(start.prn)            # code Doppler aiding per channel
         if par.coh_ms not in (1, 2, 5, 10):
             par = replace(par, coh_ms=10)               # coherent at most over one meander chip
-        src = glo.ShiftedSource(source, glo.offset(start.prn, fc), par.fs)
+        src = glo.ShiftedSource(source, self.BAND.offset(start.prn, fc), par.fs)
         super().__init__(src, start, par, capacity, window_ms)
 
     def _code(self, prn: int) -> np.ndarray:
@@ -63,3 +65,9 @@ class GlonassTracker(ChannelTracker):
 
     def _boundary(self, hist: np.ndarray) -> Optional[int]:
         return meander_boundary(hist)
+
+
+class G2Tracker(GlonassTracker):
+    SYSTEM = "g2"
+    CARRIER = g2.F_BASE
+    BAND = g2

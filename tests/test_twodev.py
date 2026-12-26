@@ -501,10 +501,13 @@ def _other_channel(kind, prn, rx, fs=4e6, duration=60.0, delay_m=0.0):
 def test_pairs_of_all_systems():
     from gnsslab import guard as gd
     ids = [5, po.L5_ID + 5, 7, po.GAL_ID + 3, po.E5B_ID + 3, po.GAL_ID + 4, po.BDS_ID + 30,
-           po.B1I_ID + 30, po.B2A_ID + 30, po.B1I_ID + 8, po.B3I_ID + 8, po.E5A_ID + 9]
+           po.B1I_ID + 30, po.B2A_ID + 30, po.B1I_ID + 8, po.B3I_ID + 8, po.E5A_ID + 9,
+           po.GLO_ID + 11, po.G2_ID + 11, po.G2_ID + 4]
     assert gd.same_satellite(ids) == [
         (5, po.L5_ID + 5), (po.GAL_ID + 3, po.E5B_ID + 3),
-        (po.B1I_ID + 8, po.B3I_ID + 8), (po.BDS_ID + 30, po.B2A_ID + 30)]
+        (po.B1I_ID + 8, po.B3I_ID + 8), (po.BDS_ID + 30, po.B2A_ID + 30),
+        (po.GLO_ID + 11, po.G2_ID + 11)]
+    assert gd._upper_label(po.GLO_ID + 11) == "R+03 G1"
     assert [gd._upper_label(i) for i in (5, po.GAL_ID + 3, po.B1I_ID + 8, po.BDS_ID + 30)] == \
         ["G05 L1", "E03 E1", "C08 B1I", "C30 B1C"]
 

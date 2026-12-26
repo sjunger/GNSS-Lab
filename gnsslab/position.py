@@ -180,7 +180,7 @@ def satellite_position(eph: dict, t: float) -> np.ndarray:
     if eph.get("system") in ("b1i", "b3i"):           # D1 (stage 7 step 7, 19), incl. GEO
         from . import d1nav
         return d1nav.satellite_position(eph, t - d1nav.BDT_GPS_S)
-    if eph.get("system") == "glonass":                # stage 9: state vector, PZ-90.02
+    if eph.get("system") in ("glonass", "g2"):        # stages 9, 21: state vector, PZ-90.02
         from . import gnav
         return gnav.satellite_position(eph, t)
     if eph.get("system") in ("l5", "l2c"):            # stages 10, 15: CNAV
@@ -256,23 +256,27 @@ L2C_ID = 1300         # GPS PRN n on L2C = L2C_ID + n (stage 15) – a band of i
 IF_ID = 1400          # GPS PRN n, ionosphere-free from two bands = IF_ID + n (stage 16)
 E6_ID = 1500          # Galileo En on E6 = E6_ID + n (stage 17; HAS only, no measurement)
 B3I_ID = 1600         # BeiDou Cn on B3I = B3I_ID + n (stage 19) – a band of its own
+G2_ID = 1700         # GLONASS FDMA channel k on G2 = G2_ID + k + 8 (stage 21)
 # GNSS whose receiver bias against GPS can be estimated, and the field that holds it
 ISB_SYSTEMS = ("galileo", "beidou", "b1i", "glonass", "e5a", "b2a", "e5b", "b2b", "gps_if",
-               "b3i")
+               "b3i", "g2")
 ISB_FIELD = {"galileo": "isb_m", "beidou": "isb_bds_m", "b1i": "isb_b1i_m",
              "glonass": "isb_glo_m", "e5a": "isb_e5a_m", "b2a": "isb_b2a_m",
-             "e5b": "isb_e5b_m", "b2b": "isb_b2b_m", "gps_if": "isb_if_m", "b3i": "isb_b3i_m"}
+             "e5b": "isb_e5b_m", "b2b": "isb_b2b_m", "gps_if": "isb_if_m", "b3i": "isb_b3i_m",
+             "g2": "isb_g2_m"}
 
 
 def sat_id(system: str, prn: int) -> int:
     return {"galileo": GAL_ID, "sbas": SBAS_ID, "beidou": BDS_ID,
             "b1i": B1I_ID, "glonass": GLO_ID, "l5": L5_ID, "e5a": E5A_ID,
             "b2a": B2A_ID, "e5b": E5B_ID, "b2b": B2B_ID, "l2c": L2C_ID,
-            "e6": E6_ID, "b3i": B3I_ID}.get(system, 0) + prn
+            "e6": E6_ID, "b3i": B3I_ID, "g2": G2_ID}.get(system, 0) + prn
 
 
 def sat_label(i: int) -> str:
     """Readable name of a satellite id: 'E11', 'G05', 'S121', 'C30' or 'R+03'."""
+    if i > G2_ID:
+        return f"R{i - G2_ID - 8:+03d} G2"
     if i > B3I_ID:
         return f"C{i - B3I_ID:02d} B3I"
     if i > E6_ID:
@@ -359,10 +363,17 @@ def is_e6(i: int) -> bool:
 
 
 def is_b3i(i: int) -> bool:
-    return i > B3I_ID
+    return B3I_ID < i <= G2_ID
+
+
+def is_g2(i: int) -> bool:
+    """GLONASS L2OF, by frequency channel (stage 21)."""
+    return i > G2_ID
 
 
 def system_of(i: int) -> str:
+    if is_g2(i):
+        return "g2"
     if is_b3i(i):
         return "b3i"
     if is_e6(i):
@@ -411,6 +422,9 @@ def carrier_hz(sat: int) -> float:
     if is_b1i(sat):
         from .b1i import F_CARRIER
         return F_CARRIER
+    if is_g2(sat):
+        from .g2 import carrier
+        return carrier(sat - G2_ID)
     if is_b3i(sat):
         from .b3i import F_B3I
         return F_B3I
@@ -519,10 +533,13 @@ def glonass_channel_bias(solutions: Sequence["Solution"]) -> Optional[dict]:
     band). Only a diagnosis – the filter would take a constant part into its
     clock and a part into the position; the line needs ≥ 3 channels."""
     per: Dict[int, List[float]] = {}
+    # G1, or G2 (stage 21) if there is no G1: other filters, so the bands are not mixed
+    on_l1 = any(is_glonass(sid) for l in solutions for sid in l.residuals)
+    mine, first = (is_glonass, GLO_ID) if on_l1 else (is_g2, G2_ID)
     for l in solutions:
         for sid, r in l.residuals.items():
-            if is_glonass(sid) and r is not None and math.isfinite(r):
-                per.setdefault(sid - GLO_ID - 8, []).append(float(r))
+            if mine(sid) and r is not None and math.isfinite(r):
+                per.setdefault(sid - first - 8, []).append(float(r))
     if not per:
         return None
     ks = sorted(per)
@@ -548,7 +565,7 @@ def channels_from(tracks: Sequence, nav_channels: Sequence,
     ggto = next((k.ggto for k in nav_channels if getattr(k, "ggto", None)), None)
     # E5a and E1 broadcast the same GGTO (F/NAV page 4 and I/NAV word 10)
     bgto = next((k.bgto[1] for k in nav_channels if 1 in (getattr(k, "bgto", None) or {})), None)
-    tau_gps = next((k.tau_gps for k in nav_channels if getattr(k, "system", "") == "glonass"
+    tau_gps = next((k.tau_gps for k in nav_channels if getattr(k, "system", "") in ("glonass", "g2")
                     and getattr(k, "tau_gps", None) is not None), None)
     if any(getattr(k, "system", "gps") in ("galileo", "e5a", "e5b") for k in nav_channels) \
             and ggto is None:
@@ -598,7 +615,7 @@ def channels_from(tracks: Sequence, nav_channels: Sequence,
             period_s = 0.010
         elif system in ("b2a", "b2b"):               # B-CNAV2/3: + 14 s, 1-ms code periods
             tow -= bgto_s(bgto, tow)
-        elif system == "glonass":                    # T_GPS − T_GL = ΔT + τGPS (ICD 4.5):
+        elif system in ("glonass", "g2"):            # T_GPS − T_GL = ΔT + τGPS (ICD 4.5):
             tow += tau_gps or 0.0                    # the fraction τGPS (a few ns)
         elif system in ("b1i", "b3i"):               # D1: time mark already + 14 s; the
             tow -= bgto_s(bgto, tow)                 # offset comes from B1C (A0GPS of D1
@@ -636,6 +653,7 @@ class Solution:
     isb_e5b_m: Optional[float] = None       # estimated bias of Galileo E5b × c [m]
     isb_b2b_m: Optional[float] = None       # estimated Galileo E5b–BeiDou B2b bias × c [m]
     isb_b3i_m: Optional[float] = None       # stage 19: estimated bias of BeiDou B3I × c [m]
+    isb_g2_m: Optional[float] = None        # stage 21: estimated bias of GLONASS G2 × c [m]
     dev_m: Optional[float] = None           # stage 16: remaining offset of the second HackRF [m]
     isb_if_m: Optional[float] = None        # stage 16: bias of the ionosphere-free rows [m]
     integrity: Optional[dict] = None        # stage 6D: EGNOS protection levels (HPL/VPL)
@@ -686,6 +704,7 @@ class Corrections:
     isb_b2b_m: float = 0.0    # bias added to BeiDou B2b pseudoranges when not estimated [m]
     isb_if_m: float = 0.0     # stage 16: bias of the ionosphere-free GPS pseudoranges [m]
     isb_b3i_m: float = 0.0    # stage 19: bias added to BeiDou B3I pseudoranges [m]
+    isb_g2_m: float = 0.0     # stage 21: bias added to GLONASS G2 pseudoranges [m]
     bdgim: Optional[dict] = None              # stage 7: BDGIM α1–α9 (BeiDou ionosphere)
     b1i_iono: Optional[dict] = None           # stage 7 step 7: BeiDou Klobuchar (D1)
     nequick: Optional[dict] = None            # Galileo ai0, ai1, ai2 for NeQuick G (all systems)
@@ -790,7 +809,7 @@ def sat_model(eph: dict, tsv: float, x: np.ndarray, corr: "Corrections", iono: d
                 g = corr.sbas.iono(lla[0], lla[1], az, el, tsv)
             system = eph.get("system")
             f_sig = carrier_hz(sat_id(system or "gps", eph.get("prn", 1)
-                                      if system == "glonass" else 1))
+                                      if system in ("glonass", "g2") else 1))
             g2 = None
             if g is None and corr.bds_d2 is not None:     # BeiDou D2 grid (beta, on B1I)
                 g2 = corr.bds_d2.iono(lla[0], lla[1], az, el, tsv)
@@ -923,7 +942,7 @@ def _estimate_isb(meas: List[Tuple[int, float]], corr: Corrections) -> Tuple[boo
         use = {e: cnt[e] >= 1 and n - cnt[e] >= 1 for e in ISB_SYSTEMS}
     elif corr.isb == "auto":
         use = {e: cnt[e] >= 2 and n - cnt[e] >= 2 for e in ISB_SYSTEMS}
-        for e in ("gps_if", "b3i", "b2b", "e5b", "b2a", "e5a", "b1i", "beidou", "galileo"):
+        for e in ("gps_if", "g2", "b3i", "b2b", "e5b", "b2a", "e5a", "b1i", "beidou", "galileo"):
             if n < 5 + sum(use.values()):
                 use[e] = False
     else:
@@ -995,7 +1014,7 @@ def solve(meas: List[Tuple[int, float]], ephs: Dict[int, dict], t_rx: float,
                         isb_e5a_m=bias.get("e5a"), isb_b2a_m=bias.get("b2a"),
                         isb_e5b_m=bias.get("e5b"), isb_b2b_m=bias.get("b2b"),
                         dev_m=bias.get("device"), isb_if_m=bias.get("gps_if"),
-                        isb_b3i_m=bias.get("b3i"))
+                        isb_b3i_m=bias.get("b3i"), isb_g2_m=bias.get("g2"))
     return None
 
 
@@ -1285,6 +1304,9 @@ def signal_time(eph: dict, rx: np.ndarray, t_rx: float, iono: Optional[dict] = N
             if eph.get("system") == "glonass":           # model scaled to the channel
                 from .glonass import carrier
                 k *= (1575.42e6 / carrier(eph["prn"])) ** 2
+            elif eph.get("system") == "g2":
+                from .g2 import carrier
+                k *= (1575.42e6 / carrier(eph["prn"])) ** 2
             elif eph.get("system") in ("l5", "e5a", "b2a"):
                 from .l5 import F_L5
                 k *= (1575.42e6 / F_L5) ** 2
@@ -1310,7 +1332,7 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
                          b1i_sats: int = 0, glonass: bool = False, l5: bool = False,
                          e5a: bool = False, b2a: bool = False, b1i_geo: bool = False,
                          e5b: bool = False, b2b: bool = False, l2c: bool = False,
-                         b3i: bool = False, b3i_geo: bool = False,
+                         b3i: bool = False, b3i_geo: bool = False, g2: bool = False,
                          range_bias_m: Optional[Dict[int, float]] = None):
     """Signal scenario whose code phases, Dopplers and navigation data match a
     receiver at (lat, lon, height) and the example ephemerides.
@@ -1337,7 +1359,8 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
     example BeiDou-3 MEO orbits); max_sats counts per system. e5b / b2b (stage 14):
     the same for the E5b band at 1207.14 MHz (I/NAV, B-CNAV3). l2c (stage 15): GPS
     L2C at 1227.60 MHz (CNAV). b3i (stage 19): BeiDou B3I at 1268.52 MHz (MEO/IGSO,
-    D1), b3i_geo adds the visible GEOs (D2).
+    D1), b3i_geo adds the visible GEOs (D2). g2 (stage 21): the GLONASS satellites on
+    L2OF at 1245.78125 MHz instead of L1OF.
     """
     from .constants import F_CHIP, F_L1
     from .signalgen import SatSignal, Scenario
@@ -1388,11 +1411,13 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
                 if el >= mask_deg and all(abs(el - o[0]) > 0.01 for o in bds):
                     bds.append((el, prn, eph))
             candidates += sorted(bds, key=lambda c: -c[0])[:max_sats]
-    if glonass:                     # stage 9: GLONASS band only (example slots 1–24)
+    if glonass or g2:               # stage 9: GLONASS band only (example slots 1–24)
         from . import gnav
         candidates = []
         for slot, k in gnav.SLOT_CHANNEL.items():
             eph = gnav.example_for(k + 8, week, t_start, slot)
+            if g2:                              # stage 21: same message, other carriers
+                eph["system"] = "g2"
             _, az, el = signal_time(eph, rx, t_start, atmosphere=False)
             if el >= mask_deg:
                 candidates.append((el, k + 8, eph))
@@ -1436,10 +1461,11 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
         h2, h1, h0 = np.polyfit(tau, tsv - t_start - tau, 2)
         c0 = t_start + h0                              # satellite time at τ = 0
         m = math.ceil(c0 / 0.001)
-        if eph.get("system") == "glonass":             # strings placed from the transmit time
-            from . import glonass as gl
+        if eph.get("system") in ("glonass", "g2"):     # strings placed from the transmit time
+            from . import g2 as g2m, glonass as g1m
+            gl = g2m if g2 else g1m
             f = gl.carrier(prn)
-            sats.append(SatSignal(prn=prn, system="glonass", doppler=h1 * f,
+            sats.append(SatSignal(prn=prn, system=eph["system"], doppler=h1 * f,
                                   doppler_rate=2 * h2 * f, code_phase=gl.F_CHIP * (0.001 * m - c0),
                                   cn0=float(rng.uniform(*cn0)),
                                   carrier_phase=float(rng.uniform(0, 2 * math.pi)),
@@ -1471,6 +1497,9 @@ def scenario_from_orbits(lat: float, lon: float, height: float, t_start: float, 
                               code_phase=code_phase, cn0=float(rng.uniform(*cn0)),
                               carrier_phase=float(rng.uniform(0, 2 * math.pi)),
                               bit_offset_ms=off, nav_tow_s=0.001 * (m - off), nav_week=week))
+    if g2:
+        from .g2 import F_CENTER
+        return Scenario(fs=fs, ppm=ppm, seed=seed, sats=sats, fc=F_CENTER), rx
     if glonass:
         from .glonass import F_CENTER
         return Scenario(fs=fs, ppm=ppm, seed=seed, sats=sats, fc=F_CENTER), rx

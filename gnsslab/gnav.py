@@ -311,7 +311,7 @@ class GloChannel:
     _t0: Optional[float] = None
 
     def as_dict(self) -> dict:
-        return {"prn": self.prn, "system": "glonass", "channel": glo.channel_of(self.prn),
+        return {"prn": self.prn, "system": self.system, "channel": glo.channel_of(self.prn),
                 "bits": self.bits, "strings": [{"period": s.period, "m": s.m,
                                                 "corrected": s.corrected} for s in self.strings],
                 "week": self.week, "time_mark": self.time_mark(),
@@ -349,7 +349,7 @@ def assemble(ch: GloChannel) -> None:
         e.update(toe=toe, toc=toe, week=week, tb=tb_tod, nt=int(f["nt"]), n4=int(n4),
                  slot=int(f["n"]), channel=glo.channel_of(ch.prn), en=int(f["en"]),
                  ft=int(f["ft"]), health=int(f["bn"]) >> 2 | int(f["ln"]),
-                 iode=int(tb_tod // 900), system="glonass", prn=ch.prn, tgd=0.0)
+                 iode=int(tb_tod // 900), system=ch.system, prn=ch.prn, tgd=0.0)
         ch.ephemeris = e
         ch.week = week
     if tod0 is not None and n4 is not None and nt is not None:
@@ -462,7 +462,8 @@ def almanac_position(alm: dict, t_gps: float) -> np.ndarray:
 
 def decode_track(tr, leap_s: int = 18) -> GloChannel:
     sym, per, smp = symbols_from_track(tr)
-    ch = GloChannel(prn=tr.prn, bits=len(sym), leap_s=leap_s)
+    ch = GloChannel(prn=tr.prn, bits=len(sym), leap_s=leap_s,
+                    system="g2" if getattr(tr, "system", "") == "g2" else "glonass")
     ch.strings = find_strings(sym, per, smp)
     assemble(ch)
     return ch
@@ -518,8 +519,10 @@ def satellite_position(eph: dict, t: float) -> np.ndarray:
 def clock_correction(eph: dict, t: float) -> float:
     """Δt_SV [s] in the GPS convention t = t_SV − Δt_SV: GLONASS time =
     t_SV + τn − γn·(t_SV − tb) (3.3.3), so Δt_SV = −τn + γn·(t − tb).
+    On G2 (stage 21) the signal leaves the satellite Δτn later than on L1 (4.4).
     τc and τGPS are left to the receiver clock (GLONASS-only solution)."""
-    return -eph["tau"] + eph["gamma"] * _time_diff(t, eph["toe"])
+    late = eph.get("dtau", 0.0) if eph.get("system") == "g2" else 0.0
+    return -eph["tau"] - late + eph["gamma"] * _time_diff(t, eph["toe"])
 
 
 # --------------------------------------------------------------------------- encoder (tests)

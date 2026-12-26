@@ -131,7 +131,7 @@ def test_both_tabs_at_once(window, tmp_path, monkeypatch):
     flights = modes.example_flights(50.0, 10.0, n=7)
     air, gnss = str(tmp_path / "air.bin"), str(tmp_path / "gnss.bin")
     modes.synth_file(air, flights, 25.0)
-    np.random.default_rng(1).integers(-20, 20, int(2 * 4e6 * 14), dtype=np.int8).tofile(gnss)
+    np.random.default_rng(1).integers(-20, 20, int(2 * 4e6 * 24), dtype=np.int8).tofile(gnss)
     prog = tmp_path / "hackrf_transfer"
     prog.write_text(STAND_IN.format(python=sys.executable, air=air, gnss=gnss))
     prog.chmod(0o755)

@@ -107,14 +107,17 @@ class _Sig:
 
 
 BANDS = {"gps": ("gps",), "l5": ("l5", "e5a", "b2a"), "glonass": ("glonass",),
-         "e5b": ("e5b", "b2b"), "l2c": ("l2c",), "b3i": ("b3i",)}
+         "e5b": ("e5b", "b2b"), "l2c": ("l2c",), "b3i": ("b3i",),
+         "g2": ("g2",)}
 MIN_USABLE = 0.8                          # share of usable probes for a verdict "no gaps"
 PERIOD_MS = {"l2c": 20}                   # code period of the search, 1 ms for the others
 
 
 def band_of(fc: Optional[float]) -> str:
     """Band of the gap search for a centre frequency ("gps" if unknown)."""
-    from . import b3i, e5b, glonass, l2c, l5
+    from . import b3i, e5b, g2, glonass, l2c, l5
+    if fc and abs(fc - g2.F_CENTER) < 5e6:
+        return "g2"
     if fc and abs(fc - b3i.F_B3I) < 5e6:
         return "b3i"
     if fc and abs(fc - l2c.F_L2) < 5e6:
@@ -131,7 +134,7 @@ def band_of(fc: Optional[float]) -> str:
 def _signals(path: str, fmt: str, fs: float, band: str, skip_ms: float, fc: Optional[float],
              report) -> List[_Sig]:
     """Search for the satellites of the band at skip_ms."""
-    from . import b2a, b2b, b3i, e5a, e5b, glonass, l2c, l5
+    from . import b2a, b2b, b3i, e5a, e5b, g2, glonass, l2c, l5
     from .acquisition import AcqParams, staged_search
     from .position import sat_id
     out = []
@@ -139,7 +142,7 @@ def _signals(path: str, fmt: str, fs: float, band: str, skip_ms: float, fc: Opti
         par = {"gps": AcqParams, "l5": l5.acq_params, "e5a": e5a.acq_params,
                "b2a": b2a.acq_params, "glonass": glonass.acq_params,
                "e5b": e5b.acq_params, "b2b": b2b.acq_params, "l2c": l2c.acq_params,
-               "b3i": b3i.acq_params}[system](fs=fs)
+               "b3i": b3i.acq_params, "g2": g2.acq_params}[system](fs=fs)
         res, _ = staged_search(path, fmt, par, skip_ms=skip_ms, report=report)
         for k in res.found():
             q, sec, off = k.prn, None, 0.0
@@ -164,9 +167,10 @@ def _signals(path: str, fmt: str, fs: float, band: str, skip_ms: float, fc: Opti
             elif system == "b3i":
                 code = lambda fs, n, q=q: b3i.sampled_code(q, fs, n)
                 sec = np.ones(1, np.float32)     # data bits on NH: whole periods, no edges
-            elif system == "glonass":
+            elif system in ("glonass", "g2"):
+                mod = g2 if system == "g2" else glonass
                 code = lambda fs, n: glonass.sampled_code(fs, n)
-                off = glonass.offset(q, fc or glonass.F_CENTER)
+                off = mod.offset(q, fc or mod.F_CENTER)
             else:
                 code = lambda fs, n, q=q: sampled_code(q, fs, n)
             out.append(_Sig(sat_id(system, q), k.doppler, code, sec, off, k.cn0_dbhz))
@@ -282,7 +286,7 @@ def find_gaps(path: str, fmt: str = "int8", fs: float = 4e6, probe_s: float = 0.
               progress: Optional[Callable[[float], None]] = None,
               report=lambda s: None) -> GapReport:
     """Searches a recording for dropped samples (see module text). band: "gps"
-    (GPS L1), "l5", "e5b", "l2c", "b3i" or "glonass"; fc: centre frequency, for the GLONASS channels."""
+    (GPS L1), "l5", "e5b", "l2c", "b3i", "g2" or "glonass"; fc: centre frequency, for the GLONASS channels."""
     if band == "gps" and fc and abs(fc - F_L1) > 1e6:
         raise ValueError(f"centre {fc / 1e6:.3f} MHz: GPS L1 is not in the middle of this "
                          "recording – take the L1 band out first (gnsslab split; it searches "
@@ -290,9 +294,9 @@ def find_gaps(path: str, fmt: str = "int8", fs: float = 4e6, probe_s: float = 0.
     total = sample_count(path, fmt)
     end = total if duration_s is None else min(total, int((start_s + duration_s) * fs))
     if band not in BANDS:
-        raise ValueError(f"unknown band {band!r} (gps, l5, e5b, l2c, b3i, glonass)")
+        raise ValueError(f"unknown band {band!r} (gps, l5, e5b, l2c, b3i, g2, glonass)")
     chip = {"gps": F_CHIP, "l5": 10.23e6, "e5b": 10.23e6, "glonass": 0.511e6,
-            "l2c": F_CHIP, "b3i": 10.23e6}[band]
+            "l2c": F_CHIP, "b3i": 10.23e6, "g2": 0.511e6}[band]
     period_ms = PERIOD_MS.get(band, 1)
     probe_ms = max(5, probe_ms // period_ms)     # from here on in code periods
     if tolerance is None:                        # jumps agree within 3/8 chip, ≥ 1.5 samples

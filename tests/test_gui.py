@@ -647,6 +647,60 @@ def test_gui_b3i(app, tmp_path):
     w.close()
 
 
+def test_gui_g2(app, tmp_path):
+    """Tabs 2–4 and 6 with a GLONASS G2 recording: strings of two channels."""
+    from PySide6 import QtCore
+    from gnsslab import acquisition as acq, gui, iq, tracking as tk
+    from gnsslab.gui import MainWindow
+    from gnsslab import gnav
+    path, fs = str(tmp_path / "g2.bin"), 10e6
+    tod = gnav.gps_to_glonass(2448, 494460.0, 18)[1]
+    tow = 494460.0 + 28.5 - tod % 30                # a frame starts 1.5 s into the file
+    sz = Scenario(fs=fs, fc=1245.78125e6, ppm=0.5, seed=7, sats=[
+        SatSignal(prn=11, system="g2", doppler=1200, code_phase=100, cn0=46,
+                  nav_tow_s=tow, nav_week=2448),
+        SatSignal(prn=5, system="g2", doppler=20, code_phase=400, cn0=46,
+                  nav_tow_s=tow, nav_week=2448)])
+    generate_file(path, sz, 13.0)
+    w = MainWindow(QtCore.QSettings(str(tmp_path / "t.ini"), QtCore.QSettings.IniFormat))
+    w.file.setText(path)
+    w.file_changed()
+    i = next(n for n, (_, s) in enumerate(gui.STEP_SYSTEMS) if s == ("g2",))
+    assert gui._band_offset("g2", 1245.78125e6) == 0.0 and gui._sat_text("g2", 11) == "R+03 G2"
+    assert gui._band_setup(("g2",))[:2] == (10e6, 1245.78125e6)
+    gui._bar_ticks(("g2",))
+    par = w.acq_tab.params({"fs": fs, "fc": 1245.78125e6}, "g2")
+    par.prns = [5, 11]
+    res = acq.acquire(iq.read_iq(path, "int8", 0, int(par.ms * fs / 1000), remove_dc=True), par)
+    w.track_tab.tracks = tk.track_all(path, tk.starts_from_acq(res.as_dict()),
+                                      tk.TrackParams(fs=fs), processes=1)
+    w.track_tab.source = path
+    nt = w.nav_tab
+    nt.decode()
+    names = [nt.tab.item(r, 0).text() for r in range(nt.tab.rowCount())]
+    assert sorted(names) == sorted(["R-03 G2", "R+03 G2"])
+    for r in range(2):
+        nt.tab.selectRow(r)
+        app.processEvents()
+    assert all(k.strings and k.time_mark() for k in nt.channels)
+    generate_file(path, sz, 1.5)                  # enough for one search
+    lt = w.live_tab
+    lt.source.setCurrentIndex(2)
+    lt.systems.setCurrentIndex(i)
+    lt.wide_on.setChecked(False)
+    lt.start()
+    t = time.time()
+    while lt.worker is not None and time.time() - t < HANG_S:
+        app.processEvents()
+        time.sleep(0.01)
+    for _ in range(10):
+        app.processEvents()
+    assert lt.worker is None
+    assert sorted(lt.table.item(r, 0).text() for r in range(lt.table.rowCount())) == \
+        sorted(["R-03 G2", "R+03 G2"])
+    w.close()
+
+
 def test_window_and_splitter_sizes_kept(app, tmp_path):
     """Window size and the positions of all splitters survive a restart."""
     from PySide6 import QtCore

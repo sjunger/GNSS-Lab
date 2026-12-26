@@ -3583,6 +3583,9 @@ class MainWindow(QtWidgets.QMainWindow):
         from .gui_aircraft import AircraftTab
         self.aircraft_tab = AircraftTab(self)
         self.tabs.addTab(self.aircraft_tab, "7 · Aircraft")
+        from .gui_sky import SkyTab
+        self.sky_tab = SkyTab(self)
+        self.tabs.addTab(self.sky_tab, "8 · Sky forecast")
         from .gui_live import LivePanels
         self.live_panels = LivePanels(self)         # live pages of tabs 2–5
 
@@ -3849,7 +3852,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "learning project: satellite search, tracking, navigation message, "
             "position, live operation, jamming/spoofing guard, OSNMA, space weather, "
             "aircraft as GNSS observers (online ADS-B data or own reception at 1090 MHz), the satellite status of "
-            "signal and operators and checks for a fixed antenna and a second band, "
+            "signal and operators, a sky forecast from the almanacs and checks for a fixed antenna and a second band, "
             "two HackRFs for one position, free-running or synchronised (tab Live), "
             "stage by stage.</p>"
             "<p><b>Receive only.</b> Synthetic signals are generated as files only "

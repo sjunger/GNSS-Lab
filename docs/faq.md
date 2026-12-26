@@ -115,6 +115,14 @@ is visible, which raises the DOP (PDOP 3–6 instead of 1.5–2) and favours
 reflections from the walls opposite. Satellites that are missing in one
 direction are usually blocked, not wrongly predicted.
 
+### When is a good time for a live run?
+
+Tab 8 · Sky forecast (or `gnsslab sky`) shows the satellites and the geometry of the next
+hours, calculated from the almanacs of earlier live runs, without internet. Behind a window
+enter the part of the sky it faces, e.g. azimuth 180° to 360° for the west: GPS, Galileo and
+BeiDou together nearly always have enough satellites there, GLONASS alone often only for some
+minutes. Walls and trees are not known to it, and older GPS satellites send no L5 or L2C.
+
 ### Which gain settings make sense?
 
 The recording level should be well below full scale, about −30 to −35

@@ -2573,6 +2573,61 @@ def _recording_time(path: str):
     return end - dt.timedelta(seconds=n / fs), "file time minus length (approximate)"
 
 
+def _sector(text: str) -> tuple:
+    """'170-355' → (170.0, 355.0); '300-60' goes over north."""
+    try:
+        a, b = (float(x) for x in text.split("-"))
+    except ValueError:
+        raise argparse.ArgumentTypeError("two azimuths such as 170-355") from None
+    if not (0 <= a <= 360 and 0 <= b <= 360):
+        raise argparse.ArgumentTypeError("azimuths from 0 to 360")
+    return a, b
+
+
+def cmd_sky(args):
+    """Sky forecast from the stored almanacs."""
+    import datetime as dt
+    from . import forecast as fc, live, position as po
+    systems = {"both": "gps+galileo", "all": "gps+galileo+beidou"}.get(args.system, args.system)
+    try:
+        systems = systems.lower().split("+")
+        fc.constellations(systems)
+        f = po.maidenhead_square(args.locator)
+    except (ValueError, IndexError) as e:
+        sys.exit(f"--system or --locator: {e}")
+    if args.hours <= 0 or args.step <= 0:
+        sys.exit("--hours and --step must be greater than 0")
+    now = dt.datetime.now(dt.timezone.utc).replace(second=0, microsecond=0)
+    alm = live.EphemerisCache(args.cache or live.default_cache_path()).almanacs
+    n = fc.usable(alm, now, systems)
+    if not n:
+        sys.exit("No almanacs of these systems from the last 14 days – they come with live runs "
+                 "(gnsslab live; GPS takes up to 12.5 minutes).")
+    ms = fc.forecast(alm, po.lla_to_ecef(f["lat"], f["lon"], 0.0), now, args.hours, args.step,
+                     systems, args.mask, args.azimuth)
+    where = f", azimuth {args.azimuth[0]:g}–{args.azimuth[1]:g}°" if args.azimuth else ""
+    print(f"Sky forecast for {args.locator}: {n} almanacs, elevation from {args.mask:g}°{where} "
+          "(local time)")
+    print(f"\n{'Time':<12} {'Sat':>3}  {'PDOP':>5}  Satellites (elevation)")
+    for m in ms:
+        sats = " ".join(f"{k}({e:.0f})" for k, (_a, e) in
+                        sorted(m.seen.items(), key=lambda x: -x[1][1]))
+        print(f"{m.time.astimezone():%d %b %H:%M} {len(m.seen):3d}  "
+              + (f"{m.pdop:5.1f}" if m.pdop < 100 else "    –") + f"  {sats}")
+    best = fc.windows(ms, args.pdop)
+    print(f"\nPDOP up to {args.pdop:g}: " + ("none in this time" if not best else ""))
+    for w in best:
+        c = w[2]
+        print(f"  {fc.span_text(w, '%d %b ')}, best "
+              f"{c.time.astimezone():%H:%M} (PDOP {c.pdop:.1f}, {len(c.seen)} satellites)")
+    if {"l5", "l2c"} & set(systems):
+        print("  note: older GPS satellites send no L5 or L2C – fewer than listed are usable")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump([fc.as_dict(m) for m in ms], fh, indent=1)
+        print(f"Saved: {args.json}")
+
+
 def cmd_satstatus(args):
     """Status pages of the operators, without reception."""
     import time as _time
@@ -3370,6 +3425,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--synth", metavar="FILE", help="write synthetic aircraft to a file instead")
     p.add_argument("--count", type=int, default=8, help="--synth: number of aircraft (default 8)")
     p.set_defaults(func=cmd_aircraft)
+
+    p = sub.add_parser("sky", help="sky forecast from the stored almanacs: satellites and "
+                                   "geometry of the next hours, best times")
+    p.add_argument("--system", default="all",
+                   help="signals joined with + (gps, galileo, beidou, glonass, g2, l5, e5a, …), "
+                        "both or all (GPS, Galileo, BeiDou; default)")
+    p.add_argument("--locator", default="JO31jf", help="place (Maidenhead locator)")
+    p.add_argument("--hours", type=float, default=24.0, help="how far ahead (default 24)")
+    p.add_argument("--step", type=float, default=30.0, help="minutes between the lines (default 30)")
+    p.add_argument("--mask", type=float, default=10.0, help="lowest elevation [°] (default 10)")
+    p.add_argument("--azimuth", type=_sector, metavar="FROM-TO",
+                   help="only this part of the sky, clockwise, e.g. 170-355 for a window to the west")
+    p.add_argument("--pdop", type=float, default=6.0, help="best times: PDOP up to this (default 6)")
+    p.add_argument("--cache", metavar="JSON", help="almanacs (default: data folder)")
+    p.add_argument("--json", metavar="FILE", help="save as JSON")
+    p.set_defaults(func=cmd_sky)
 
     p = sub.add_parser("satstatus", help="stage 12: satellite status of the operators "
                                          "(NAVCEN for GPS, GSC for Galileo; internet)")

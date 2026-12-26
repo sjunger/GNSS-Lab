@@ -58,6 +58,7 @@ recordings work too.
 | Guard (jamming, spoofing, plausibility) | ✅ / 🧪 | real: CW lines, sample gaps, clock jumps; a real spoofing attack from the public FGI-SpoofRepo (TG_SFMC): double peaks alarm, C/N0 suspicious, the 70 m position shift itself not reported. Own spoofers only synthetic (from files, never transmitted) |
 | Space weather | ✅ | download of public indices, ΔTEC and ROTI from a 118 s recording |
 | Ephemeris cache, almanac and search prediction | ✅ | GPS, Galileo, BeiDou, GLONASS |
+| Sky forecast (`gnsslab sky`, tab 8) | ✅ | PDOP and elevations as in the position fix and the search prediction; agrees with the G2 live run of 26 Dec 2026 (the three satellites on the window side heard, one more there not). Which signals a satellite sends is not considered |
 | Ionosphere: Klobuchar, NeQuick G, BDGIM | ✅ | BDGIM and NeQuick from L5-band messages 🧪 |
 | Radar view (deviation from an exact position) | ✅ | |
 | Aircraft as GNSS observers (online ADS-B, stage 11) | ✅ / 🧪 | query and assessment with real data of a test area (jamming suspicious); levels, spoofing patterns and the live hand-over with invented answers. Live with the HackRF at the antenna ⏳ |

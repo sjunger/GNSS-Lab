@@ -99,8 +99,13 @@ The recording led to three corrections, which apply to G1 as well:
 Nothing dropped, no data gap, compute load 59 % of one core on average, no finding of the
 guard. R-02 and R+03 were found after 3 s and had their ephemerides after 23 s; R+06 came
 after 137 s. All three were held to the end (31 to 43 dB-Hz). There was no fourth
-satellite, hence no position: by the almanac four more stood above the horizon
-(R-03 at 70°, R+05 at 60°, R-04 at 34–38°, R-07 at 20°), but none came through the window.
+satellite, hence no position: by the almanac five more stood above the horizon
+(R-03 at 70°, R+05 at 60°, R-04 at 34–38°, R+04 at 25°, R-07 at 20°). Four of them were on the
+side away from the window, R-07 at its edge. `gnsslab sky --system g2 --azimuth …` now tells
+beforehand when four satellites stand in front of the window.
+
+The run also brought a wrong almanac: slot 15 with a period 76 min too long and an
+inclination of 51°. Almanacs whose period or inclination do not fit GLONASS are now dropped.
 
 R+06 (32 dB-Hz) was found five times before and dropped each time by the check in the
 current signal, which took only 40 ms; that cost about 110 s. G1 and G2 are now checked over

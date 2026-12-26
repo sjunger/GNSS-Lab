@@ -1009,7 +1009,8 @@ class EphemerisCache:
                 with open(path, encoding="utf-8") as fh:
                     d = json.load(fh)
                 self.ephemerides = {int(p): e for p, e in d.get("ephemerides", {}).items()}
-                self.almanacs = {int(p): a for p, a in d.get("almanacs", {}).items()}
+                self.almanacs = {int(p): a for p, a in d.get("almanacs", {}).items()
+                                 if a.get("system") != "glonass" or gnav.almanac_plausible(a)}
                 self.iono_utc = d.get("iono_utc")
             except (OSError, ValueError):
                 pass

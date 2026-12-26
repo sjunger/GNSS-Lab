@@ -263,7 +263,7 @@ gnsslab live --system both                      # live with the HackRF"""))
     # ---------------------------------------------------------------- 5
     a(PAGE + "<h2>5 The user interface</h2>")
     a("<p>The window has a row with the recording (file, format, sample rate, centre "
-      "frequency) at the top, six tabs below and a log at the bottom. Plots can be "
+      "frequency) at the top, eight tabs below and a log at the bottom. Plots can be "
       "enlarged by double-clicking. The program remembers its settings and the last "
       "file. A missing file is marked red. Menu <i>File</i>: open a recording, "
       "generate a test signal; menu <i>Help</i>: <i>About GNSS-Lab</i>.</p>")
@@ -331,6 +331,20 @@ gnsslab live --system both                      # live with the HackRF"""))
       "position, residuals, satellites and PDOP over 10 minutes (tab 5). The results of "
       "the recording stay on the page <i>Recording</i>.</p>")
     a(figure(shots, "tab4_navigation_live.png", "Tab 4 during a live run"))
+    a(PAGE + "<h3>Tab 7 · Aircraft</h3>")
+    a("<p>Own reception of aircraft (ADS-B, 1090 MHz; stage 20) with a HackRF of its own and an "
+      "antenna for 1090 MHz, or from a recording with 4 MS/s: a map with the paths, and a table "
+      "with height, speed and the quality each aircraft reports for its GNSS (NIC/NACp). "
+      "<i>Save paths</i> writes them as KML. While it runs, the guard of tab 6 uses what is "
+      "received here. Checked with synthetic signals so far.</p>")
+    a("<h3>Tab 8 · Sky forecast</h3>")
+    a("<p>Shows when a live run is worthwhile: number of satellites and geometry (PDOP, the lower "
+      "the better) of the next hours and the sky at the time chosen with the slider. It uses the "
+      "almanacs of earlier live runs and the reference locator of tab 5, no internet. Behind a "
+      "window enter the part of the sky it faces as azimuths, clockwise: 180° to 360° is the west, "
+      "270° to 90° the north. Walls and trees are not known to it, and older GPS satellites send "
+      "no L5 or L2C. On the command line: " + c("gnsslab sky") + ".</p>")
+    a(figure(shots, "tab8_sky.png", "Tab 8: sky forecast for GLONASS at a window to the west"))
 
     # ---------------------------------------------------------------- 6
     a(PAGE + "<h2>6 Command line</h2>")
@@ -378,6 +392,10 @@ gnsslab live --system both                      # live with the HackRF"""))
          "--satstatus-file FILE"),
         ("satstatus", "stage 12: satellite status of the operators (NAVCEN, GSC)",
          "--system, --all, --max-age S, --json"),
+        ("sky", "sky forecast from the stored almanacs: satellites, PDOP, best times",
+         "--system, --locator, --hours, --step, --mask, --azimuth FROM-TO, --pdop, --json"),
+        ("aircraft", "stage 20: own reception of aircraft (1090 MHz)",
+         "--duration, --serial, --lna, --vga, --place, --capture FILE, --kml FILE, --json"),
         ("adsb", "stage 11: aircraft GNSS quality of a region (online ADS-B data)",
          "--locator, --center LAT,LON, --radius NM, --source, --list, --json"),
         ("guard FILE", "stage 6A: check a recording for jamming and spoofing",

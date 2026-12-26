@@ -19,7 +19,7 @@ os.environ.setdefault("QT_SCALE_FACTOR", "2")      # sharp images in the PDF
 
 from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 
-TABS = ("recording", "search", "tracking", "navigation", "position", "live")
+TABS = ("recording", "search", "tracking", "navigation", "position", "live", "aircraft", "sky")
 
 
 def _wait(app, w, max_s=900):
@@ -98,7 +98,19 @@ def main(path: str, out: str) -> None:
         app.processEvents()
     shot(5)
     shot(3, "_live")                      # live page of tab 4
+    sky(w)
+    shot(7)
     w.close()
+
+
+def sky(w) -> None:
+    """Tab 8 for GLONASS at a window to the west, with the almanacs kept on this computer."""
+    w.pos_tab.reference.setText("JO31jf")
+    t = w.sky_tab
+    t.systems.setCurrentIndex(4)
+    t.az0.setValue(180)
+    t.az1.setValue(360)
+    t.calculate()
 
 
 if __name__ == "__main__":

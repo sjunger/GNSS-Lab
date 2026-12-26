@@ -21,7 +21,7 @@ automatically with synthetic data (see [Inspiration](#inspiration)).
 > Generated GPS signals must never be transmitted.
 
 **Manual:** [docs/GNSS-Lab-Manual.pdf](docs/GNSS-Lab-Manual.pdf) – user manual
-(PDF, 23 pages) with installation, quick start, all tabs of the user interface
+(PDF, 26 pages) with installation, quick start, all tabs of the user interface
 with screenshots, command line reference, live operation, guard, OSNMA, EGNOS and
 troubleshooting.
 
@@ -130,7 +130,7 @@ Manual (development): `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]
 
 ## User interface and command line
 
-The **user interface** guides you through the stages in six tabs:
+The **user interface** guides you through the stages in eight tabs:
 
 1. **Recording:** record with the HackRF (start/stop, live level), then level and spectrum.
 2. **Satellite search:** bar chart, table and correlation surface.
@@ -141,6 +141,9 @@ The **user interface** guides you through the stages in six tabs:
    newest fix red) – also in the live tab.
 6. **Live:** HackRF reception (or replay) with channel list, sky view and a position every second,
    plus the guard's traffic light and check table against jamming and spoofing.
+7. **Aircraft:** own reception of aircraft at 1090 MHz, map and table (stage 20).
+8. **Sky forecast:** satellites, geometry (PDOP) and sky view of the next hours from the stored
+   almanacs, also for a part of the sky only (a window) – shows when a live run is worthwhile.
 
 During a live run tabs 2–5 show their step of the running receiver on a page of their own
 (switch *Recording | Live*); satellites of a second HackRF are marked (B).
@@ -149,7 +152,7 @@ During a live run tabs 2–5 show their step of the running receiver on a page o
 hardware. The program remembers its settings and the last file opened.
 
 The **command line** offers the same functions and is suited for scripts:
-`gnsslab record | bands | live | guard | info | synth | acq | track | trackplot | nav | pos`
+`gnsslab record | bands | live | guard | info | synth | acq | track | trackplot | nav | pos | sky`
 (each with `--help`).
 
 ## Recording with the HackRF
@@ -212,6 +215,7 @@ gnsslab track ~/gps_l1.bin --acq results/acq.json --plot   # track satellites
 gnsslab nav ~/gps_l1.bin --json results/nav.json            # navigation message
 gnsslab pos ~/gps_l1_60s.bin --plot                         # position (≥ 40 s recording)
 gnsslab pos ~/gps_l1_60s.bin --solver ls --no-smoothing    # single epochs as in stage 4
+gnsslab sky --system g2 --azimuth 180-360 --locator JO31jf # best times for a window to the west
 gnsslab live                                                # live with the HackRF
 gnsslab live --file ~/gps_l1_60s.bin                        # replay a recording in real time
 gnsslab guard ~/gps_live_20261209_182533.bin --save g.png   # check for jamming/spoofing
@@ -297,6 +301,8 @@ gnsslab/
   radar.py         radar view: deviation from an exact position, fading cloud
   geoid.py         height above sea level ↔ above the ellipsoid, worldwide (EGM96)
   adsb.py          stage 11: online ADS-B data of aircraft (NIC/NACp) as guard source
+  forecast.py      sky forecast: satellites and PDOP of the next hours from the stored almanacs
+  gui_sky.py       user interface: tab 8, sky forecast
   satstatus.py     stage 12: satellite status from the signal and the operators (NAVCEN, GSC)
   wideband.py      stage 7: split a 20 MS/s wideband recording (file or live stream) into L1 and B1I
   spaceweather.py  stage 8: space weather files (NOAA SWPC, GFZ), scales, conditions

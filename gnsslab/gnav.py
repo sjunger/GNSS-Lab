@@ -409,6 +409,14 @@ def channel_from_h(h: int) -> int:
     return h - 32 if h >= 25 else h
 
 
+def almanac_plausible(a: dict) -> bool:
+    """Do period and inclination fit a GLONASS orbit? All satellites fly at 11 h 15 min 44 s and
+    64.8°. On 26 Dec 2026 a wrong string gave slot 15 a period 76 min longer and 51° – 23 other
+    almanacs of that day were within 0.5 s and 1.1°."""
+    return abs(a["dT"] + 2656.0) <= 100.0 and abs(a["di"] - math.radians(1.8)) <= math.radians(5) \
+        and a["e"] <= 0.03
+
+
 def almanac_from(strings: Sequence[GloString], n4: int, leap_s: int = 18) -> Dict[int, dict]:
     """Almanacs from the string pairs (6,7) … (14,15) of each frame. Frame f of
     the superframe carries slots 5(f − 1) + 1 … 5f (table 4.1); frame 5 has only
@@ -442,7 +450,8 @@ def almanac_from(strings: Sequence[GloString], n4: int, leap_s: int = 18) -> Dic
              "di": ev["di"] * math.pi, "dT": od["dT"], "dTdot": od["dTdot"], "e": ev["ecc"],
              "omega": od["omega"] * math.pi, "tau": ev["tau_a"], "health": 1 - int(ev["cn_a"]),
              "type": int(ev["mn_a"]), "source": "glonass strings 6–15"}
-        out[n] = a
+        if almanac_plausible(a):
+            out[n] = a
     na = next((s.fields["na"] for s in strings if s.m == 5), None)
     for a in out.values():
         a["na"] = int(na) if na is not None else None

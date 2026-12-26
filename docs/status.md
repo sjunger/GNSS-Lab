@@ -40,7 +40,7 @@ written to files, never transmitted.
 | e5b | BeiDou PPP-B2b (GEOs) | 🧪 | 🧪 | 🧪 | – | stage 18: GEO codes, frames, message types 1–7, corrections applied in a position (`gnsslab pppb2b`, `pos --pppb2b`) – synthetic only: from here only C60 rises above the horizon (1.7°), none found in the real E5b recording |
 | e5b | BeiDou B2I | – | – | – | – | band plan only |
 | l2 (1227.60 MHz, 4 MS/s) | GPS L2C (CNAV) | ✅ (partly) | 🧪 | ✅ (partly) | 🧪 | own recording at a window (20 Dec 2026, SPK6618H): 3 satellites, 26–35 dB-Hz, all messages and ephemerides, ranges within 3 m. Live with the HackRF (10 min, 20 Dec): 4 satellites, 128 positions, PDOP 7, error about 23 m; second run (21 Dec): 7 satellites, PDOP 2.8, 544 positions from 56 s, 8.5 m horizontally (median) against the L5 band. Synthetic: 6 satellites, position within a few metres, a cut of 5.5 ms bridged in 1 s (stage 15) |
-| g2 (1245.78 MHz, 10 MS/s) | GLONASS L2OF | ✅ | 🧪 | ✅ | 🧪 | own recording at a window (26 Dec 2026, SPK6618H): 4 satellites, 31–39 dB-Hz, position in all 120 epochs, 21 m horizontally from the reference at PDOP 12 (stage 21). Live synthetic only |
+| g2 (1245.78 MHz, 10 MS/s) | GLONASS L2OF | ✅ | 🧪 | ✅ | 🧪 | own recording at a window (26 Dec 2026, SPK6618H): 4 satellites, 31–39 dB-Hz, position in all 120 epochs, 21 m horizontally from the reference at PDOP 12 (stage 21). Live with the HackRF (10 min, 26 Dec): nothing dropped, 3 satellites held, no fourth, so no position |
 | b3 (1268.52 MHz) | BeiDou B3I (D1, D2 beta) | ✅ | 🧪 | ✅ | 🧪 | own recording at a window (22 Dec 2026, SPK6618H): 4 satellites, 37–45 dB-Hz, 4 ephemerides, position in all 104 epochs, 11 m horizontally from the reference at PDOP 9.4 (stage 19). Live with the HackRF (10 min, 22 Dec): nothing dropped, 544 positions, first after 56 s, 24 m (median) at PDOP 14–52. User interface and D2 of the GEOs synthetic only |
 | e6 (1278.75 MHz, 12 MS/s) | Galileo E6 (C/NAV, HAS) | 🧪 | 🧪 | 🧪 | – | stage 17: E6-B/C codes from the Technical Note, tracking on the E6-C pilot, C/NAV pages, HAS messages (Reed-Solomon, type 1) – checked against the example of the HAS ICD. Real (21 Dec 2026, SPK6618H, 120 s): 6 satellites, 714 C/NAV pages without CRC error, 15 HAS messages – clocks every 10 s, orbit and code biases of 49 GPS/Galileo satellites every 50 s; `gnsslab has`. Applying the corrections in a position: `gnsslab pos --has` (orbit, clock, code biases for GPS L1 C/A, Galileo E1/E5b), real check with two HackRFs (E6 + L1/E1 at the same time, indoors, five satellites): the position moves by under 1 m, the scatter stays (code noise dominates); gain not yet measurable without a surveyed point. Live: `gnsslab live --second-system e6`, 10-min run with two HackRFs, nothing dropped, 72 HAS messages applied to the L1/E1 position |
 
@@ -130,8 +130,8 @@ recordings work too.
   pilot and holds satellites down to about 26 dB-Hz (recording); live four
   satellites of 29–36 dB-Hz were held for 9 minutes. Open:
   the B2b loop loses the weakest ones.
-* **GLONASS G2 (stage 21):** recording with real signals done (26 December 2026); a
-  live run is open.
+* **GLONASS G2 (stage 21):** recording with real signals and live run done (26 December 2026);
+  a live position is open, it needs a fourth satellite.
 * **Other bands:** BeiDou B2I – band plan only, processing is a future stage.
 * **Height:** 2 to 7 m too low on average on all bands; most likely the reference
   height or the building, not the ionosphere alone (stage 16, "All bands compared").

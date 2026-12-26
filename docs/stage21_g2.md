@@ -5,7 +5,8 @@ Navigational radiosignal in bands L1, L2, Edition 5.1** (Moscow 2008), sections
 3.2–3.3 and 4.4.
 
 **Checked with a real recording (26 December 2026): four satellites and a
-position.** A live run with the HackRF is still open.
+position – and with a live run of 10 minutes the same day (three satellites, so no
+position live yet).**
 
 | Step | Content | Status |
 |---|---|---|
@@ -14,7 +15,7 @@ position.** A live run with the HackRF is still open.
 | 3 | Strings, clock with Δτn, position, command line | done (synthetic) |
 | 4 | Live operation, gap search, user interface, guard pair G1–G2 | done (synthetic) |
 | 5 | Real recording | done (26 December 2026) |
-| 6 | Live run with the HackRF | open |
+| 6 | Live run with the HackRF | done (26 December 2026), three satellites: position live still open |
 
 Synthetic test signals are only ever written to files, never transmitted.
 
@@ -92,6 +93,19 @@ The recording led to three corrections, which apply to G1 as well:
   data bit, and strings with two doubtful bits are dropped (false strings in noise: from
   up to 9.5 % to below 0.1 %).
 - **Orbit check.** Radius and speed of an ephemeris must fit a GLONASS orbit.
+
+## Live run (26 December 2026, 10 min)
+
+Nothing dropped, no data gap, compute load 59 % of one core on average, no finding of the
+guard. R-02 and R+03 were found after 3 s and had their ephemerides after 23 s; R+06 came
+after 137 s. All three were held to the end (31 to 43 dB-Hz). There was no fourth
+satellite, hence no position: by the almanac four more stood above the horizon
+(R-03 at 70°, R+05 at 60°, R-04 at 34–38°, R-07 at 20°), but none came through the window.
+
+R+06 (32 dB-Hz) was found five times before and dropped each time by the check in the
+current signal, which took only 40 ms; that cost about 110 s. G1 and G2 are now checked over
+200 ms. In the recording this confirms R-07 (31 dB-Hz) in 78 of 78 tries instead of 4, and
+none of 312 tries on empty channels. Not yet seen live.
 
 ## Tests
 

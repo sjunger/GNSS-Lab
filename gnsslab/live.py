@@ -2275,7 +2275,10 @@ class LiveReceiver:
         C30, C39 and C40 in 0 of 11 tries, in 200 ms in 30 of 33). Only a few
         Doppler steps of one satellite are tried, so CONFIRM_Z is enough: without
         a signal the significance stayed below 7 in 1848 tries."""
-        if f.get("system", "gps") not in OWN_BANDS or f["system"] == "g2":
+        if f.get("system", "gps") in ("glonass", "g2"):
+            # 200 ms at once: live R+06 G2 (32 dB-Hz) was dropped five times by 40 ms (26 Dec 2026)
+            return self._refresh(f, ms=CONFIRM_MS, z=CONFIRM_Z)
+        if f.get("system", "gps") not in OWN_BANDS:
             return self._refresh(f)
         if f["system"] in L2_BAND:
             return self._refresh(f, ms=CONFIRM_MS)

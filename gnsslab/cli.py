@@ -2587,6 +2587,76 @@ def cmd_adsb(args):
         print(f"  saved: {args.json}")
 
 
+def cmd_aircraft(args):
+    """Stage 20: own reception of aircraft at 1090 MHz (receive only)."""
+    import json as _json
+    import threading
+    from . import hackrf, live, modes, radar
+    try:
+        place = radar.parse_position(args.place)
+    except ValueError as e:
+        sys.exit(f"--place: {e}")
+    ref = place[:2] if place else None
+    if args.synth:
+        modes.synth_file(args.synth, modes.example_flights(*(ref or (50.0, 10.0)), n=args.count),
+                         args.duration or 30.0)
+        print(f"Synthetic aircraft: {args.synth} (4 MS/s, int8; for replay only, never transmit)")
+        return 0
+    try:
+        if args.file:
+            source = live.FileSource(args.file, args.fs, args.format, speed=args.speed)
+        else:
+            found = hackrf.serials()
+            if args.serial:
+                serial = hackrf.resolve_serial(args.serial, found)
+            elif len(found) > 1:
+                sys.exit("Several HackRFs are connected – choose one with --serial: "
+                         + ", ".join("…" + x[-8:] for x in found))
+            else:
+                serial = None
+            par = modes.record_params(args.lna, args.vga, serial, args.antenna_power)
+            source = live.HackRFSource(par, capture=args.capture)
+            print("Receive only: " + " ".join(source.command))
+        rx = modes.Receiver(source, ref)
+    except (ValueError, FileNotFoundError) as e:
+        sys.exit(f"aircraft: {e}")
+
+    def show(z):
+        n = lambda v, f: "–" if v is None else format(v, f)      # noqa: E731
+        print(f"\n{z['t']:7.0f} s  {len(z['aircraft'])} aircraft, "
+              f"{sum('en' in a for a in z['aircraft'])} with position, {z['rate']:.0f} messages/s, "
+              f"{z['messages']} in all; level {z['noise']:.0f} dBFS, "
+              f"at full scale {100 * z['clipped']:.1f} %, load {z['load']:.0f} % of a core"
+              + (f", lost {z['dropped_s']:.1f} s" if z["dropped_s"] else ""))
+        if z["aircraft"]:
+            print("  flight   address  height ft  speed kt  course  distance    NIC NACp  level  messages")
+        for a in sorted(z["aircraft"], key=lambda a: (a.get("distance") or (1e9,))[0]):
+            d = a.get("distance")
+            print(f"  {a['flight'] or '–':8s} {a['hex']}   {'ground' if a['ground'] else n(a['alt_ft'], '.0f'):>9} "
+                  f"{n(a['gs_kt'], '.0f'):>9} {n(a['track'], '.0f'):>6}° "
+                  f"{f'{d[0]:.0f} km {d[1]:03.0f}°' if d else ('–' if 'en' not in a else 'known'):>12} "
+                  f"{n(a['nic'], 'd'):>4} {n(a['nac_p'], 'd'):>4} {a['level']:6.0f} {a['messages']:9d}"
+                  + (f"  {a['emergency']}" if a["emergency"] else ""))
+        if z["gnss"]:
+            print(f"  GNSS of the aircraft: {z['gnss']}")
+    stop = threading.Event()
+    worker = threading.Thread(target=rx.run, args=(stop, show, args.interval, args.duration), daemon=True)
+    worker.start()
+    try:
+        while worker.is_alive():
+            worker.join(0.2)
+    except KeyboardInterrupt:
+        stop.set()
+        worker.join(10.0)
+    if source.error:
+        sys.exit(f"Reception ended: {source.error}")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            _json.dump(rx.aircraft.readsb(rx.now, rx.clock), fh, indent=1)
+        print(f"Saved: {args.json}")
+    return 0
+
+
 def cmd_spaceweather(args):
     import datetime as dt
     from . import spaceweather as sw
@@ -3210,6 +3280,28 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", metavar="FILE", help="save the assessment (positions relative "
                    "to the rounded centre in km)")
     p.set_defaults(func=cmd_adsb)
+
+    p = sub.add_parser("aircraft", help="stage 20: own reception of aircraft (ADS-B, 1090 MHz) with a "
+                                        "HackRF or from a recording")
+    p.add_argument("file", nargs="?", help="recording at 1090 MHz (default: live with the HackRF)")
+    p.add_argument("--fs", type=_number, default=4e6, help="sample rate of the recording (default 4M)")
+    p.add_argument("--format", default="int8", help="format of the recording (default int8)")
+    p.add_argument("--speed", type=float, default=0.0, help="replay speed (1 = real time, default 0 = "
+                   "as fast as possible)")
+    p.add_argument("--place", metavar="LAT,LON", help="place of the receiver, for distances (stays "
+                   "in this computer)")
+    p.add_argument("--duration", type=float, help="stop after … s")
+    p.add_argument("--interval", type=float, default=5.0, help="list every … s (default 5)")
+    p.add_argument("--serial", help="which HackRF (last digits of its serial number)")
+    p.add_argument("--lna", type=int, default=24, help="LNA gain 0–40 dB in steps of 8 (default 24)")
+    p.add_argument("--vga", type=int, default=30, help="VGA gain 0–62 dB in steps of 2 (default 30)")
+    p.add_argument("--antenna-power", action="store_true", help="3.3 V through the antenna cable, at "
+                   "most 50 mA (default off)")
+    p.add_argument("--capture", metavar="FILE", help="also save the samples")
+    p.add_argument("--json", metavar="FILE", help="save the aircraft at the end (readsb format)")
+    p.add_argument("--synth", metavar="FILE", help="write synthetic aircraft to a file instead")
+    p.add_argument("--count", type=int, default=8, help="--synth: number of aircraft (default 8)")
+    p.set_defaults(func=cmd_aircraft)
 
     p = sub.add_parser("satstatus", help="stage 12: satellite status of the operators "
                                          "(NAVCEN for GPS, GSC for Galileo; internet)")

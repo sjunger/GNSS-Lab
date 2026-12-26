@@ -11,6 +11,7 @@ The interface uses the same functions as the command line:
   tab "Position"          – stage 4, position (gnsslab pos)
   tab "Live"              – stage 5, live operation with the HackRF (gnsslab live)
                             with the guard of stage 6 (gnsslab guard)
+  tab "Aircraft"          – stage 20, aircraft at 1090 MHz (gnsslab aircraft)
 Compute-intensive steps run in a background thread.
 """
 
@@ -3504,7 +3505,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.format.setCurrentText(self.settings.value("format", "int8"))
         self.format.setToolTip("int8 = HackRF (hackrf_transfer), uint8 = RTL-SDR")
         self.fs = _number_field(float(self.settings.value("fs_mhz", 4.0)), 1.1, 40, 3, 0.5, "MS/s")
-        self.fc = _number_field(float(self.settings.value("fc_mhz", 1575.42)), 1100, 1700, 6,
+        self.fc = _number_field(float(self.settings.value("fc_mhz", 1575.42)), 1000, 1700, 6,
                                 0.001, "MHz")
         fl.addWidget(self.file, 1)
         fl.addWidget(open_button)
@@ -3527,6 +3528,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs.addTab(self.nav_tab, "4 · Navigation")
         self.tabs.addTab(self.pos_tab, "5 · Position")
         self.tabs.addTab(self.live_tab, "6 · Live")
+        from .gui_aircraft import AircraftTab
+        self.aircraft_tab = AircraftTab(self)
+        self.tabs.addTab(self.aircraft_tab, "7 · Aircraft")
         from .gui_live import LivePanels
         self.live_panels = LivePanels(self)         # live pages of tabs 2–5
 
@@ -3779,7 +3783,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "recordings of the HackRF One – a "
             "learning project: satellite search, tracking, navigation message, "
             "position, live operation, jamming/spoofing guard, OSNMA, space weather, "
-            "aircraft as GNSS observers (online ADS-B data), the satellite status of "
+            "aircraft as GNSS observers (online ADS-B data or own reception at 1090 MHz), the satellite status of "
             "signal and operators and checks for a fixed antenna and a second band, "
             "two HackRFs for one position, free-running or synchronised (tab Live), "
             "stage by stage.</p>"
@@ -3825,6 +3829,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def closeEvent(self, ev):
         self.record_tab.stop_recording()
         self.live_tab.stop(wait=True)
+        self.aircraft_tab.stop(wait=True)
         self.settings.setValue("file", self.file.text())
         self.settings.setValue("format", self.format.currentText())
         self.settings.setValue("fs_mhz", self.fs.value())

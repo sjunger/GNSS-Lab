@@ -147,7 +147,6 @@ recordings work too.
   away – not yet run live; the user interface has it since 21 December 2026 (tab
   Live, replay of the capture checked, not yet with the HackRFs); `--sync` with a
   real clock cable (only synthetic so far).
-* **Own ADS-B reception (wish list):** decode 1090 MHz with the HackRF as a
-  local jamming/spoofing indicator next to the online aircraft data. All
-  hardware is on hand: a second HackRF, a SAWbird+ ADS-B filter/LNA and a
-  1090 MHz antenna.
+* **Own reception of aircraft (stage 20):** built and checked with synthetic
+  signals; open: the first reception with a HackRF, then the hand-over to the
+  guard next to the online aircraft data.

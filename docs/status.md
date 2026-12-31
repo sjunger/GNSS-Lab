@@ -38,7 +38,7 @@ written to files, never transmitted.
 | e5b (1207.14 MHz, 10/20 MS/s) | Galileo E5b (I/NAV) | ✅ | 🧪 | ✅ | 🧪 | own recording at a window (19 Dec 2026, SPK6618H): 5 satellites, 30–40 dB-Hz, 4 ephemerides; position with 4 B2b, residuals 0.5 m. Live with the HackRF (10 min): 4 E5b and 3 B2b, 502 positions, no gap, first position after 98 s |
 | e5b | BeiDou B2b (B-CNAV3) | ✅ | 🧪 | ✅ | 🧪 | same recording: 5 satellites, 32–44 dB-Hz, all 5 ephemerides and 98 % of the frames since weak ones are held (27 Dec 2026). Live (28 Dec): 4 satellites, the weakest at 29 dB-Hz held for 535 s |
 | e5b | BeiDou PPP-B2b (GEOs) | 🧪 | 🧪 | 🧪 | – | stage 18: GEO codes, frames, message types 1–7, corrections applied in a position (`gnsslab pppb2b`, `pos --pppb2b`) – synthetic only: from here only C60 rises above the horizon (1.7°), none found in the real E5b recording |
-| e5b | BeiDou B2I (D1, D2 beta) | 🧪 | 🧪 | ⏳ | 🧪 | none yet: the E5b recording of 19 Dec 2026 holds no B2I signal (C11 was up); not checked against its ICD either (stage 22) |
+| e5b | BeiDou B2I (D1, D2 beta) | 🧪 | 🧪 | ⏳ | 🧪 | none yet: the E5b recording of 19 Dec 2026 holds no B2I signal (C11 was up); compared with the ICD 2.0 (stage 22) |
 | l2 (1227.60 MHz, 4 MS/s) | GPS L2C (CNAV) | ✅ (partly) | 🧪 | ✅ (partly) | 🧪 | own recording at a window (20 Dec 2026, SPK6618H): 3 satellites, 26–35 dB-Hz, all messages and ephemerides, ranges within 3 m. Live with the HackRF (10 min, 20 Dec): 4 satellites, 128 positions, PDOP 7, error about 23 m; second run (21 Dec): 7 satellites, PDOP 2.8, 544 positions from 56 s, 8.5 m horizontally (median) against the L5 band. Synthetic: 6 satellites, position within a few metres, a cut of 5.5 ms bridged in 1 s (stage 15) |
 | g2 (1245.78 MHz, 10 MS/s) | GLONASS L2OF | ✅ | 🧪 | ✅ | 🧪 | own recording at a window (26 Dec 2026, SPK6618H): 4 satellites, 31–39 dB-Hz, position in all 120 epochs, 21 m horizontally from the reference at PDOP 12 (stage 21). Live with the HackRF (35 min, 28 Dec): 1340 positions with four satellites, 14 m horizontally (median), height 27 m too low |
 | b3 (1268.52 MHz) | BeiDou B3I (D1, D2 beta) | ✅ | 🧪 | ✅ | 🧪 | own recording at a window (22 Dec 2026, SPK6618H): 4 satellites, 37–45 dB-Hz, 4 ephemerides, position in all 104 epochs, 11 m horizontally from the reference at PDOP 9.4 (stage 19). Live with the HackRF (10 min, 22 Dec): nothing dropped, 544 positions, first after 56 s, 24 m (median) at PDOP 14–52. User interface and D2 of the GEOs synthetic only |
@@ -135,7 +135,7 @@ recordings work too.
 * **GLONASS G2 (stage 21):** recording with real signals (26 December 2026) and live
   position (28 December) done; satellites of 28 to 30 dB-Hz are held since then, not yet seen live.
 * **BeiDou B2I (stage 22):** built, synthetic only. One real recording searched, no
-  B2I in it. Open: check against the ICD, a recording with more BeiDou-2 satellites up, a live run.
+  B2I in it. Compared with the ICD 2.0. Open: a recording with more BeiDou-2 satellites up, a live run.
 * **Height:** 2 to 7 m too low on average on all bands; by the height measured on
   28 December even 4 to 9 m; the same on all bands and for strong signals; the
   reference height is confirmed (28 December), a run outdoors is to tell building and program apart (stage 16, "All bands compared").

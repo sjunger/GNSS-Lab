@@ -2,11 +2,13 @@
 
 The older BeiDou signal on 1207.14 MHz, the carrier of Galileo E5b and BeiDou B2b.
 
-**Synthetic signals only so far.** The receiver and the signal generator rest on the same
-assumptions, so the tests cannot show whether these are right: B2I has the ranging code and the
-message of B1I, and only the BeiDou-2 satellites (C01–C18) send it. The document of the signal,
-BDS-SIS-ICD-2.1 (November 2016), has not been checked yet. The first real recording searched
-holds no B2I signal (below), so it decides nothing.
+Source: **BDS-SIS-ICD-2.0** (December 2013), open service signals B1I and B2I.
+
+**Synthetic signals only so far.** Compared with the ICD on 31 December 2026: carrier, one code
+generator for B1I and B2I with all 37 entries of its phase table, Neumann-Hoffman code, T_GD2 and the
+ionospheric factor are as in the program. Version 2.1 (November 2016) was not read. That only the
+BeiDou-2 satellites (C01–C18) send B2I is not in the ICD, which is older than BeiDou-3. The first
+real recording searched holds no B2I signal (below).
 
 | Step | Content | Status |
 |---|---|---|
@@ -14,7 +16,7 @@ holds no B2I signal (below), so it decides nothing.
 | 2 | Acquisition, tracking | done (synthetic) |
 | 3 | D1 and D2 (beta), clock with T_GD2, position, command line | done (synthetic) |
 | 4 | Live operation, user interface, guard pair with B1C or B1I | done (synthetic) |
-| 5 | Check against the ICD | open |
+| 5 | Check against the ICD | done with version 2.0 (31 December 2026) |
 | 6 | Real recording | one searched (31 December 2026), no B2I found |
 | 7 | Live run with the HackRF | open |
 
@@ -71,7 +73,8 @@ in the sky came in at 44 dB-Hz.
 
 So C11 was at least about 20 dB weaker than its neighbour if it used the B1I code, and there is
 no sign of a signal with another code either. Whether C11 sends nothing here or was
-blocked is open, and the code of B2I is neither confirmed nor refuted.
+blocked is open. The almanac of D1 and D2 has a health bit for B2I (table 5-15, "10 dB lower than
+nominal"); the program does not read it yet.
 
 Long sums need care: at 6 to 9 σ the codes of C11, C16 and others seemed to be there, with a code
 phase that moved as it should. It was cross-correlation from strong B2b and E5b

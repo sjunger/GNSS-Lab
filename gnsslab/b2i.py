@@ -1,9 +1,9 @@
 """Stage 22: BeiDou B2I – signal constants.
 
-Not yet checked against its own document (BDS-SIS-ICD-2.1, China Satellite Navigation
-Office, November 2016) nor with a real signal. That B2I has the ranging code and the message of
-B1I, and that only BeiDou-2 sends it, is general knowledge about the signal; the T_GD2 of the
-clock is in the documents of B1I and B3I, the same numbers in the messages.
+Source: BDS-SIS-ICD-2.0 (China Satellite Navigation Office, December 2013), open service signals
+B1I and B2I: one code generator and one phase table for both (4.3), D1/D2 (5.1), clock (5.2.4.10),
+ionosphere (5.2.4.7). The later version 2.1 was not read. Not yet checked with a real signal.
+That BeiDou-3 does not send B2I is general knowledge: the document is older than BeiDou-3.
 
 B2I is sent by the BeiDou-2 satellites (MEO, IGSO and GEO, C01–C18) on 1207.14 MHz, the
 carrier of Galileo E5b and BeiDou B2b. BeiDou-3 (from C19 on) sends B2b there instead.

@@ -5,7 +5,8 @@ The older BeiDou signal on 1207.14 MHz, the carrier of Galileo E5b and BeiDou B2
 **Synthetic signals only so far.** The receiver and the signal generator rest on the same
 assumptions, so the tests cannot show whether these are right: B2I has the ranging code and the
 message of B1I, and only the BeiDou-2 satellites (C01–C18) send it. The document of the signal,
-BDS-SIS-ICD-2.1 (November 2016), has not been checked yet. A real recording decides.
+BDS-SIS-ICD-2.1 (November 2016), has not been checked yet. The first real recording searched
+holds no B2I signal (below), so it decides nothing.
 
 | Step | Content | Status |
 |---|---|---|
@@ -14,7 +15,8 @@ BDS-SIS-ICD-2.1 (November 2016), has not been checked yet. A real recording deci
 | 3 | D1 and D2 (beta), clock with T_GD2, position, command line | done (synthetic) |
 | 4 | Live operation, user interface, guard pair with B1C or B1I | done (synthetic) |
 | 5 | Check against the ICD | open |
-| 6 | Real recording, live run with the HackRF | open |
+| 6 | Real recording | one searched (31 December 2026), no B2I found |
+| 7 | Live run with the HackRF | open |
 
 Synthetic test signals are only ever written to files, never transmitted.
 
@@ -54,3 +56,24 @@ band has already. The choice *E5b + B2b* is kept: the third system costs search 
 
 Gaps are found on E5b and B2b; live, the time marks of B2I are checked as well. A recording with
 B2I alone cannot be searched for gaps.
+
+## First real recording: nothing found (31 December 2026)
+
+The E5b recording of 19 December (120 s, [stage 14](stage14_e5b.md)) was searched. Of the
+BeiDou-2 satellites with a known almanac only C11 was up, at 44°; a B2b satellite close to it
+in the sky came in at 44 dB-Hz.
+
+| Search | Result |
+|---|---|
+| `gnsslab acq --system b2i`, 200 ms, three times | nothing; B2b in the same file: 5 satellites |
+| 10 s added up, C01–C18, twice | nothing; an added test signal of 22 dB-Hz stands out with 23 σ |
+| Squared signal, 12 s, no code needed | no line at the Doppler of C11; an added signal of 40 dB-Hz with an unknown code is clear, the limit is roughly 35 dB-Hz |
+
+So C11 was at least about 20 dB weaker than its neighbour if it used the B1I code, and there is
+no sign of a signal with another code either. Whether C11 sends nothing here or was
+blocked is open, and the code of B2I is neither confirmed nor refuted.
+
+Long sums need care: at 6 to 9 σ the codes of C11, C16 and others seemed to be there, with a code
+phase that moved as it should. It was cross-correlation from strong B2b and E5b
+satellites, which repeat every millisecond as well: the same frequency came up with codes that
+no BeiDou-2 satellite uses. The receiver's own search does not add up that long.

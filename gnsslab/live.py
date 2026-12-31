@@ -1372,6 +1372,24 @@ def second_receiver(source: Source, par: LiveParams,
     return LiveReceiver(source, par, message)
 
 
+def other_programs(pid: Optional[int] = None) -> Optional[float]:
+    """Cores in use by all programs but this one and its helper processes (mean of about the
+    last minute). macOS only: elsewhere `ps` gives the mean since the start of each process."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        text = subprocess.run(["ps", "-Ao", "pid=,ppid=,pcpu="], capture_output=True, text=True,
+                              timeout=10, env=dict(os.environ, LC_ALL="C")).stdout
+        rows = [(int(a), int(b), float(c)) for a, b, c in map(str.split, text.splitlines())]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    own, size = {os.getpid() if pid is None else pid}, 0
+    while len(own) > size:
+        size = len(own)
+        own |= {a for a, b, _ in rows if b in own}
+    return sum(c for a, _, c in rows if a not in own) / 100.0
+
+
 class LiveReceiver:
     """Processes a source continuously. All methods run in one thread."""
 
@@ -1605,6 +1623,24 @@ class LiveReceiver:
                 self._check_peaks(wait=True)
         return len(blocks)
 
+    OTHERS_EVERY_S = 60.0
+    _others: Optional[threading.Thread] = None
+    _others_text, _others_next = "", 0.0
+
+    def _ask_others(self) -> None:
+        """Behind real time: was it other programs? Asked in a thread, reported by _behind()."""
+        if self._others is not None or time.monotonic() < self._others_next:
+            return
+        self._others_next = time.monotonic() + self.OTHERS_EVERY_S
+
+        def ask():
+            n = other_programs()
+            if n is not None:
+                self._others_text = (f"other programs on this computer use {n:.1f} "
+                                     f"of {os.cpu_count()} cores")
+        self._others = threading.Thread(target=ask, daemon=True)
+        self._others.start()
+
     WALL_START_S, WALL_WINDOW_S = 6.0, 3.0      # comparison of signal and wall clock [s]
 
     def _behind(self) -> None:
@@ -1642,6 +1678,12 @@ class LiveReceiver:
                         f"of signal dropped (compute load {100 * (self.load() or 0):.0f} %) – "
                         f"channels may be lost")
             self._dropped_seen = d
+            self._ask_others()
+        if self._others is not None and not self._others.is_alive():
+            self._others = None
+            if self._others_text:
+                self.report(self._others_text)
+            self._others_text = ""
 
     def _room(self) -> Optional[int]:
         """How many more channels fit below MAX_LOAD (None: no limit known yet)."""
@@ -1958,6 +2000,8 @@ class LiveReceiver:
         if not any(done):
             return
         self._slow = slow
+        if slow:
+            self._ask_others()
         self.report(f"receiver {behind:.1f} s behind real time – satellite search slowed down"
                     if slow else "satellite search at full speed again")
 

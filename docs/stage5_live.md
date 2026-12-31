@@ -189,6 +189,8 @@ What applies now:
   at the priority of a window with one computing thread, see below.
 - If the receiver is more than 1 s behind real time or signal was dropped, the search – a
   running one too – goes to the efficiency cores for 60 s, with a message.
+  On macOS a second message says how many cores other programs use at that moment, at most once
+  a minute (31 December 2026; tested without a HackRF, not yet seen live).
 - The search process starts before the HackRF does. Under 14 load threads its start alone had
   taken about 20 s; the first search in a replay was done after 12.8 s instead of 32.3 s.
 - Satellites found but refused because of the compute load (limit 80 %) used to be thrown away.

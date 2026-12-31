@@ -968,6 +968,35 @@ def test_wall_clock_comparison_ignores_start_and_delays(monkeypatch):
     assert len(lost) == 1 and "0.50 s shorter" in lost[0]
 
 
+def test_other_programs_named_when_behind(monkeypatch):
+    """Dropped signal: the log says how much of the computer other programs use."""
+    from types import SimpleNamespace
+    from gnsslab import live
+    ps = " 1 0 0.0\n 10 1 90.0\n 11 10 60.0\n 12 11 50.0\n 20 1 150.0\n 21 20 25.5\n"
+    monkeypatch.setattr(live.sys, "platform", "darwin")
+    monkeypatch.setattr(live.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=ps))
+    assert live.other_programs(10) == pytest.approx(1.755)       # 11 and 12 are helpers of 10
+    monkeypatch.setattr(live.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="?"))
+    assert live.other_programs(10) is None
+
+    rx = _l5_receiver()
+    rx.source = SimpleNamespace(blocking=False, dropped=0, backlog=0)
+    rx._dropped_seen = 0
+    monkeypatch.setattr(live, "other_programs", lambda: 4.21)
+    said = []
+    rx.report = said.append
+    rx._behind()
+    assert not said
+    for k in (1, 2):                              # twice within a minute: asked once
+        rx.source.dropped = k * int(rx.fs)
+        rx._behind()
+        if rx._others is not None:
+            rx._others.join(5)
+        rx._behind()
+    assert sum("behind real time" in m for m in said) == 2
+    assert sum("other programs on this computer use 4.2 of" in m for m in said) == 1
+
+
 def test_quick_searches_after_the_loss_of_all_satellites():
     """All satellites lost, crystal offset known: GPS first, only satellites whose
     Doppler is known, every 2 s; after two minutes the normal searches again."""

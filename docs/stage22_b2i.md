@@ -7,8 +7,8 @@ Source: **BDS-SIS-ICD-2.0** (December 2013), open service signals B1I and B2I.
 **Synthetic signals only so far.** Compared with the ICD on 31 December 2026: carrier, one code
 generator for B1I and B2I with all 37 entries of its phase table, Neumann-Hoffman code, T_GD2 and the
 ionospheric factor are as in the program. Version 2.1 (November 2016) was not read. That only the
-BeiDou-2 satellites (C01–C18) send B2I is not in the ICD, which is older than BeiDou-3. The first
-real recording searched holds no B2I signal (below).
+BeiDou-2 satellites (C01–C18) send B2I is not in the ICD, which is older than BeiDou-3. Two
+real recordings hold no B2I signal (below).
 
 | Step | Content | Status |
 |---|---|---|
@@ -17,7 +17,7 @@ real recording searched holds no B2I signal (below).
 | 3 | D1 and D2 (beta), clock with T_GD2, position, command line | done (synthetic) |
 | 4 | Live operation, user interface, guard pair with B1C or B1I | done (synthetic) |
 | 5 | Check against the ICD | done with version 2.0 (31 December 2026) |
-| 6 | Real recording | one searched (31 December 2026), no B2I found |
+| 6 | Real recording | two searched (31 December 2026, 1 January 2027), no B2I found |
 | 7 | Live run with the HackRF | open |
 
 Synthetic test signals are only ever written to files, never transmitted.
@@ -80,3 +80,15 @@ Long sums need care: at 6 to 9 σ the codes of C11, C16 and others seemed to be 
 phase that moved as it should. It was cross-correlation from strong B2b and E5b
 satellites, which repeat every millisecond as well: the same frequency came up with codes that
 no BeiDou-2 satellite uses. The receiver's own search does not add up that long.
+
+## Second real recording: nothing found (1 January 2027)
+
+120 s at 0:45 local time, no samples lost. By the almanacs C14 was up at 81°, C13 at 34° and C07 at
+22°. `gnsslab acq` found four B2b satellites, up to 44 dB-Hz, and no B2I. The long search (10 s,
+twice) found an added test signal of 22 dB-Hz with 17 σ, but none of the three at its expected
+Doppler. What came up at 6 to 8 σ lay at the Doppler of the strongest B2b satellite, with the codes 21,
+40 and 55 as well: cross-correlation.
+
+So C11, C13 and C14, all of them high enough, did not show in two recordings. A satellite can be blocked at
+a window, but three of them make it more likely that they send no B2I, or only weakly. The health
+bit in the almanac would tell.

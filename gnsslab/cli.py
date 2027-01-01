@@ -912,7 +912,8 @@ def _nav_details(channels):
         if k.iono_utc:
             print("  ionosphere/UTC (subframe 4, page 18): "
                   + ", ".join(f"{n}={v:.4g}" for n, v in k.iono_utc.items()))
-        if getattr(k, "gps_blocks", None):
+        first = next((c for c in channels if getattr(c, "gps_blocks", None) == getattr(k, "gps_blocks", None)), k)
+        if getattr(k, "gps_blocks", None) and k is first:          # every satellite sends the same
             groups = {}
             for prn, b in sorted(k.gps_blocks.items()):
                 groups.setdefault(b, []).append(f"G{prn:02d}")

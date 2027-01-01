@@ -153,8 +153,12 @@ anti-spoof flag and a configuration code (IS-GPS-200, 20.3.3.5.1.4).
 forecast for L2C and L5 (`gnsslab sky`, tab 8) uses it, so that NAVCEN's page from the internet is no
 longer needed; if both are there, the signal wins. The search of a live run does not use it.
 
-Checked with synthetic signals only so far (1 January 2027); positions and codes were written down from
-memory of the ICD and are still to be compared with a real page 25 and NAVCEN's table.
+**Real check** (1 January 2027, 60 s of L1 recorded over the page): seven satellites sent the same page,
+and all 32 blocks agree with NAVCEN's table of 21 December 2026: 4 IIR, 7 IIR-M, 11 IIF, 10 III, so 28
+satellites with L2C and 21 with L5. Code 5 has not been seen yet, and the message in a live run only with
+synthetic signals.
+
+The page comes when the GPS time of week is 738 s after a multiple of 750 s.
 
 ## Tests
 

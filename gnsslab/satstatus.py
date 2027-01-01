@@ -41,7 +41,7 @@ import urllib.error
 import urllib.request
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import position as po
+from . import d1nav, position as po
 
 USABLE = "usable"
 NOT_USABLE = "not usable"
@@ -344,7 +344,8 @@ def compare(signal: Dict[str, dict], operator: Dict[str, dict],
 
 
 def info(signal: Dict[str, dict], operator: Dict[str, dict], findings: List[dict],
-         notes: List[str], t_unix: float) -> dict:
+         notes: List[str], t_unix: float, bds_hea: Optional[Dict[int, int]] = None) -> dict:
+    """bds_hea: health words of the BeiDou almanac (d1nav.health_words), signal by signal."""
     sats = {}
     for name in sorted(set(signal) | set(operator), key=lambda n: (n[0], n)):
         s, o = signal.get(name), operator.get(name.split()[0])
@@ -358,6 +359,8 @@ def info(signal: Dict[str, dict], operator: Dict[str, dict], findings: List[dict
                           {"outage": [_iso(o["start"]), _iso(o["end"])]}
                           if o.get("start") else {})}
     return {"time": _iso(t_unix), "satellites": sats,
+            "beidou_almanac_health": {f"C{sv:02d}": {"word": v, "text": d1nav.hea_text(v)}
+                                      for sv, v in sorted((bds_hea or {}).items())},
             "disagreements": [f["text"] for f in findings], "notes": notes,
             "credits": [s["credit"] for s in SOURCES.values()]}
 
@@ -379,6 +382,12 @@ def text_table(d: dict) -> str:
         if o.get("outage"):
             reason = f"{reason} [{o['outage'][0]} – {o['outage'][1]}]".strip()
         lines.append(f"{name:<7} {sig:<34} {o.get('status', '–'):<16} {reason}")
+    if d.get("beidou_almanac_health"):
+        lines += ["", "BeiDou health by signal (from the almanac, for B1I, B2I and B3I):"]
+        groups: Dict[str, List[str]] = {}
+        for name, r in d["beidou_almanac_health"].items():
+            groups.setdefault(r["text"], []).append(name)
+        lines += [f"  {t}: {' '.join(s)}" for t, s in groups.items()]
     if d["disagreements"]:
         lines += ["", "Disagreements:"] + [f"  {x}" for x in d["disagreements"]]
     if d["notes"]:

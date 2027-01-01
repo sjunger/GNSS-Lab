@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
-from typing import Optional, Sequence
+from typing import Dict, Optional, Sequence
 
 import numpy as np
 
@@ -120,6 +120,7 @@ class Scenario:
     fc: float = F_L1               # centre frequency of the receiver [Hz] (wideband: 1568.259 MHz)
     # BeiDou D2 of the GEOs (beta): corrections in subframes 2–5, as d2nav.correction_infos
     d2_corr: Optional[dict] = None
+    d1_hea: Optional[Dict[int, int]] = None        # D1: health words by satellite (almanac)
 
     def measured_doppler(self, sat: SatSignal) -> float:
         """Frequency at which the satellite appears in baseband [Hz]."""
@@ -230,7 +231,7 @@ class Generator:
                     lead = int(round((sow - sf) * 1000))           # ms since the subframe start
                     wk = s.nav_week - d1nav.BDT_WEEK_OFFSET
                     eph = d1nav.example_ephemeris(s.prn, toe_for(sf), wk)
-                    nb = d1nav.encode_bits(eph, s.prn, sf, n_bits + lead // 20 + 2)
+                    nb = d1nav.encode_bits(eph, s.prn, sf, n_bits + lead // 20 + 2, sz.d1_hea)
                     b = (1.0 - 2.0 * nb).astype(np.float32)
                 else:
                     b = r.choice(np.array([-1.0, 1.0], dtype=np.float32), n_bits)

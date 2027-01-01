@@ -74,7 +74,7 @@ in the sky came in at 44 dB-Hz.
 So C11 was at least about 20 dB weaker than its neighbour if it used the B1I code, and there is
 no sign of a signal with another code either. Whether C11 sends nothing here or was
 blocked is open. The almanac of D1 and D2 has a health bit for B2I (table 5-15, "10 dB lower than
-nominal"); the program does not read it yet.
+nominal"); the program reads it since 1 January 2027 (see the end of this page).
 
 Long sums need care: at 6 to 9 σ the codes of C11, C16 and others seemed to be there, with a code
 phase that moved as it should. It was cross-correlation from strong B2b and E5b
@@ -91,7 +91,7 @@ Doppler. What came up at 6 to 8 σ lay at the Doppler of the strongest B2b satel
 
 So C11, C13 and C14, all of them high enough, did not show in two recordings. A satellite can be blocked at
 a window, but three of them make it more likely that they send no B2I, or only weakly. The health
-bit in the almanac would tell.
+bit in the almanac would tell (next but one section).
 
 ## Third real recording: nothing found (1 January 2027, evening)
 
@@ -104,3 +104,21 @@ strongest remaining hits (6 to 7 σ) lay near one common Doppler and came up wit
 This recording says less about C11 than the first one: no B2b satellite was received close to it, and
 C29, 27° away and higher up, was missing too, so that part of the sky may have been blocked. C19, 17°
 from C12, came in, but weakly (30 dB-Hz).
+
+## Health of the signals from the almanac
+
+Every BeiDou satellite that sends D1 or D2 also tells the health of all the others, signal by signal
+(9 bits each, B3I ICD table 5-16): clock, B1I, B2I, B3I, message. A signal with its bit set is "10 dB
+below nominal". So B1I or B3I can say whether a satellite is meant to send B2I at all.
+
+- **When:** D1 sends the pages 7 and 8 of subframe 5 (C01 to C30) once in 12 minutes, from all
+  satellites at the same time: 3:20 and 3:50 minutes after 0, 12, 24, 36 and 48 minutes past the hour
+  (UTC, with today's 18 leap seconds). C31 on: page 24. D2: pages 35, 36 and 116, every 6 minutes.
+- **Where:** `gnsslab nav` prints a line *Health from the almanac*; live it stands in the log once and
+  again when it changes, and in `satstatus.json`/`.txt` ([stage 12](stage12_satstatus.md)).
+- Only subframes without a corrected bit count: the code of D1 cannot tell two wrong bits from one.
+- It is shown, not used: no satellite is left out because of it.
+- Live, page 116 of D2 is not evaluated: the pages that announce it are 48 s older, and 36 s are kept.
+
+Checked with synthetic signals only (`tests/test_b1i.py`). The real recordings at hand with B1I
+(11 December 2026) and B3I (22 December 2026) do not contain the two pages.

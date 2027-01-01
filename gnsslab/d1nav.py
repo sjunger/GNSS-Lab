@@ -10,7 +10,8 @@ this information stream.
 
 Subframes 1–3 carry clock, Klobuchar parameters and ephemeris of the
 satellite, subframes 4 and 5 the almanac in 24 pages and the time
-parameters (UTC in page 10 of subframe 5).
+parameters (UTC in page 10 of subframe 5). Pages 7, 8 and 24 of subframe 5 tell the
+health of every satellite signal by signal (B1I, B2I, B3I), once in 12 minutes.
 """
 
 from __future__ import annotations
@@ -137,10 +138,14 @@ UTC_PAGE = PAGE_HEAD + [
     ("dt_ls", 8, True, 1), ("dt_lsf", 8, True, 1), ("wn_lsf", 8, False, 1),
     ("a0_utc", 32, True, 2.0 ** -30), ("a1_utc", 24, True, 2.0 ** -50),
     ("dn", 8, False, 1), ("rev10", 90, False, 1)]
+HEALTH_7 = PAGE_HEAD + [(f"hea{i}", 9, False, 1) for i in range(1, 20)] + [("rev7", 7, False, 1)]
 HEALTH_8 = PAGE_HEAD + [(f"hea{i}", 9, False, 1) for i in range(20, 31)] + [
     ("wn_a", 8, False, 1), ("toa", 8, False, 2.0 ** 12), ("rev8", 63, False, 1)]
+# satellites 31 to 63 in turns, told apart by AmID (B3I ICD, figure 5-11-7)
+HEALTH_24 = PAGE_HEAD + [(f"hea{i}", 9, False, 1) for i in range(31, 44)] + [
+    ("am_id", 2, False, 1), ("rev24", 59, False, 1)]
 
-for _t in (SF1, SF2, SF3, ALMANAC, UTC_PAGE, HEALTH_8):
+for _t in (SF1, SF2, SF3, ALMANAC, UTC_PAGE, HEALTH_7, HEALTH_8, HEALTH_24):
     assert sum(f[1] for f in _t) == INFO_BITS, _t[4][0]
 
 
@@ -180,7 +185,68 @@ def page_table(fra_id: int, pnum: int):
         return UTC_PAGE
     if fra_id == 5 and pnum == 8:
         return HEALTH_8
+    if fra_id == 5 and pnum == 7:
+        return HEALTH_7
+    if fra_id == 5 and pnum == 24:
+        return HEALTH_24
     return PAGE_HEAD
+
+
+# ---- health of every satellite from the almanac (B3I ICD 5.2.4.17, table 5-16; B2I ICD 2.0,
+# table 5-15): 9 bits, bit 9 is the first one
+HEA_SIGNALS = ((1 << 7, "B1I"), (1 << 6, "B2I"), (1 << 5, "B3I"))
+HEA_CLOCK, HEA_OFF, HEA_NAV_BAD = 1 << 8, 0x1FF, 1 << 1
+
+
+def hea_unusable(hea: int) -> bool:
+    """The whole satellite, not one of its signals: clock unavailable, off, or message bad."""
+    return bool(hea & (HEA_CLOCK | HEA_NAV_BAD))
+
+
+def hea_text(hea: int) -> str:
+    """Readable health word. A signal with its bit set is 10 dB below nominal."""
+    if hea == HEA_OFF:
+        return "failed or switched off"
+    if hea == HEA_CLOCK:
+        return "clock unavailable"
+    if hea & HEA_CLOCK:
+        return f"reserved code {hea:09b}"
+    weak = [n for bit, n in HEA_SIGNALS if hea & bit]
+    parts = [" and ".join(weak) + " weak (10 dB below nominal)"] if weak else []
+    if hea & HEA_NAV_BAD:
+        parts.append("message invalid")
+    return ", ".join(parts) or ("normal" if not hea else f"normal (reserved bits {hea:09b})")
+
+
+def hea_summary(hea: Dict[int, int]) -> str:
+    """One line: the satellites grouped by their health."""
+    groups: Dict[str, List[str]] = {}
+    for sv, v in sorted(hea.items()):
+        groups.setdefault(hea_text(v), []).append(f"C{sv:02d}")
+    return "; ".join(f"{t}: {' '.join(s)}" for t, s in groups.items())
+
+
+def health_words(subframes, pages=(7, 8, 24), almanac_pages=None) -> Dict[int, int]:
+    """{satellite: health word} from the health pages of subframe 5 (D1: 7, 8, 24; D2: 35, 36,
+    116). Only subframes without a corrected bit: the BCH code cannot tell two errors from one,
+    and a wrong health word would go unnoticed. Satellites from 31 on only if the almanac pages
+    announce them (AmEpID = 3)."""
+    almanac_pages = almanac_pages or (lambda s: s.fra_id == 4 or s.fields["pnum"] <= 6)
+    expanded = any(s.fields.get("am_id") == 3 for s in subframes if s.fra_id in (4, 5)
+                   and "sqrt_a" in s.fields and almanac_pages(s))
+    out: Dict[int, int] = {}
+    for s in subframes:
+        page = s.fields.get("pnum")
+        if s.fra_id != 5 or page not in pages or s.fixed:
+            continue
+        shift = 0
+        if page == pages[2]:
+            if not expanded or s.fields.get("am_id") not in (1, 2, 3):
+                continue
+            shift = 13 * (int(s.fields["am_id"]) - 1)
+        out.update({int(k[3:]) + shift: int(v) for k, v in s.fields.items()
+                    if k.startswith("hea") and int(k[3:]) + shift <= 63})
+    return out
 
 
 # --------------------------------------------------------------------------- decoding
@@ -206,6 +272,7 @@ class D1Channel:
     iono: Optional[dict] = None    # Klobuchar α0–α3, β0–β3 (BDS variant)
     utc: Optional[dict] = None
     almanac: Dict[int, dict] = field(default_factory=dict)
+    hea: Dict[int, int] = field(default_factory=dict)   # health words by satellite
     week: Optional[int] = None     # BDT week
     note: str = ""
     system: str = "b1i"
@@ -228,7 +295,8 @@ class D1Channel:
                               for s in self.subframes],
                 "week": self.week, "time_mark": self.time_mark(),
                 "ephemeris": self.ephemeris, "iono": self.iono, "utc": self.utc,
-                "almanac": self.almanac, "note": self.note}
+                "almanac": self.almanac, "hea": self.hea,
+                "note": self.note}
 
 
 def find_subframes(signs: np.ndarray, periods: np.ndarray, samples: np.ndarray
@@ -299,6 +367,7 @@ def _assemble(ch: D1Channel) -> None:
     if ch.week is None:
         w = next((s.fields["wn"] for s in ch.subframes if s.fra_id == 1), None)
         ch.week = None if w is None else int(w)
+    ch.hea = health_words(ch.subframes)
     am_ep = any(s.fields.get("am_id") == 3 for s in ch.subframes
                 if s.fra_id == 4 or (s.fra_id == 5 and s.fields.get("pnum", 0) <= 6))
     for s in ch.subframes:
@@ -323,7 +392,8 @@ def _assemble(ch: D1Channel) -> None:
             "sqrt_a": f["sqrt_a"], "e": f["e"],
             "i0": (0.0 if b1i.is_geo(sv) else 0.30 * PI) + f["delta_i"],
             "omega0": f["omega0"], "omega_dot": f["omega_dot"], "omega": f["omega"],
-            "m0": f["m0"], "af0": f["af0"], "af1": f["af1"], "health": 0}
+            "m0": f["m0"], "af0": f["af0"], "af1": f["af1"],
+            "health": int(hea_unusable(ch.hea.get(sv, 0)))}
     if not ch.subframes:
         ch.note = f"no subframe found in {ch.bits} bits"
     elif ch.ephemeris is None:
@@ -468,8 +538,10 @@ EXAMPLE_IONO = {"alpha0": 1.1e-8, "alpha1": 1.5e-8, "alpha2": -6e-8, "alpha3": -
                 "beta0": 90112.0, "beta1": 98304.0, "beta2": -65536.0, "beta3": -327680.0}
 
 
-def subframe_info(eph: dict, prn: int, sow: int, iono: Optional[dict] = None) -> List[int]:
-    """Information bits of the subframe that starts at BDT second sow."""
+def subframe_info(eph: dict, prn: int, sow: int, iono: Optional[dict] = None,
+                  hea: Optional[Dict[int, int]] = None) -> List[int]:
+    """Information bits of the subframe that starts at BDT second sow. hea: health words by
+    satellite (31–43 on page 24)."""
     fra = sow // 6 % 5 + 1
     head = {"pre": 0b11100010010, "fra_id": fra, "sow": sow}
     if fra == 1:
@@ -485,13 +557,19 @@ def subframe_info(eph: dict, prn: int, sow: int, iono: Optional[dict] = None) ->
     if fra == 5 and page == 10:
         return write_fields(dict(head, pnum=10, dt_ls=4, dt_lsf=4, wn_lsf=0, a0_utc=0.0,
                                  a1_utc=0.0, dn=0), UTC_PAGE)
+    if hea and (fra == 4 or page <= 6):            # an almanac page: announces satellites 31 on
+        return write_fields(dict(head, pnum=page, am_id=3), ALMANAC)
+    if hea and page in (7, 8, 24):
+        return write_fields(dict(head, pnum=page, am_id=1,
+                                 **{f"hea{k}": v for k, v in hea.items()}), page_table(5, page))
     return write_fields(dict(head, pnum=page), PAGE_HEAD)
 
 
-def encode_bits(eph: dict, prn: int, sow_start: int, n_bits: int) -> np.ndarray:
+def encode_bits(eph: dict, prn: int, sow_start: int, n_bits: int,
+                hea: Optional[Dict[int, int]] = None) -> np.ndarray:
     """D1 bits (0/1) from the start of the subframe at sow_start (multiple of 6)."""
     out, sow = [], int(sow_start)
     while sum(map(len, out)) < n_bits:
-        out.append(encode_subframe(subframe_info(eph, prn, sow)))
+        out.append(encode_subframe(subframe_info(eph, prn, sow, hea=hea)))
         sow = (sow + 6) % 604800
     return np.concatenate(out)[:n_bits]

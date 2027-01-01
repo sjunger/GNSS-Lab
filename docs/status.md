@@ -135,7 +135,7 @@ recordings work too.
 * **GLONASS G2 (stage 21):** recording with real signals (26 December 2026) and live
   position (28 December) done; satellites of 28 to 30 dB-Hz are held since then, not yet seen live.
 * **BeiDou B2I (stage 22):** built, synthetic only. Three real recordings searched, no
-  B2I in them. Compared with the ICD 2.0. Open: a recording with more BeiDou-2 satellites up, a live run.
+  B2I in them. Compared with the ICD 2.0. Open: the health bits of B2I from a real almanac (decoder built, synthetic only), a live run.
 * **Height:** 2 to 7 m too low on average on all bands; by the height measured on
   28 December even 4 to 9 m; the same on all bands and for strong signals; the
   reference height is confirmed (28 December), a run outdoors is to tell building and program apart (stage 16, "All bands compared").

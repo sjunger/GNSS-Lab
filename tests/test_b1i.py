@@ -424,3 +424,77 @@ def test_d2_state_and_live_tab(tmp_path):
 def d2nav_igp(igp):
     from gnsslab import d2nav
     return d2nav.igp_position(igp)
+
+
+# --------------------------------------------------------------------------- health words
+HEA = {1: 0, 11: 1 << 6, 12: 3 << 6, 19: 1 << 1, 20: 1 << 8, 21: 511, 30: 1 << 5, 31: 1 << 6, 43: 511}
+
+
+def _subframes(bits, module=d1nav):
+    n = np.arange(len(bits))
+    return module.find_subframes((1 - 2 * bits).astype(float), n, n.astype(float))
+
+
+def test_health_word_text():
+    """B3I ICD, table 5-16: bit 9 (MSB) clock, 8 B1I, 7 B2I, 6 B3I, 2 message."""
+    t = d1nav.hea_text
+    assert t(0) == "normal" and t(0b100000000) == "clock unavailable"
+    assert t(0b111111111) == "failed or switched off"
+    assert t(0b001000000) == "B2I weak (10 dB below nominal)"
+    assert t(0b011100010) == "B1I and B2I and B3I weak (10 dB below nominal), message invalid"
+    assert "reserved" in t(0b100000001) and "reserved" in t(0b000000100)
+    assert [d1nav.hea_unusable(v) for v in (0, 1 << 6, 1 << 1, 1 << 8, 511)] == \
+        [False, False, True, True, True]
+    assert d1nav.hea_summary({11: 64, 1: 0, 12: 64}) == \
+        "normal: C01; B2I weak (10 dB below nominal): C11 C12"
+
+
+def test_health_words_d1():
+    """Pages 7, 8 and 24 of subframe 5; a corrected subframe is not trusted."""
+    eph = d1nav.example_ephemeris(30, 352800.0, 1092)
+    bits = d1nav.encode_bits(eph, 30, 345600, 24 * 1500 + 300, hea=HEA)      # 24 pages
+    subs = _subframes(bits)
+    ch = d1nav.D1Channel(prn=30, subframes=subs)
+    d1nav._assemble(ch)
+    assert sorted(ch.hea) == list(range(1, 44))
+    assert {k: v for k, v in ch.hea.items() if v} == {k: v for k, v in HEA.items() if v}
+    at = {(s.fra_id, s.fields.get("pnum")): s for s in subs}
+    assert at[5, 7].sow % 720 == 204 and at[5, 8].sow % 720 == 234
+    # one wrong bit in page 7: corrected by the code, but C01 to C19 are left out
+    bad = bits.copy()
+    bad[at[5, 7].bit + 100] ^= 1
+    assert sorted(d1nav.health_words(_subframes(bad))) == list(range(20, 44))
+    # page 24 is a reserved page unless the almanac pages announce it
+    assert sorted(d1nav.health_words([at[5, 7], at[5, 24]])) == list(range(1, 20))
+
+
+def test_health_words_d2():
+    from gnsslab import d2nav
+    eph = d2nav.example_ephemeris(3, 352800.0, 1092)
+    bits = d2nav.encode_bits(eph, 345600 + 34 * 3, 1500 * 3, corr={"hea": HEA})   # pages 35–37
+    ch = d1nav.D1Channel(prn=3, subframes=_subframes(bits, d2nav))
+    d2nav.assemble(ch)
+    assert sorted(ch.hea) == list(range(1, 31)) and ch.hea[11] == 64 and ch.hea[21] == 511
+
+
+def test_health_words_live(tmp_path):
+    """Page 8 (C20 to C30) from the signal: in the log and in the status file. Received on B2I:
+    D1 is the same there, and B1I runs live only with the wide band."""
+    import json
+    from gnsslab import b2i, live
+    path = str(tmp_path / "hea.bin")
+    sat = sg.SatSignal(prn=11, system="b2i", doppler=1200, code_phase=300.5, cn0=46,
+                       nav_tow_s=345600.0 + 226 + d1nav.BDT_GPS_S)
+    sg.generate_file(path, sg.Scenario(fs=4e6, fc=b2i.F_B2I, seed=5, sats=[sat], d1_hea=HEA), 24.0)
+    msgs, out = [], str(tmp_path / "status.json")
+    rx = live.LiveReceiver(live.FileSource(path, 4e6, speed=0),
+                           live.LiveParams(fs=4e6, systems=("b2i",), wait_for_search=True, guard=False,
+                                           spaceweather=False, cache=None, satstatus_file=out,
+                                           satstatus_every_s=2.0), message=msgs.append)
+    rx.run()
+    text = "\n".join(msgs)
+    assert text.count("BeiDou health from the almanac (C11 B2I)") == 1, text
+    assert "clock unavailable: C20" in text and "B3I weak (10 dB below nominal): C30" in text
+    d = json.load(open(out))["beidou_almanac_health"]
+    assert len(d) == 11 and d["C21"] == {"word": 511, "text": "failed or switched off"}
+    assert "failed or switched off: C21" in open(out[:-5] + ".txt").read()

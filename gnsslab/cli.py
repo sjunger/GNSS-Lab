@@ -1236,6 +1236,10 @@ def _d1_report(channels, source, args) -> None:
     if u:
         print(f"\nBDT − UTC: {u['dt_ls']:.0f} s leap seconds (GPS − UTC = {u['dt_ls'] + 14:.0f} s), "
               f"A0 {u['a0_utc'] * 1e9:+.2f} ns")
+    hea = {sv: v for k in channels for sv, v in k.hea.items()}
+    if hea:
+        from .d1nav import hea_summary
+        print(f"\nHealth from the almanac: {hea_summary(hea)}")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump({"stage": "navigation", "system": channels[0].system, "source": source,

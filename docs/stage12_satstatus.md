@@ -77,6 +77,10 @@ nothing is written unless a file is given (`--satstatus-file`); the
 operators' pages are queried only live, since they describe now and not the
 time of the recording.
 
+With BeiDou D1 or D2 received (B1I, B2I, B3I), `beidou_almanac_health` holds the 9-bit health word of
+each satellite from the almanac, which tells B1I, B2I and B3I apart
+([stage 22](stage22_b2i.md#health-of-the-signals-from-the-almanac)).
+
 ## Commands
 
 ```bash

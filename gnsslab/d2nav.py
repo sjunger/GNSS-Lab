@@ -24,7 +24,7 @@ the first preamble bit of subframe 1 of the frame (ICD 5.3.3.1).
   listed in ascending order of the SV ID.
 - Subframe 5, pages 1–13 and 61–73: ionospheric grid (320 points of
   5° × 2.5°, 70–145° E, 7.5–55° N), vertical delay on B1I and GIVEI; pages
-  37–60/95–100 almanac, page 102 UTC parameters.
+  37–60/95–100 almanac, 35, 36 and 116 health of every satellite, page 102 UTC parameters.
 
 The fields of a subframe are given in the order of its 224 information
 bits (without the BCH parity), as for D1.
@@ -38,9 +38,10 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from . import b1i
-from .d1nav import (_HEAD, ALMANAC, BDT_GPS_S, BDT_WEEK_OFFSET, INFO_BITS, MU_BDS, PAGE_HEAD,
-                    PI, PREAMBLE, SUBFRAME_BITS, UTC_PAGE, D1Channel, D1Subframe,
-                    decode_subframe, encode_subframe, read_fields, write_fields)
+from .d1nav import (_HEAD, ALMANAC, BDT_GPS_S, BDT_WEEK_OFFSET, HEALTH_7, HEALTH_8, HEALTH_24,
+                    INFO_BITS, MU_BDS, PAGE_HEAD, PI, PREAMBLE, SUBFRAME_BITS, UTC_PAGE,
+                    D1Channel, D1Subframe, decode_subframe, encode_subframe, health_words,
+                    read_fields, write_fields)
 
 BETA_NOTE = "D2 decoder (GEO) is beta – checked with one real recording (Shanghai, 2017)"
 BIT_PERIODS = 2                    # code periods per D2 bit
@@ -146,7 +147,7 @@ def sf5_table(pnum: int) -> list:
         return ALMANAC
     if pnum == 102:
         return UTC_PAGE
-    return PAGE_HEAD
+    return {35: HEALTH_7, 36: HEALTH_8, 116: HEALTH_24}.get(pnum, PAGE_HEAD)
 
 
 def table_for(fra_id: int, info: Sequence[int]) -> list:
@@ -284,6 +285,8 @@ def assemble(ch: D1Channel) -> None:
         if s.fra_id == 5 and s.fields.get("pnum") == 102:
             ch.utc = {k: s.fields[k] for k in ("dt_ls", "dt_lsf", "wn_lsf", "a0_utc", "a1_utc",
                                                "dn")}
+    ch.hea = health_words(ch.subframes, (35, 36, 116),
+                          lambda s: 37 <= s.fields["pnum"] <= 60 or 95 <= s.fields["pnum"] <= 100)
     corr = D2Corrections()
     corr.add(ch.subframes, ch.prn)
     n_dt, n_igp = corr.counts()
@@ -492,7 +495,7 @@ def page_info(eph: dict, sow: int, iono: Optional[dict] = None) -> List[int]:
 def correction_infos(sow: int, corr: Optional[dict]) -> List[List[int]]:
     """Information bits of subframes 2–5 of the frame at sow. corr (all optional):
     {"dt": {prn: Δt [m]}, "rurai": {prn: i}, "udrei": {prn: i},
-    "grid": {igp: (dτ [m], GIVEI)}}; the satellites with Δt get BDID = 1."""
+    "grid": {igp: (dτ [m], GIVEI)}, "hea": {prn: health word}}; the satellites with Δt get BDID = 1."""
     corr = corr or {}
     head = {"pre": 0b11100010010, "sow": sow}
     page = sow // FRAME_S % 6 + 1                  # 18 s cycle of subframes 2–4
@@ -519,6 +522,8 @@ def correction_infos(sow: int, corr: Optional[dict]) -> List[List[int]]:
     for k, igp in enumerate(ion_page_igps(p5)):
         d, g = grid.get(igp, (63.875, 15))
         v5["dtau%d" % k], v5["givei%d" % k] = d, g
+    if p5 in (35, 36, 116):
+        v5.update({"hea%d" % p: v for p, v in corr.get("hea", {}).items()})
     return [write_fields(v2, SF2), write_fields(v3, SF3), write_fields(v4, SF4),
             write_fields(v5, sf5_table(p5))]
 

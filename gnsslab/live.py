@@ -1458,6 +1458,7 @@ class LiveReceiver:
         self._sat_thread: Optional[threading.Thread] = None
         self._sat_new: list = []
         self._sat_info: Optional[dict] = None
+        self.bds_hea: Dict[int, int] = {}                  # BeiDou: health words of the almanac
         self.satstatus_path = self.par.satstatus_file
         if self.satstatus_path is None:
             # the second HackRF sees other signals: a file of its own (they would overwrite
@@ -2837,6 +2838,11 @@ class LiveReceiver:
                 self.report(self.d2.summary() + " – applied" if self.par.d2 else
                             self.d2.summary() + " – not applied (switched off)")
             self._d2_counts = n
+        new = {sv: v for sv, v in acc.hea.items() if self.bds_hea.get(sv) != v}
+        if new:
+            self.bds_hea.update(new)
+            self.report(f"BeiDou health from the almanac ({po.sat_label(lc.prn)}): "
+                        + d1nav.hea_summary(new))
         if acc.iono and self.b1i_iono is None:
             self.b1i_iono = acc.iono
         if acc.utc and acc.utc.get("dt_ls") is not None and self.leap_other is None:
@@ -3923,7 +3929,8 @@ class LiveReceiver:
             if self.guard is not None:
                 self.guard.operator(self.ring.end / self.fs, findings)
         self._sat_info = satstatus.info(self.satstatus.sats, self._sat_operator,
-                                        self._sat_findings, self._sat_notes, now)
+                                        self._sat_findings, self._sat_notes, now,
+                                        self.bds_hea)
         if self.satstatus_path:
             try:
                 satstatus.write_info(self.satstatus_path, self._sat_info)

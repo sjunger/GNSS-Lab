@@ -122,7 +122,7 @@ hours, calculated from the almanacs of earlier live runs, without internet. Behi
 enter the part of the sky it faces, e.g. azimuth 180° to 360° for the west: GPS, Galileo and
 BeiDou together nearly always have enough satellites there, GLONASS alone often only for some
 minutes. For GPS L2C and L5 only satellites of the blocks that send them are listed
-(NAVCEN's table; run `gnsslab satstatus` once), for B1C and B2a only BeiDou-3.
+(received with GPS L1 within 12.5 minutes, else NAVCEN's table: run `gnsslab satstatus` once), for B1C and B2a only BeiDou-3.
 
 Better than an azimuth range: let it learn the view from your own live runs, walls and trees
 included – `gnsslab sky --learn RESULT.json …` with the files of `gnsslab live --json`, or

@@ -216,7 +216,8 @@ class SkyTab(QtWidgets.QWidget):
             self.label.setText("Enter the reference locator in tab 5 (e.g. JO31jf) – the forecast "
                                "needs a rough place.")
             return
-        cache, blocks = live.EphemerisCache(live.default_cache_path()), satstatus.gps_blocks()
+        cache = live.EphemerisCache(live.default_cache_path())
+        blocks = {**satstatus.gps_blocks(), **cache.gps_blocks}
         almanacs = cache.almanacs
         now = dt.datetime.now(dt.timezone.utc).replace(second=0, microsecond=0)
         n = fc.usable(almanacs, now, systems, blocks)

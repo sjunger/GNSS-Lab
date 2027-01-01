@@ -120,6 +120,7 @@ class Scenario:
     fc: float = F_L1               # centre frequency of the receiver [Hz] (wideband: 1568.259 MHz)
     # BeiDou D2 of the GEOs (beta): corrections in subframes 2–5, as d2nav.correction_infos
     d2_corr: Optional[dict] = None
+    gps_config: Optional[Dict[int, int]] = None    # GPS: subframe 4, page 25 (4 bits per PRN)
     d1_hea: Optional[Dict[int, int]] = None        # D1: health words by satellite (almanac)
 
     def measured_doppler(self, sat: SatSignal) -> float:
@@ -382,7 +383,7 @@ class Generator:
                 b = np.asarray(s.nav_bits, dtype=np.float32)
             elif s.nav_tow_s is not None:
                 from .navigation import encode_message
-                nb = encode_message(s.prn, s.nav_tow_s, n_bits, s.nav_week)
+                nb = encode_message(s.prn, s.nav_tow_s, n_bits, s.nav_week, config=sz.gps_config)
                 b = (1.0 - 2.0 * nb).astype(np.float32)      # bit 0 -> +1, bit 1 -> −1
             else:
                 r = np.random.default_rng(s.seed if s.seed is not None else

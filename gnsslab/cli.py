@@ -912,6 +912,12 @@ def _nav_details(channels):
         if k.iono_utc:
             print("  ionosphere/UTC (subframe 4, page 18): "
                   + ", ".join(f"{n}={v:.4g}" for n, v in k.iono_utc.items()))
+        if getattr(k, "gps_blocks", None):
+            groups = {}
+            for prn, b in sorted(k.gps_blocks.items()):
+                groups.setdefault(b, []).append(f"G{prn:02d}")
+            print("  satellite types (subframe 4, page 25): "
+                  + "; ".join(f"{b}: {' '.join(v)}" for b, v in sorted(groups.items())))
 
 
 def _nav_truth(args, channels):
@@ -2629,7 +2635,7 @@ def cmd_sky(args):
         sys.exit("--hours and --step must be greater than 0")
     now = dt.datetime.now(dt.timezone.utc).replace(second=0, microsecond=0)
     cache = live.EphemerisCache(args.cache or live.default_cache_path())
-    alm, blocks = cache.almanacs, satstatus.gps_blocks()
+    alm, blocks = cache.almanacs, {**satstatus.gps_blocks(), **cache.gps_blocks}
     view = skyview.SkyView(args.view_file or skyview.default_path())
     if args.learn:
         for line in skyview.learn_files(view, args.learn, cache):
@@ -3481,7 +3487,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--step", type=float, default=30.0, help="minutes between the lines (default 30)")
     p.add_argument("--mask", type=float, default=10.0, help="lowest elevation [°] (default 10)")
     p.add_argument("--azimuth", type=_sector, metavar="FROM-TO",
-                   help="only this part of the sky, clockwise, e.g. 170-355 for a window to the west")
+                   help="only this part of the sky, clockwise, e.g. 90-270 for a window to the south")
     p.add_argument("--pdop", type=float, default=6.0, help="best times: PDOP up to this (default 6)")
     p.add_argument("--learn", nargs="+", metavar="JSON",
                    help="learn the view of the antenna from results of own live runs "

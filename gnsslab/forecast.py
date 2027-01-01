@@ -2,13 +2,13 @@
 
 From the almanacs the receiver has kept from its live runs (EphemerisCache) – no internet. A
 satellite counts if it is healthy, high enough and inside the part of the sky the antenna sees
-(azimuth sector, e.g. a window to the west: 170–355°). The geometry is the PDOP of these
+(azimuth sector, e.g. a window to the south: 90–270°). The geometry is the PDOP of these
 satellites, with one clock per constellation as in the position fix.
 
 What the almanac cannot say: whether a signal gets through walls and trees – that is learned
 from the own runs (skyview.py) – and which signals a
-satellite sends. For GPS L2C and L5 that follows from the block (satstatus.gps_blocks, known once
-the status pages were fetched); without it the numbers for these signals are an upper limit.
+satellite sends. For GPS L2C and L5 that follows from the block: received on L1 (subframe 4,
+page 25, once in 12.5 min) or from the status pages (satstatus.gps_blocks); without it the numbers for these signals are an upper limit.
 """
 
 from __future__ import annotations
@@ -146,7 +146,8 @@ def signal_notes(systems: Sequence[str], blocks: Dict[int, str], ephemerides: Di
     out = []
     if {"l5", "l2c"} & set(systems) and not blocks:
         out.append("older GPS satellites send no L5 or L2C – fewer than listed are usable; "
-                   "which ones is known after \"gnsslab satstatus\" (internet, once)")
+                   "which ones is known after 12.5 min of GPS L1 live or after \"gnsslab "
+                   "satstatus\" (internet, once)")
     l5 = [e.get("health", 0) for i, e in ephemerides.items() if po.is_l5(i)]
     if "l5" in systems and l5 and all(l5):
         out.append(f"all {len(l5)} GPS satellites received on L5 so far flag it as not usable: "

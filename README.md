@@ -216,7 +216,7 @@ gnsslab track ~/gps_l1.bin --acq results/acq.json --plot   # track satellites
 gnsslab nav ~/gps_l1.bin --json results/nav.json            # navigation message
 gnsslab pos ~/gps_l1_60s.bin --plot                         # position (≥ 40 s recording)
 gnsslab pos ~/gps_l1_60s.bin --solver ls --no-smoothing    # single epochs as in stage 4
-gnsslab sky --system g2 --azimuth 180-360 --locator JO31jf # best times for a window to the west
+gnsslab sky --system g2 --azimuth 90-270 --locator JN58td # best times for a window to the south
 gnsslab sky --learn ~/run1.json ~/run2.json                 # learn the view of the antenna from own runs
 gnsslab live                                                # live with the HackRF
 gnsslab live --file ~/gps_l1_60s.bin                        # replay a recording in real time

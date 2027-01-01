@@ -191,3 +191,42 @@ def test_end_to_end(e2e_file):
         j = round((tm["tow_s"] - s.nav_tow_s) / 0.02)
         chips = gen.expected_chips(i, tm["sample"])
         assert chips == pytest.approx((20 * j - s.bit_offset_ms) * 1023, abs=0.05)
+
+
+# --------------------------------------------------------------------------- satellite types
+CONFIG = {sv: 8 | (1, 2, 3, 4)[sv % 4] for sv in range(1, 32)} | {32: 0}        # A-S on; 0: no information
+
+
+def test_satellite_types_from_page_25():
+    """4 bits per satellite over six words; the page comes once in 25 frames."""
+    values = dict({f"conf{k}": v for k, v in CONFIG.items()}, sv_id=63, data_id=1)
+    sf = nv.find_subframes(_stream(nv.encode_subframe(4, 7, values)))[0]
+    assert {k: v for k, v in sf.fields.items() if k.startswith("conf")} == \
+        {k: v for k, v in values.items() if k.startswith("conf")}
+    # bits 69–84, 91–114 … 181–204 and 211–226 of the subframe
+    got = [(w - 1) * 30 + b for (w, b, _), in (f[0] for f in nv.FIELDS_CONFIG.values())]
+    assert got == [*range(69, 85, 4), *(s + k for s in (91, 121, 151, 181) for k in range(0, 24, 4)),
+                   *range(211, 227, 4)]
+    bits = nv.encode_message(9, 300000.0 + 24 * 30, 1800, 2448, config=CONFIG)     # page 25
+    k = nv.decode_channel(_Track(9, bits), reference=1.8e9)
+    assert len(k.gps_blocks) == 31 and 32 not in k.gps_blocks
+    assert [k.gps_blocks[p] for p in (1, 2, 3, 4)] == ["IIR-M", "IIF", "III", "IIR"]
+    assert k.as_dict()["gps_blocks"] == k.gps_blocks and k.ephemeris is not None
+    bits = nv.encode_message(9, 300000.0, 1800, 2448, config=CONFIG)
+    assert nv.decode_channel(_Track(9, bits), reference=1.8e9).gps_blocks == {}
+
+
+def test_satellite_types_live_and_kept(tmp_path):
+    """Live: one message, and the cache keeps them for the sky forecast."""
+    from gnsslab import live, signalgen as sg
+    path, cache = str(tmp_path / "g.bin"), str(tmp_path / "cache.json")
+    sat = sg.SatSignal(prn=9, doppler=900, code_phase=200.0, cn0=48, nav_tow_s=300000.0 + 731)
+    sg.generate_file(path, sg.Scenario(fs=4e6, seed=2, sats=[sat], gps_config=CONFIG), 21.0)
+    msgs = []
+    live.LiveReceiver(live.FileSource(path, 4e6, speed=0),
+                      live.LiveParams(fs=4e6, systems=("gps",), wait_for_search=True, guard=False,
+                                      spaceweather=False, cache=cache), message=msgs.append).run()
+    text = "\n".join(msgs)
+    assert text.count("satellite types received: 24 GPS satellites send L2C, 16 send L5") == 1, text
+    kept = live.EphemerisCache(cache)
+    assert kept.gps_blocks[2] == "IIF" and not kept.remember_gps_blocks(dict(kept.gps_blocks))

@@ -136,6 +136,26 @@ automatically first. *File → Generate test signal* can create a recording with
 a real navigation message. Subframe 1 starts there after 2 s; for a complete
 ephemeris choose a duration of at least 21 s.
 
+## Which satellite sends L2C and L5
+
+Page 25 of subframe 4 (SV ID 63, once in 12.5 minutes) gives every GPS satellite 4 bits: the
+anti-spoof flag and a configuration code (IS-GPS-200, 20.3.3.5.1.4).
+
+| Code | Block | L2C | L5 |
+|---|---|---|---|
+| 1 | IIR and older | – | – |
+| 2 | IIR-M | yes | – |
+| 3 | IIF | yes | yes |
+| 4 | III | yes | yes |
+| 5 | IIIF | yes | yes |
+
+`gnsslab nav` prints them, a live run reports the number once and keeps the list in its cache. The sky
+forecast for L2C and L5 (`gnsslab sky`, tab 8) uses it, so that NAVCEN's page from the internet is no
+longer needed; if both are there, the signal wins. The search of a live run does not use it.
+
+Checked with synthetic signals only so far (1 January 2027); positions and codes were written down from
+memory of the ICD and are still to be compared with a real page 25 and NAVCEN's table.
+
 ## Tests
 
 `tests/test_navigation.py`:

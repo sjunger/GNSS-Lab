@@ -124,6 +124,15 @@ FIELDS_IONO_UTC: _F = {
     "dt_lsf":      ([(10, 1, 8)], True, 1, False, "s"),
 }
 SV_ID_IONO = 56
+# Subframe 4, page 25 (SV ID 63, once in 12.5 min): 4 bits per satellite, the anti-spoof flag and
+# the configuration, which names the signals it sends (IS-GPS-200, 20.3.3.5.1.4)
+SV_ID_CONFIG = 63
+FIELDS_CONFIG: _F = {
+    f"conf{sv}": ([(w, 1 + 4 * k, 4)], False, 1, False, "")
+    for sv, (w, k) in enumerate([(3, k) for k in range(2, 6)] + [(w, k) for w in range(4, 8)
+                                for k in range(6)] + [(8, k) for k in range(4)], 1)}
+#: configuration → block, named as by NAVCEN; 0 (no information) and codes to come are left out
+CONFIG_BLOCKS = {1: "IIR", 2: "IIR-M", 3: "IIF", 4: "III", 5: "IIIF"}
 # Almanac – subframe 5 pages 1–24 (SV 1–24), subframe 4 pages 2–5, 7–10 (SV 25–32);
 # IS-GPS-200 table 20-VI. δi relative to 0.30 semicircles.
 FIELDS_ALMANAC: _F = {
@@ -364,9 +373,17 @@ def _decode_at(x: np.ndarray, p: int, prn: int, inverted: bool, stream: BitStrea
         sf.fields = read_fields(data, FIELDS_PAGE, par)
         if sf_id == 4 and sf.fields.get("sv_id") == SV_ID_IONO:
             sf.fields.update(read_fields(data, FIELDS_IONO_UTC, par))
+        elif sf_id == 4 and sf.fields.get("sv_id") == SV_ID_CONFIG:
+            sf.fields.update(read_fields(data, FIELDS_CONFIG, par))
         elif sf.fields.get("data_id") == 1 and 1 <= sf.fields.get("sv_id", 0) <= 32:
             sf.fields.update(read_fields(data, FIELDS_ALMANAC, par))
     return sf
+
+
+def config_blocks(fields: dict) -> Dict[int, str]:
+    """{PRN: block} from the fields of subframe 4, page 25."""
+    return {sv: CONFIG_BLOCKS[c & 7] for sv in range(1, 33)
+            if (c := int(fields.get(f"conf{sv}", 0))) & 7 in CONFIG_BLOCKS}
 
 
 def find_subframes(stream: BitStream) -> List[Subframe]:
@@ -504,6 +521,7 @@ class NavChannel:
     week: Optional[int] = None
     note: str = ""
     almanac: Dict[int, dict] = field(default_factory=dict)   # SV → almanac (common form)
+    gps_blocks: Dict[int, str] = field(default_factory=dict)   # SV → block (subframe 4, page 25)
 
     @property
     def parity_errors(self) -> int:
@@ -533,6 +551,7 @@ class NavChannel:
             "ephemeris": self.ephemeris,
             "iono_utc": self.iono_utc,
             "almanac": self.almanac,
+            "gps_blocks": self.gps_blocks,
             "note": self.note,
         }
 
@@ -570,6 +589,8 @@ def decode_channel(tr, reference: Optional[float] = None) -> NavChannel:
     for s in sfs:
         if s.ok and s.id == 4 and "dt_lsf" in s.fields:
             k.iono_utc = {key: v for key, v in s.fields.items() if key in FIELDS_IONO_UTC}
+        if s.ok and s.id == 4 and "conf1" in s.fields:
+            k.gps_blocks = config_blocks(s.fields)
         if s.ok and s.id in (4, 5) and "sqrt_a" in s.fields:
             a = from_gps(s.fields["sv_id"], s.fields)
             if a is not None and k.week is not None:     # week: nearest to the reception
@@ -694,6 +715,8 @@ def encode_subframe(sf_id: int, tow_count: int, values: dict, d29s: int = 0, d30
         write_fields(data, values, FIELDS_PAGE)
         if sf_id == 4 and values.get("sv_id") == SV_ID_IONO:
             write_fields(data, values, FIELDS_IONO_UTC)
+        elif sf_id == 4 and values.get("sv_id") == SV_ID_CONFIG:
+            write_fields(data, values, FIELDS_CONFIG)
         elif "sqrt_a" in values:
             write_fields(data, values, FIELDS_ALMANAC)
     bits = []
@@ -705,11 +728,13 @@ def encode_subframe(sf_id: int, tow_count: int, values: dict, d29s: int = 0, d30
 
 
 def encode_message(prn: int, tow_start_s: float, n_bits: int, week: int,
-                   eph: Optional[dict] = None, iono_utc: Optional[dict] = None) -> np.ndarray:
+                   eph: Optional[dict] = None, iono_utc: Optional[dict] = None,
+                   config: Optional[Dict[int, int]] = None) -> np.ndarray:
     """Bit sequence (0/1) of the navigation message from transmit time tow_start_s
     (multiple of 20 ms).
 
-    Subframe 4 always carries page 18 (ionosphere/UTC) for simplicity,
+    Subframe 4 always carries page 18 (ionosphere/UTC) for simplicity (with config, {SV: 4 bits},
+    page 25 in its place in the cycle),
     subframe 5 an almanac page of example_almanac, the rest filled with random
     bits. (Important for tracking:
     long runs of zeros without bit changes make bit synchronisation harder.)
@@ -725,7 +750,9 @@ def encode_message(prn: int, tow_start_s: float, n_bits: int, week: int,
     for j in range(count):
         sf_no = first_sf + j
         sf_id = sf_no % 5 + 1
-        values = eph if sf_id <= 3 else (iono if sf_id == 4 else
+        conf = {**{f"conf{sv}": c for sv, c in config.items()}, "sv_id": SV_ID_CONFIG,
+                "data_id": 1} if config and sf_no // 5 % 25 == 24 else None
+        values = eph if sf_id <= 3 else ((conf or iono) if sf_id == 4 else
                                          example_almanac(sf_no // 5 % 24 + 1,
                                                          toe_for(tow_start_s), week))
         fill = np.random.default_rng([prn, sf_no]).integers(0, 2, (WORDS, 24)).astype(np.uint8)

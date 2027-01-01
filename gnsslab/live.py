@@ -71,6 +71,7 @@ from . import beidou as bds
 from . import galileo as gal
 from . import b1i as b1i_mod
 from . import d1nav
+from . import forecast as fc
 from . import d2nav
 from .b1itracking import B1ITracker
 from . import g2 as g2_mod
@@ -1010,6 +1011,7 @@ class EphemerisCache:
         self.ephemerides: Dict[int, dict] = {}
         self.almanacs: Dict[int, dict] = {}
         self.iono_utc: Optional[dict] = None
+        self.gps_blocks: Dict[int, str] = {}               # from subframe 4, page 25
         if path and os.path.exists(path):
             try:
                 with open(path, encoding="utf-8") as fh:
@@ -1018,6 +1020,7 @@ class EphemerisCache:
                 self.almanacs = {int(p): a for p, a in d.get("almanacs", {}).items()
                                  if a.get("system") != "glonass" or gnav.almanac_plausible(a)}
                 self.iono_utc = d.get("iono_utc")
+                self.gps_blocks = {int(p): b for p, b in d.get("gps_blocks", {}).items()}
             except (OSError, ValueError):
                 pass
 
@@ -1047,6 +1050,14 @@ class EphemerisCache:
             self.iono_utc = iono
             self._write()
 
+    def remember_gps_blocks(self, blocks: Dict[int, str]) -> bool:
+        """True if something changed."""
+        if blocks == self.gps_blocks:
+            return False
+        self.gps_blocks = dict(blocks)
+        self._write()
+        return True
+
     def _write(self) -> None:
         if not self.path:
             return
@@ -1056,7 +1067,8 @@ class EphemerisCache:
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump({"ephemerides": {str(p): e for p, e in self.ephemerides.items()},
                            "almanacs": {str(p): a for p, a in self.almanacs.items()},
-                           "iono_utc": self.iono_utc}, fh, indent=1, default=float)
+                           "iono_utc": self.iono_utc,
+                           "gps_blocks": {str(p): b for p, b in self.gps_blocks.items()}}, fh, indent=1, default=float)
             os.replace(tmp, self.path)
         except OSError:
             pass
@@ -2672,6 +2684,10 @@ class LiveReceiver:
                 lc.week = nk.week
             if nk.almanac and with_how:
                 self._take_almanacs("gps", nk.almanac, nk.week, with_how[-1].tow_s)
+            if nk.gps_blocks and self.cache.remember_gps_blocks(nk.gps_blocks):
+                n = [sum(b not in fc.WITHOUT[s] for b in nk.gps_blocks.values()) for s in ("l2c", "l5")]
+                self.report(f"PRN {lc.prn}: satellite types received: {n[0]} GPS satellites send "
+                            f"L2C, {n[1]} send L5")
             sfs = [lc.subframes[k] for k in sorted(lc.subframes)]
             eph = nv.assemble_ephemeris(sfs)
             if eph is not None:

@@ -204,7 +204,8 @@ def hea_unusable(hea: int) -> bool:
 
 
 def hea_text(hea: int) -> str:
-    """Readable health word. A signal with its bit set is 10 dB below nominal."""
+    """Readable health word. A signal with its bit set is abnormal: by the ICD 10 dB below
+    nominal; the BeiDou-3 satellites, which do not send B2I, have the B2I bit set too."""
     if hea == HEA_OFF:
         return "failed or switched off"
     if hea == HEA_CLOCK:
@@ -212,7 +213,7 @@ def hea_text(hea: int) -> str:
     if hea & HEA_CLOCK:
         return f"reserved code {hea:09b}"
     weak = [n for bit, n in HEA_SIGNALS if hea & bit]
-    parts = [" and ".join(weak) + " weak (10 dB below nominal)"] if weak else []
+    parts = [" and ".join(weak) + " abnormal"] if weak else []
     if hea & HEA_NAV_BAD:
         parts.append("message invalid")
     return ", ".join(parts) or ("normal" if not hea else f"normal (reserved bits {hea:09b})")

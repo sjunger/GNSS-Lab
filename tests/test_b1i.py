@@ -440,13 +440,14 @@ def test_health_word_text():
     t = d1nav.hea_text
     assert t(0) == "normal" and t(0b100000000) == "clock unavailable"
     assert t(0b111111111) == "failed or switched off"
-    assert t(0b001000000) == "B2I weak (10 dB below nominal)"
-    assert t(0b011100010) == "B1I and B2I and B3I weak (10 dB below nominal), message invalid"
+    assert t(0b001000000) == "B2I abnormal"
+    assert t(0b011100010) == "B1I and B2I and B3I abnormal, message invalid"
+    assert t(0b001011000) == "B2I abnormal"              # C11 and most others on 1 January 2027
     assert "reserved" in t(0b100000001) and "reserved" in t(0b000000100)
     assert [d1nav.hea_unusable(v) for v in (0, 1 << 6, 1 << 1, 1 << 8, 511)] == \
         [False, False, True, True, True]
     assert d1nav.hea_summary({11: 64, 1: 0, 12: 64}) == \
-        "normal: C01; B2I weak (10 dB below nominal): C11 C12"
+        "normal: C01; B2I abnormal: C11 C12"
 
 
 def test_health_words_d1():
@@ -494,7 +495,7 @@ def test_health_words_live(tmp_path):
     rx.run()
     text = "\n".join(msgs)
     assert text.count("BeiDou health from the almanac (C11 B2I)") == 1, text
-    assert "clock unavailable: C20" in text and "B3I weak (10 dB below nominal): C30" in text
+    assert "clock unavailable: C20" in text and "B3I abnormal: C30" in text
     d = json.load(open(out))["beidou_almanac_health"]
     assert len(d) == 11 and d["C21"] == {"word": 511, "text": "failed or switched off"}
     assert "failed or switched off: C21" in open(out[:-5] + ".txt").read()

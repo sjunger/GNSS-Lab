@@ -17,7 +17,7 @@ real recordings hold no B2I signal (below).
 | 3 | D1 and D2 (beta), clock with T_GD2, position, command line | done (synthetic) |
 | 4 | Live operation, user interface, guard pair with B1C or B1I | done (synthetic) |
 | 5 | Check against the ICD | done with version 2.0 (31 December 2026) |
-| 6 | Real recording | three searched (31 December 2026 to 1 January 2027), no B2I found |
+| 6 | Real recording | three searched (31 December 2026 to 1 January 2027), no B2I found; by the almanac only C09 and C10 send it normally |
 | 7 | Live run with the HackRF | open |
 
 Synthetic test signals are only ever written to files, never transmitted.
@@ -91,15 +91,15 @@ Doppler. What came up at 6 to 8 σ lay at the Doppler of the strongest B2b satel
 
 So C11, C13 and C14, all of them high enough, did not show in two recordings. A satellite can be blocked at
 a window, but three of them make it more likely that they send no B2I, or only weakly. The health
-bit in the almanac would tell (next but one section).
+bit in the almanac would tell (it does: last section).
 
 ## Third real recording: nothing found (1 January 2027, evening)
 
 120 s at 19:45 local time, no samples lost. By the almanacs C11 was up at 46° and C12 at 28°.
 `gnsslab acq` found five B2b satellites, up to 41 dB-Hz, and no B2I. The long search (10 s, twice)
 found an added test signal of 22 dB-Hz with 16 σ, but neither C11 nor C12 at its expected Doppler. The
-strongest remaining hits (6 to 7 σ) lay near one common Doppler and came up with the codes 21, 40, 45 and
-50 as well, which no BeiDou-2 satellite uses.
+strongest remaining hits (6 to 7 σ) lay at the Doppler of E25 (E5b, 45 dB-Hz) and came up with the codes
+21, 40, 45 and 50 as well, which no BeiDou-2 satellite uses: cross-correlation.
 
 This recording says less about C11 than the first one: no B2b satellite was received close to it, and
 C29, 27° away and higher up, was missing too, so that part of the sky may have been blocked. C19, 17°
@@ -108,7 +108,7 @@ from C12, came in, but weakly (30 dB-Hz).
 ## Health of the signals from the almanac
 
 Every BeiDou satellite that sends D1 or D2 also tells the health of all the others, signal by signal
-(9 bits each, B3I ICD table 5-16): clock, B1I, B2I, B3I, message. A signal with its bit set is "10 dB
+(9 bits each, B3I ICD table 5-16): clock, B1I, B2I, B3I, message. A signal with its bit set is "abnormal", "10 dB
 below nominal". So B1I or B3I can say whether a satellite is meant to send B2I at all.
 
 - **When:** D1 sends the pages 7 and 8 of subframe 5 (C01 to C30) once in 12 minutes, from all
@@ -120,5 +120,24 @@ below nominal". So B1I or B3I can say whether a satellite is meant to send B2I a
 - It is shown, not used: no satellite is left out because of it.
 - Live, page 116 of D2 is not evaluated: the pages that announce it are 48 s older, and 36 s are kept.
 
-Checked with synthetic signals only (`tests/test_b1i.py`). The real recordings at hand with B1I
-(11 December 2026) and B3I (22 December 2026) do not contain the two pages.
+**Real almanac, 1 January 2027.** 120 s of B3I over the two pages (20 MS/s, no samples lost). C22, C24,
+C26 and C31 were received (29 to 39 dB-Hz), each with both pages free of errors, and all four sent the
+same 30 words:
+
+| Word (bits 9 to 1) | Satellites | Meaning |
+|---|---|---|
+| `001011000` | C01–C04, C06–C08, C11–C14, C19–C30 | B2I abnormal; bits 5 and 4, reserved in the B3I ICD 1.0, are set too |
+| `000000000` | C09, C10 | normal, B2I included |
+| `100000000` | C15, C17 | clock unavailable |
+| `100000010` | C05, C16 | reserved code |
+| `111111110` | C18 | reserved code |
+
+So BeiDou itself reports B2I as abnormal for C11 to C14, the satellites searched for above, which fits the
+empty recordings. The bit does not say whether they send nothing or a weak signal: C19 to C30, which
+are BeiDou-3 and have no B2I, carry it as well.
+
+Only C09 and C10 are left. Their orbits came with the same recording: here they rise to
+43° and 29°. C09 was up at about 42° on 19 December and in the evening of 1 January, C10 at 20° in the night of
+1 January; a search at the expected Doppler found neither. That says nothing about their B2I: none of
+the Galileo and BeiDou satellites near them was received either, so they were probably blocked.
+**A real check of B2I needs a place outdoors with a free view.**

@@ -7,7 +7,7 @@ Source: **BDS-SIS-ICD-2.0** (December 2013), open service signals B1I and B2I.
 **Synthetic signals only so far.** Compared with the ICD on 31 December 2026: carrier, one code
 generator for B1I and B2I with all 37 entries of its phase table, Neumann-Hoffman code, T_GD2 and the
 ionospheric factor are as in the program. Version 2.1 (November 2016) was not read. That only the
-BeiDou-2 satellites (C01–C18) send B2I is not in the ICD, which is older than BeiDou-3. Two
+BeiDou-2 satellites (C01–C18) send B2I is not in the ICD, which is older than BeiDou-3. Three
 real recordings hold no B2I signal (below).
 
 | Step | Content | Status |
@@ -17,7 +17,7 @@ real recordings hold no B2I signal (below).
 | 3 | D1 and D2 (beta), clock with T_GD2, position, command line | done (synthetic) |
 | 4 | Live operation, user interface, guard pair with B1C or B1I | done (synthetic) |
 | 5 | Check against the ICD | done with version 2.0 (31 December 2026) |
-| 6 | Real recording | two searched (31 December 2026, 1 January 2027), no B2I found |
+| 6 | Real recording | three searched (31 December 2026 to 1 January 2027), no B2I found |
 | 7 | Live run with the HackRF | open |
 
 Synthetic test signals are only ever written to files, never transmitted.
@@ -92,3 +92,15 @@ Doppler. What came up at 6 to 8 σ lay at the Doppler of the strongest B2b satel
 So C11, C13 and C14, all of them high enough, did not show in two recordings. A satellite can be blocked at
 a window, but three of them make it more likely that they send no B2I, or only weakly. The health
 bit in the almanac would tell.
+
+## Third real recording: nothing found (1 January 2027, evening)
+
+120 s at 19:45 local time, no samples lost. By the almanacs C11 was up at 46° and C12 at 28°.
+`gnsslab acq` found five B2b satellites, up to 41 dB-Hz, and no B2I. The long search (10 s, twice)
+found an added test signal of 22 dB-Hz with 16 σ, but neither C11 nor C12 at its expected Doppler. The
+strongest remaining hits (6 to 7 σ) lay near one common Doppler and came up with the codes 21, 40, 45 and
+50 as well, which no BeiDou-2 satellite uses.
+
+This recording says less about C11 than the first one: no B2b satellite was received close to it, and
+C29, 27° away and higher up, was missing too, so that part of the sky may have been blocked. C19, 17°
+from C12, came in, but weakly (30 dB-Hz).
